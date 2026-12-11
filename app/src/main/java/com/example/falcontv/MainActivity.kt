@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.falcontv.ui.player.VideoPlayerScreen
+import com.example.falcontv.ui.player.WebPlayerScreen
 import com.example.falcontv.ui.screens.AttachedSnifferWebView
 import com.example.falcontv.ui.screens.CloudflareDialog
 import com.example.falcontv.ui.screens.ContentDetailScreen
@@ -57,6 +58,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val sniffingPageUrl by viewModel.sniffingPageUrl.collectAsState()
     val streamExtractError by viewModel.streamExtractError.collectAsState()
     val playingMedia by viewModel.playingMedia.collectAsState()
+    val playingWebPage by viewModel.playingWebPage.collectAsState()
     val savedRepositories by viewModel.savedRepositories.collectAsState()
     val favoriteItems by viewModel.favoriteItems.collectAsState()
     val isProviderManagerVisible by viewModel.isProviderManagerVisible.collectAsState()
@@ -72,6 +74,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
 
     // BackHandler for Exit Confirmation on Main Screen
     val isOverlayActive = currentPlaying != null ||
+            playingWebPage != null ||
             selectedContentDetail != null ||
             isProviderManagerVisible ||
             isSourceDialogVisible ||
@@ -104,6 +107,15 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             resolvedStreamUrl = currentPlaying.streamUrl,
             onBack = { viewModel.dismissPlayer() }
         )
+    } else if (playingWebPage != null) {
+        BackHandler(enabled = true) {
+            viewModel.dismissWebPlayer()
+        }
+        WebPlayerScreen(
+            title = playingWebPage!!.first,
+            webUrl = playingWebPage!!.second,
+            onBack = { viewModel.dismissWebPlayer() }
+        )
     } else {
         HomeScreen(
             catalogState = catalogState,
@@ -124,7 +136,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
         )
     }
 
-    if (currentPlaying == null) {
+    if (currentPlaying == null && playingWebPage == null) {
         cloudflareUrlToResolve?.let { cfUrl ->
             CloudflareDialog(
                 url = cfUrl,
@@ -163,7 +175,10 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
                 detail = selectedContentDetail!!,
                 onPlayEpisode = { episode -> viewModel.playEpisode(episode) },
                 onDismiss = { viewModel.dismissContentDetail() },
-                onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) }
+                onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
+                isExtractingStream = isExtractingStream || sniffingPageUrl != null,
+                streamExtractError = streamExtractError,
+                onClearStreamError = { viewModel.clearStreamError() }
             )
         }
 

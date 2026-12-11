@@ -34,12 +34,19 @@ class TmdbClient(private val apiKey: String) {
     }
 
     suspend fun getMovieDetails(movieId: Int): Result<TmdbMovieDetail> = withContext(Dispatchers.IO) {
-        fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos")
+        fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos&include_video_language=en,null")
     }
 
     suspend fun getTvDetails(tvId: Int): Result<TmdbTvDetail> = withContext(Dispatchers.IO) {
-        fetchData<TmdbTvDetail>("$baseUrl/tv/$tvId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos")
+        fetchData<TmdbTvDetail>("$baseUrl/tv/$tvId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos&include_video_language=en,null")
     }
+
+    suspend fun getTvSeasonDetails(tvId: Int, seasonNumber: Int): Result<TmdbTvSeasonDetail> =
+        withContext(Dispatchers.IO) {
+            fetchData<TmdbTvSeasonDetail>(
+                "$baseUrl/tv/$tvId/season/$seasonNumber?api_key=$apiKey&language=$defaultLanguage"
+            )
+        }
 
     suspend fun searchMulti(query: String): Result<List<TmdbSearchResult>> = withContext(Dispatchers.IO) {
         fetchData<TmdbResponse<TmdbSearchResult>>("$baseUrl/search/multi?api_key=$apiKey&language=$defaultLanguage&query=$query")

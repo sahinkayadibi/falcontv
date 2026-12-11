@@ -92,7 +92,10 @@ fun VideoPlayerScreen(
         val uri = Uri.parse(resolvedStreamUrl)
         val exoMediaItem = ExoMediaItem.fromUri(uri)
 
-        val mediaSource: MediaSource = if (resolvedStreamUrl.contains(".m3u8")) {
+        val isHlsStream = resolvedStreamUrl.contains(".m3u8", ignoreCase = true) ||
+                (resolvedStreamUrl.contains("vixolity", ignoreCase = true) &&
+                        resolvedStreamUrl.contains("/vs/", ignoreCase = true))
+        val mediaSource: MediaSource = if (isHlsStream) {
             HlsMediaSource.Factory(dataSourceFactory).createMediaSource(exoMediaItem)
         } else {
             ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(exoMediaItem)

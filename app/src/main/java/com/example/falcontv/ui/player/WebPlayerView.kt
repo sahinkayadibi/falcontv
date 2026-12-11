@@ -70,7 +70,7 @@ fun WebPlayerScreen(
                             useWideViewPort = true
                             loadWithOverviewMode = true
                             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                            userAgentString = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
+                            userAgentString = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                         }
 
                         webViewClient = object : WebViewClient() {
@@ -96,7 +96,7 @@ fun WebPlayerScreen(
                             }
                         }
 
-                        loadUrl(webUrl)
+                        loadUrl(webUrl, mapOf("Referer" to webUrl))
                     }
                 },
                 modifier = Modifier.fillMaxSize()

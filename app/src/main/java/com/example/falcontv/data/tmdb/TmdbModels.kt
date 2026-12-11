@@ -121,7 +121,8 @@ data class TmdbTvDetail(
     @SerializedName("number_of_episodes") val numberOfEpisodes: Int?,
     @SerializedName("genres") val genres: List<TmdbGenre>?,
     @SerializedName("credits") val credits: TmdbCredits?,
-    @SerializedName("videos") val videos: TmdbVideos? = null
+    @SerializedName("videos") val videos: TmdbVideos? = null,
+    @SerializedName("seasons") val seasons: List<TmdbTvSeasonSummary>? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -133,10 +134,32 @@ data class TmdbTvDetail(
         get() = firstAirDate?.take(4) ?: ""
 
     val youtubeTrailerKey: String?
-        get() = videos?.results?.firstOrNull { 
-            (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) && 
-            it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() 
+        get() = videos?.results?.firstOrNull {
+            (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) &&
+                it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank()
         }?.key
+}
+
+data class TmdbTvSeasonSummary(
+    @SerializedName("season_number") val seasonNumber: Int,
+    @SerializedName("name") val name: String,
+    @SerializedName("episode_count") val episodeCount: Int
+)
+
+data class TmdbTvSeasonDetail(
+    @SerializedName("episodes") val episodes: List<TmdbTvEpisode>?
+)
+
+data class TmdbTvEpisode(
+    @SerializedName("name") val name: String?,
+    @SerializedName("overview") val overview: String?,
+    @SerializedName("still_path") val stillPath: String?,
+    @SerializedName("air_date") val airDate: String?,
+    @SerializedName("episode_number") val episodeNumber: Int,
+    @SerializedName("runtime") val runtime: Int?
+) {
+    val fullStillUrl: String
+        get() = stillPath?.let { "https://image.tmdb.org/t/p/w500$it" }.orEmpty()
 }
 
 data class TmdbSearchResult(

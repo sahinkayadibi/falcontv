@@ -69,6 +69,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _playingMedia = MutableStateFlow<MediaItem?>(null)
     val playingMedia: StateFlow<MediaItem?> = _playingMedia.asStateFlow()
 
+    private val _playingWebPage = MutableStateFlow<Pair<String, String>?>(null)
+    val playingWebPage: StateFlow<Pair<String, String>?> = _playingWebPage.asStateFlow()
+
     private val _isProviderManagerVisible = MutableStateFlow(false)
     val isProviderManagerVisible: StateFlow<Boolean> = _isProviderManagerVisible.asStateFlow()
 
@@ -325,13 +328,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openContentDetail(contentItem: ContentItem) {
-        val isDirectUrl = contentItem.detailUrl.endsWith(".m3u8") || 
-                          contentItem.detailUrl.endsWith(".mp4") || 
-                          contentItem.detailUrl.contains(".m3u8?")
+        val isDirectUrl = contentItem.detailUrl.endsWith(".m3u8") ||
+                contentItem.detailUrl.endsWith(".mp4") ||
+                contentItem.detailUrl.contains(".m3u8?") ||
+                (contentItem.detailUrl.contains("vixolity", ignoreCase = true) &&
+                        contentItem.detailUrl.contains("/vs/", ignoreCase = true))
         val isTvCategory = contentItem.category.lowercase().contains("tv") ||
                            contentItem.category.lowercase().contains("canlı")
 
-        if (isDirectUrl || isTvCategory) {
+        if (isTvCategory && !isDirectUrl) {
             val episode = Episode(title = contentItem.title, url = contentItem.detailUrl)
             _currentPlayingEpisodeTitle.value = contentItem.title
 
@@ -348,7 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         category = _activeProvider.value?.name ?: "Video"
                     )
                 }.onFailure {
-                    _sniffingPageUrl.value = episode.url
+                    _playingWebPage.value = contentItem.title to episode.url
                 }
             }
             return
@@ -397,7 +402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                                 Episode(
                                                     title = episode.name?.takeIf { it.isNotBlank() }
                                                         ?: "Bölüm " + episode.episodeNumber,
-                                                    url = "",
+                                                    url = "tmdb://tv/$tmdbId?season=${season.seasonNumber}&episode=${episode.episodeNumber}",
                                                     episodeCode = "S" + season.seasonNumber + " B" + episode.episodeNumber,
                                                     duration = episode.runtime?.let { it.toString() + " dk" } ?: "",
                                                     airDate = episode.airDate.orEmpty().take(4),
@@ -502,6 +507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                                 }
                                 finalDetail = finalDetail.copy(
+                                    title = tv.name.ifBlank { finalDetail.title },
                                     backdropUrl = if (tv.fullBackdropUrl.isNotBlank()) tv.fullBackdropUrl else finalDetail.backdropUrl,
                                     description = if (finalDetail.description.length < 20 && !tv.overview.isNullOrBlank()) tv.overview else finalDetail.description,
                                     imdbRating = String.format(Locale.US, "%.1f", tv.voteAverage),
@@ -520,6 +526,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                                 }
                                 finalDetail = finalDetail.copy(
+                                    title = m.title.ifBlank { finalDetail.title },
                                     backdropUrl = if (m.fullBackdropUrl.isNotBlank()) m.fullBackdropUrl else finalDetail.backdropUrl,
                                     description = if (finalDetail.description.length < 20 && !m.overview.isNullOrBlank()) m.overview else finalDetail.description,
                                     imdbRating = String.format(Locale.US, "%.1f", m.voteAverage),
@@ -535,6 +542,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+
+                val sourceTitle = finalDetail.title
+                    .takeUnless {
+                        it.isBlank() ||
+                            it.equals("İçerik Detayı", ignoreCase = true) ||
+                            it.equals("Direkt Yayın", ignoreCase = true)
+                    }
+                    ?: contentItem.title
+                val titleWithoutProviderTags = sourceTitle
+                    .replace(Regex("""\s*\((?!\s*(?:19|20)\d{2}\s*\))[^)]*\)"""), "")
+                    .trim()
+                    .trimEnd('-', '–', '|', ':')
+                    .trim()
+                val titleYear = Regex("""\b(?:19|20)\d{2}\b""").find(sourceTitle)?.value
+                    ?: Regex("""\b(?:19|20)\d{2}\b""").find(finalDetail.year)?.value
+                val titleWithYear = if (titleYear != null &&
+                    !Regex("""\(\s*$titleYear\s*\)""").containsMatchIn(titleWithoutProviderTags)
+                ) {
+                    "$titleWithoutProviderTags ($titleYear)"
+                } else {
+                    titleWithoutProviderTags
+                }
+                finalDetail = finalDetail.copy(title = titleWithYear)
 
                 val cleanDescription = finalDetail.description.ifBlank {
                     "${finalDetail.title}, Türkçe ses ve alt yazı desteğiyle Falcon TV platformunda HD kalitede izlenebilir."
@@ -573,12 +603,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isExtractingStream.value = true
             _streamExtractError.value = null
+            _playingWebPage.value = null
             val title = _selectedContentDetail.value?.title?.let { "$it - ${episode.title}" } ?: episode.title
             _currentPlayingEpisodeTitle.value = title
             android.util.Log.d("FalconTV", "playEpisode started for: $title, url: ${episode.url}")
 
             if (episode.url.startsWith("tmdb://")) {
                 val searchTitle = _selectedContentDetail.value?.title ?: episode.title
+                if (episode.url.startsWith("tmdb://tv/")) {
+                    val seasonNumber = Regex("""season=(\d+)""").find(episode.url)?.groupValues?.get(1)
+                    val episodeNumber = Regex("""episode=(\d+)""").find(episode.url)?.groupValues?.get(1)
+                    val episodeCode = "S${seasonNumber} B${episodeNumber}"
+                    val providers = (repository.getDefaultSiteProviders() + _providers.value)
+                        .distinctBy { it.mainUrl }
+
+                    for (provider in providers) {
+                        val matches = repository.searchProvider(provider, searchTitle).getOrNull().orEmpty()
+                        val show = matches.firstOrNull { item ->
+                            item.title.contains(searchTitle, ignoreCase = true) ||
+                                searchTitle.contains(item.title, ignoreCase = true)
+                        } ?: continue
+                        val detail = repository.fetchContentDetail(show.detailUrl).getOrNull() ?: continue
+                        val providerEpisode = detail.episodes.firstOrNull {
+                            it.episodeCode.replace(" ", "").equals(episodeCode.replace(" ", ""), ignoreCase = true)
+                        } ?: continue
+                        val result = repository.extractEpisodeStream(providerEpisode.url)
+                        result.onSuccess { media ->
+                            _playingMedia.value = media.copy(title = title, category = provider.name)
+                            _sniffingPageUrl.value = null
+                        }.onFailure {
+                            _playingWebPage.value = title to providerEpisode.url
+                        }
+                        _isExtractingStream.value = false
+                        return@launch
+                    }
+                    _isExtractingStream.value = false
+                    _streamExtractError.value = "Bu bölüm için oynatılabilir kaynak bulunamadı."
+                    return@launch
+                }
                 var targetMovieWatchPageUrl: String? = null
 
                 val movieProviders = (repository.getDefaultSiteProviders() + _providers.value).filter {
@@ -623,8 +685,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _isExtractingStream.value = false
                         } else {
                             _isExtractingStream.value = false
-                            _sniffingPageUrl.value = targetMovieWatchPageUrl
-                            android.util.Log.d("FalconTV", "Falling back to sniffer for: $targetMovieWatchPageUrl")
+                            _playingWebPage.value = title to targetMovieWatchPageUrl
+                            android.util.Log.d("FalconTV", "Opening source page in web player: $targetMovieWatchPageUrl")
                         }
                     }
                     return@launch
@@ -650,7 +712,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _isExtractingStream.value = false
                 } else {
                     _isExtractingStream.value = false
-                    _sniffingPageUrl.value = episode.url
+                    _playingWebPage.value = title to episode.url
                 }
             }
         }
@@ -660,11 +722,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val pageUrl = _sniffingPageUrl.value
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
+        _playingWebPage.value = null
 
         val headers = mutableMapOf<String, String>()
         cookieHeader?.let { headers["Cookie"] = it }
         pageUrl?.let { headers["Referer"] = it }
 
+        _playingWebPage.value = null
         _playingMedia.value = MediaItem(
             title = _currentPlayingEpisodeTitle.value.ifBlank { "Video" },
             streamUrl = streamUrl,
@@ -690,8 +754,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPlayer() {
         _playingMedia.value = null
+        _playingWebPage.value = null
         _streamExtractError.value = null
         cancelExtraction()
+    }
+
+    fun dismissWebPlayer() {
+        _playingWebPage.value = null
+    }
+
+    fun clearStreamError() {
+        _streamExtractError.value = null
     }
 
     fun cancelExtraction() {

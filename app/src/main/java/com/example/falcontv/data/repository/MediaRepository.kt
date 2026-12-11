@@ -384,7 +384,8 @@ class MediaRepository(
     }
 
     suspend fun fetchContentDetail(detailUrl: String): Result<ContentDetail> {
-        if (detailUrl.endsWith(".m3u8") || detailUrl.endsWith(".mp4") || detailUrl.contains(".m3u8?")) {
+        if (detailUrl.endsWith(".m3u8") || detailUrl.endsWith(".mp4") || detailUrl.contains(".m3u8?") ||
+            (detailUrl.contains("vixolity", ignoreCase = true) && detailUrl.contains("/vs/", ignoreCase = true))) {
             return Result.success(
                 ContentDetail(
                     title = "Direkt Yayın",
@@ -405,7 +406,8 @@ class MediaRepository(
     }
 
     suspend fun extractEpisodeStream(episodeUrl: String): Result<MediaItem> {
-        if (episodeUrl.endsWith(".m3u8") || episodeUrl.endsWith(".mp4") || episodeUrl.contains(".m3u8?")) {
+        if (episodeUrl.endsWith(".m3u8") || episodeUrl.endsWith(".mp4") || episodeUrl.contains(".m3u8?") ||
+            (episodeUrl.contains("vixolity", ignoreCase = true) && episodeUrl.contains("/vs/", ignoreCase = true))) {
             return Result.success(
                 MediaItem(
                     title = "Video",

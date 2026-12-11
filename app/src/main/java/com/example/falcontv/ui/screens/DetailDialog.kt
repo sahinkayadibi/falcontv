@@ -68,7 +68,10 @@ fun ContentDetailScreen(
     detail: ContentDetail,
     onPlayEpisode: (Episode) -> Unit,
     onDismiss: () -> Unit,
-    onSelectSimilarContent: ((ContentItem) -> Unit)? = null
+    onSelectSimilarContent: ((ContentItem) -> Unit)? = null,
+    isExtractingStream: Boolean = false,
+    streamExtractError: String? = null,
+    onClearStreamError: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var isAddedToList by remember { mutableStateOf(false) }
@@ -909,6 +912,45 @@ fun ContentDetailScreen(
                 Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Geri",
                 tint = Color.White
+            )
+        }
+
+        if (isExtractingStream) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF1E1E2C)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(32.dp),
+                            color = Color(0xFF8B5CF6)
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Text("Video kaynağı aranıyor...", color = Color.White)
+                    }
+                }
+            }
+        }
+
+        streamExtractError?.let { error ->
+            AlertDialog(
+                onDismissRequest = onClearStreamError,
+                title = { Text("Oynatıcı Hatası") },
+                text = { Text(error) },
+                confirmButton = {
+                    TextButton(onClick = onClearStreamError) {
+                        Text("Tamam")
+                    }
+                }
             )
         }
 
