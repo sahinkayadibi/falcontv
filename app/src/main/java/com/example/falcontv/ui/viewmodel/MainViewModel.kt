@@ -26,6 +26,11 @@ sealed interface CatalogUiState {
     data class Error(val message: String) : CatalogUiState
 }
 
+data class ProviderPlaybackOption(
+    val providerName: String,
+    val pageUrl: String
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = MediaRepository(application)
@@ -65,6 +70,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _streamExtractError = MutableStateFlow<String?>(null)
     val streamExtractError: StateFlow<String?> = _streamExtractError.asStateFlow()
+
+    private val _providerPlaybackOptions = MutableStateFlow<List<ProviderPlaybackOption>?>(null)
+    val providerPlaybackOptions: StateFlow<List<ProviderPlaybackOption>?> = _providerPlaybackOptions.asStateFlow()
 
     private val _playingMedia = MutableStateFlow<MediaItem?>(null)
     val playingMedia: StateFlow<MediaItem?> = _playingMedia.asStateFlow()
@@ -610,13 +618,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (episode.url.startsWith("tmdb://")) {
                 val searchTitle = _selectedContentDetail.value?.title ?: episode.title
+                val providers = (repository.getDefaultSiteProviders() + _providers.value)
+                    .filter { it.isEnabled }
+                    .distinctBy { it.mainUrl }
+                val options = mutableListOf<ProviderPlaybackOption>()
                 if (episode.url.startsWith("tmdb://tv/")) {
                     val seasonNumber = Regex("""season=(\d+)""").find(episode.url)?.groupValues?.get(1)
                     val episodeNumber = Regex("""episode=(\d+)""").find(episode.url)?.groupValues?.get(1)
                     val episodeCode = "S${seasonNumber} B${episodeNumber}"
-                    val providers = (repository.getDefaultSiteProviders() + _providers.value)
-                        .distinctBy { it.mainUrl }
-
                     for (provider in providers) {
                         val matches = repository.searchProvider(provider, searchTitle).getOrNull().orEmpty()
                         val show = matches.firstOrNull { item ->
@@ -627,27 +636,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val providerEpisode = detail.episodes.firstOrNull {
                             it.episodeCode.replace(" ", "").equals(episodeCode.replace(" ", ""), ignoreCase = true)
                         } ?: continue
-                        val result = repository.extractEpisodeStream(providerEpisode.url)
-                        result.onSuccess { media ->
-                            _playingMedia.value = media.copy(title = title, category = provider.name)
-                            _sniffingPageUrl.value = null
-                        }.onFailure {
-                            _playingWebPage.value = title to providerEpisode.url
-                        }
-                        _isExtractingStream.value = false
-                        return@launch
+                        options += ProviderPlaybackOption(provider.name, providerEpisode.url)
                     }
-                    _isExtractingStream.value = false
-                    _streamExtractError.value = "Bu bölüm için oynatılabilir kaynak bulunamadı."
+                    if (options.isNotEmpty()) {
+                        _isExtractingStream.value = false
+                        _providerPlaybackOptions.value = options
+                    } else {
+                        _isExtractingStream.value = false
+                        _streamExtractError.value = "Bu bölüm için oynatılabilir kaynak bulunamadı."
+                    }
                     return@launch
                 }
-                var targetMovieWatchPageUrl: String? = null
-
-                val movieProviders = (repository.getDefaultSiteProviders() + _providers.value).filter {
-                    it.name.contains("HdFilm", ignoreCase = true) || it.name.contains("Film", ignoreCase = true)
-                }.distinctBy { it.mainUrl }
-
-                for (prov in movieProviders) {
+                for (prov in providers) {
                     val searchRes = repository.searchProvider(prov, searchTitle)
                     val matches = searchRes.getOrNull() ?: emptyList()
                     val matchedItem = matches.firstOrNull { item ->
@@ -657,17 +657,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 (queryTitle.split(" ").firstOrNull { it.length > 3 }?.let { itemTitle.contains(it) } == true)
                     }
                     if (matchedItem != null && matchedItem.detailUrl.isNotBlank() && matchedItem.detailUrl.startsWith("http")) {
-                        targetMovieWatchPageUrl = matchedItem.detailUrl
-                        android.util.Log.d("FalconTV", "Found provider match: ${matchedItem.title} -> ${matchedItem.detailUrl}")
-                        break
+                        options += ProviderPlaybackOption(prov.name, matchedItem.detailUrl)
                     }
                 }
 
-                if (targetMovieWatchPageUrl == null) {
-                    targetMovieWatchPageUrl = repository.searchMovieWatchPageHtml(searchTitle)
-                    android.util.Log.d("FalconTV", "HTML search match: $targetMovieWatchPageUrl")
+                if (options.isNotEmpty()) {
+                    _isExtractingStream.value = false
+                    _providerPlaybackOptions.value = options.distinctBy { it.pageUrl }
+                    return@launch
                 }
 
+                val targetMovieWatchPageUrl = repository.searchMovieWatchPageHtml(searchTitle)
                 if (targetMovieWatchPageUrl != null) {
                     val extractRes = repository.extractEpisodeStream(targetMovieWatchPageUrl)
                     android.util.Log.d("FalconTV", "Extract stream res: $extractRes")
@@ -715,6 +715,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _playingWebPage.value = title to episode.url
                 }
             }
+        }
+    }
+
+    fun dismissProviderPlaybackOptions() {
+        _providerPlaybackOptions.value = null
+        _isExtractingStream.value = false
+    }
+
+    fun playFromProvider(option: ProviderPlaybackOption) {
+        _providerPlaybackOptions.value = null
+        val episodeTitle = _currentPlayingEpisodeTitle.value.ifBlank { "Video" }
+        viewModelScope.launch {
+            _isExtractingStream.value = true
+            val result = repository.extractEpisodeStream(option.pageUrl)
+            result.onSuccess { media ->
+                _playingMedia.value = media.copy(title = episodeTitle, category = option.providerName)
+                _sniffingPageUrl.value = null
+            }.onFailure { error ->
+                if (error.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                    pendingRetryAction = { playFromProvider(option) }
+                    _cloudflareUrlToResolve.value = error.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                } else {
+                    _playingWebPage.value = episodeTitle to option.pageUrl
+                }
+            }
+            _isExtractingStream.value = false
         }
     }
 
@@ -768,6 +794,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelExtraction() {
+        _providerPlaybackOptions.value = null
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
         _cloudflareUrlToResolve.value = null

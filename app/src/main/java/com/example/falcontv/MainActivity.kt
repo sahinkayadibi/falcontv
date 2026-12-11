@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -64,6 +65,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val isProviderManagerVisible by viewModel.isProviderManagerVisible.collectAsState()
     val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
     val cloudflareUrlToResolve by viewModel.cloudflareUrlToResolve.collectAsState()
+    val providerPlaybackOptions by viewModel.providerPlaybackOptions.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
 
@@ -191,6 +193,33 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
                 onSelectRepo = { repo -> viewModel.loadRepo(repo.url) },
                 onAddRepo = { title, url -> viewModel.addRepository(title, url) },
                 onDeleteRepo = { repoId -> viewModel.deleteRepository(repoId) }
+            )
+        }
+
+        providerPlaybackOptions?.let { options ->
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissProviderPlaybackOptions() },
+                title = { Text("Oynatma Kaynağı Seç") },
+                text = {
+                    androidx.compose.foundation.lazy.LazyColumn {
+                        items(options.size) { index ->
+                            val option = options[index]
+                            TextButton(
+                                onClick = { viewModel.playFromProvider(option) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(option.providerName, modifier = Modifier.weight(1f))
+                                Text("Oynat")
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissProviderPlaybackOptions() }) {
+                        Text("Kapat")
+                    }
+                }
             )
         }
 
