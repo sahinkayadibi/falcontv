@@ -28,10 +28,29 @@ class MediaRepository(
     private val prefs = context.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
     private val gson = Gson()
 
+    @Volatile
+    private var currentCfCookie: String? = null
+    @Volatile
+    private var currentCfUserAgent: String? = null
+    @Volatile
+    private var currentCfHtml: String? = null
+
+    fun updateCloudflareCredentials(cookie: String, userAgent: String, html: String?) {
+        currentCfCookie = cookie
+        currentCfUserAgent = userAgent
+        currentCfHtml = html
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
+        .addInterceptor { chain ->
+            var request = chain.request()
+            currentCfUserAgent?.let { request = request.newBuilder().header("User-Agent", it).build() }
+            currentCfCookie?.let { request = request.newBuilder().header("Cookie", it).build() }
+            chain.proceed(request)
+        }
         .build()
 
     // --- REPOSITORY / PLAYLIST SAVING ---
@@ -245,8 +264,25 @@ class MediaRepository(
                 if (items.isNotEmpty()) return Result.success(items)
             }
         }
+        
+        // Önce normal istek atmayı dener, Cloudflare 403 veya 503 verirse Bypass denemesi yapar
+        val urlToFetch = if (provider.name.contains("HdFilmCehennemi", true) && !provider.mainUrl.contains("/category/tavsiye-filmler-izle2")) {
+            "${provider.mainUrl.trimEnd('/')}/category/tavsiye-filmler-izle2/page/1/"
+        } else {
+            provider.mainUrl
+        }
+        
+        var result = siteScraper.fetchCatalog(provider.copy(mainUrl = urlToFetch), currentCfUserAgent, currentCfCookie, currentCfHtml)
+        currentCfHtml = null // Sadece bir kez kullanılır
+        
+        if (result.isFailure) {
+            val msg = result.exceptionOrNull()?.message ?: ""
+            if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:${provider.mainUrl}"))
+            } 
+        }
 
-        return siteScraper.fetchCatalog(provider)
+        return result
     }
 
     private suspend fun fetchDirectPlaylist(url: String) = withContext(Dispatchers.IO) {
@@ -271,7 +307,15 @@ class MediaRepository(
     }
 
     suspend fun searchProvider(provider: SiteProvider, query: String): Result<List<ContentItem>> {
-        return siteScraper.search(provider, query)
+        var result = siteScraper.search(provider, query, currentCfUserAgent, currentCfCookie, currentCfHtml)
+        currentCfHtml = null
+        if (result.isFailure) {
+            val msg = result.exceptionOrNull()?.message ?: ""
+            if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:${provider.mainUrl}"))
+            }
+        }
+        return result
     }
 
     suspend fun fetchContentDetail(detailUrl: String): Result<ContentDetail> {
@@ -284,7 +328,15 @@ class MediaRepository(
             )
         }
 
-        return siteScraper.fetchContentDetail(detailUrl)
+        var result = siteScraper.fetchContentDetail(detailUrl, currentCfUserAgent, currentCfCookie, currentCfHtml)
+        currentCfHtml = null
+        if (result.isFailure) {
+            val msg = result.exceptionOrNull()?.message ?: ""
+            if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:${detailUrl}"))
+            }
+        }
+        return result
     }
 
     suspend fun extractEpisodeStream(episodeUrl: String): Result<MediaItem> {
@@ -298,7 +350,8 @@ class MediaRepository(
             )
         }
 
-        val staticResult = siteScraper.extractStreamFromEpisode(episodeUrl)
+        val staticResult = siteScraper.extractStreamFromEpisode(episodeUrl, currentCfUserAgent, currentCfCookie, currentCfHtml)
+        currentCfHtml = null
         if (staticResult.isSuccess) {
             val stream = staticResult.getOrNull()
             if (stream != null && (stream.contains(".m3u8") || stream.contains(".mp4") || stream.contains("sibnet.ru"))) {
@@ -386,9 +439,9 @@ class MediaRepository(
             ),
             SiteProvider(
                 name = "HdFilmCehennemi",
-                mainUrl = "https://www.hdfilmcehennemi.life",
+                mainUrl = "https://www.hdfilmcehennemi.de",
                 description = "HdFilmCehennemi — Türkçe dublaj/altyazılı film arşivi",
-                version = "v1",
+                version = "v2",
                 language = "TR"
             )
         )

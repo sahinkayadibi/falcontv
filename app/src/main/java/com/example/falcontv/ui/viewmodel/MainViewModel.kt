@@ -71,6 +71,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSourceDialogVisible = MutableStateFlow(false)
     val isSourceDialogVisible: StateFlow<Boolean> = _isSourceDialogVisible.asStateFlow()
 
+    private val _cloudflareUrlToResolve = MutableStateFlow<String?>(null)
+    val cloudflareUrlToResolve: StateFlow<String?> = _cloudflareUrlToResolve.asStateFlow()
+
+    private var pendingRetryAction: (() -> Unit)? = null
+
     private val _activeMainTab = MutableStateFlow("Tümü")
     val activeMainTab: StateFlow<String> = _activeMainTab.asStateFlow()
 
@@ -222,7 +227,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { items ->
                 _catalogState.value = CatalogUiState.Success(items)
             }.onFailure { err ->
-                _catalogState.value = CatalogUiState.Error(err.localizedMessage ?: "Site kataloğu çekilemedi.")
+                if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                    pendingRetryAction = { fetchCatalogForActiveProvider() }
+                    _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                } else {
+                    _catalogState.value = CatalogUiState.Error(err.localizedMessage ?: "Site kataloğu çekilemedi.")
+                }
             }
         }
     }
@@ -243,11 +253,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 async { repository.searchProvider(prov, query) }
             }
 
+            var requiresCloudflare: String? = null
+
             deferreds.awaitAll().forEach { res ->
                 res.onSuccess { allItems.addAll(it) }
+                   .onFailure { err -> 
+                       if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                           requiresCloudflare = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                       }
+                   }
             }
-
-            if (allItems.isNotEmpty()) {
+            
+            if (requiresCloudflare != null) {
+                pendingRetryAction = { searchActiveProvider(query) }
+                _cloudflareUrlToResolve.value = requiresCloudflare
+            } else if (allItems.isNotEmpty()) {
                 _catalogState.value = CatalogUiState.Success(allItems)
             } else {
                 _catalogState.value = CatalogUiState.Error("Aramanıza uygun sonuç bulunamadı.")
@@ -302,8 +322,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _selectedContentDetail.value = updatedDetail
                 _isLoadingDetail.value = false
             }.onFailure { err ->
-                _streamExtractError.value = "Detaylar çekilemedi: ${err.localizedMessage}"
-                _isLoadingDetail.value = false
+                if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                    pendingRetryAction = { openContentDetail(contentItem) }
+                    _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                } else {
+                    _streamExtractError.value = "Detaylar çekilemedi: ${err.localizedMessage}"
+                    _isLoadingDetail.value = false
+                }
             }
         }
     }
@@ -348,6 +373,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             headers = headers,
             referer = _sniffingPageUrl.value
         )
+    }
+    
+    fun onCloudflareResolved(cookie: String, userAgent: String, html: String? = null) {
+        repository.updateCloudflareCredentials(cookie, userAgent, html)
+        _cloudflareUrlToResolve.value = null
+        pendingRetryAction?.invoke()
+        pendingRetryAction = null
+    }
+
+    fun dismissCloudflareDialog() {
+        _cloudflareUrlToResolve.value = null
+        pendingRetryAction = null
+        _catalogState.value = CatalogUiState.Error("Cloudflare doğrulaması iptal edildi.")
+        _isLoadingDetail.value = false
     }
 
     fun dismissPlayer() {

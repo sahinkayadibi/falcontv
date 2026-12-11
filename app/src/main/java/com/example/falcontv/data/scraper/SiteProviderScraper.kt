@@ -10,6 +10,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.util.regex.Pattern
+import com.google.gson.JsonParser
+import okhttp3.FormBody
 
 class SiteProviderScraper(
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -20,24 +22,38 @@ class SiteProviderScraper(
 ) {
     private val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 
-    suspend fun fetchCatalog(provider: SiteProvider): Result<List<ContentItem>> = withContext(Dispatchers.IO) {
+    suspend fun fetchCatalog(provider: SiteProvider, ua: String? = null, cookie: String? = null, htmlFromWebView: String? = null): Result<List<ContentItem>> = withContext(Dispatchers.IO) {
         try {
-            val req = Request.Builder()
-                .url(provider.mainUrl)
-                .header("User-Agent", userAgent)
-                .header("Referer", provider.mainUrl)
-                .build()
-
-            val response = client.newCall(req).execute()
-            if (!response.isSuccessful) {
-                return@withContext Result.failure(Exception("Siteye erişilemedi: HTTP ${response.code}"))
+            val isHdFilm = provider.name.contains("HdFilmCehennemi", ignoreCase = true)
+            // Eğer URL kök dizinse (hdfilmcehennemi.de gibi) tavsiye filmler sayfasına git
+            val catalogUrl = if (isHdFilm && (provider.mainUrl.endsWith(".de") || provider.mainUrl.endsWith(".de/") || provider.mainUrl.endsWith(".nl") || provider.mainUrl.endsWith(".nl/"))) {
+                "${provider.mainUrl.trimEnd('/')}/category/tavsiye-filmler-izle2/page/1/"
+            } else {
+                provider.mainUrl
             }
 
-            val html = response.body?.string() ?: ""
-            val doc = Jsoup.parse(html, provider.mainUrl)
+            val html = if (htmlFromWebView != null) {
+                htmlFromWebView
+            } else {
+                val reqBuilder = Request.Builder()
+                    .url(catalogUrl)
+                    .header("User-Agent", ua ?: userAgent)
+                    .header("Referer", provider.mainUrl)
+                    
+                cookie?.let { reqBuilder.header("Cookie", it) }
+                val req = reqBuilder.build()
+
+                val response = client.newCall(req).execute()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(Exception("Siteye erişilemedi: HTTP ${response.code}"))
+                }
+                response.body?.string() ?: ""
+            }
+
+            val doc = Jsoup.parse(html, catalogUrl)
             val items = mutableListOf<ContentItem>()
 
-            val elements = doc.select("article, .poster-item, .film-box, .anime-card, .entry, .post, .item, .col-item, .card, .poster, .card-movie, .movie-poster")
+            val elements = doc.select("article, .poster-item, .film-box, .anime-card, .entry, .post, .item, .col-item, .card, .poster, .card-movie, .movie-poster, div.card-body div.row div.poster-container, div.card-body div.row div.col-6")
             for (el in elements) {
                 val linkEl = el.select("a").first() ?: continue
                 val detailUrl = linkEl.attr("abs:href")
@@ -92,41 +108,91 @@ class SiteProviderScraper(
         }
     }
 
-    suspend fun search(provider: SiteProvider, query: String): Result<List<ContentItem>> = withContext(Dispatchers.IO) {
+    suspend fun search(provider: SiteProvider, query: String, ua: String? = null, cookie: String? = null, htmlFromWebView: String? = null): Result<List<ContentItem>> = withContext(Dispatchers.IO) {
         try {
-            val searchUrl = if (provider.name.contains("HdFilmCehennemi", ignoreCase = true)) {
-                "${provider.mainUrl.trimEnd('/')}/arama/${query.trim()}/"
+            val isHdFilm = provider.name.contains("HdFilmCehennemi", ignoreCase = true)
+            
+            val searchUrl = if (isHdFilm) {
+                "${provider.mainUrl.trimEnd('/')}/search/"
             } else {
                 "${provider.mainUrl.trimEnd('/')}/?s=${query.trim()}"
             }
             
-            val req = Request.Builder()
-                .url(searchUrl)
-                .header("User-Agent", userAgent)
-                .build()
+            val html = if (htmlFromWebView != null) {
+                htmlFromWebView
+            } else {
+                val reqBuilder = if (isHdFilm) {
+                    val formBody = FormBody.Builder().add("query", query).build()
+                    Request.Builder()
+                        .url(searchUrl)
+                        .post(formBody)
+                        .header("User-Agent", ua ?: userAgent)
+                        .header("Accept", "application/json, text/javascript, */*; q=0.01")
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .header("Referer", "${provider.mainUrl.trimEnd('/')}/")
+                } else {
+                    Request.Builder()
+                        .url(searchUrl)
+                        .header("User-Agent", ua ?: userAgent)
+                }
+                    
+                cookie?.let { reqBuilder.header("Cookie", it) }
+                val req = reqBuilder.build()
 
-            val response = client.newCall(req).execute()
-            val html = response.body?.string() ?: ""
-            val doc = Jsoup.parse(html, searchUrl)
-
+                val response = client.newCall(req).execute()
+                response.body?.string() ?: ""
+            }
             val items = mutableListOf<ContentItem>()
-            val elements = doc.select("article, .poster-item, .film-box, .anime-card, .entry, .post, .item, .card, .poster, .card-movie")
-            for (el in elements) {
-                val linkEl = el.select("a").first() ?: continue
-                val detailUrl = linkEl.attr("abs:href")
-                val title = el.select(".title, h2, h3, h4, .name").text().ifEmpty { linkEl.attr("title") }.ifEmpty { el.select("img").attr("alt") }
-                val poster = el.select("img").attr("abs:src").ifEmpty { el.select("img").attr("abs:data-src") }
-
-                if (title.isNotBlank() && detailUrl.isNotBlank()) {
-                    items.add(
-                        ContentItem(
-                            title = title,
-                            posterUrl = poster,
-                            detailUrl = detailUrl,
-                            category = provider.name,
-                            providerName = provider.name
+            
+            if (isHdFilm) {
+                try {
+                    val root = JsonParser.parseString(html).asJsonObject
+                    if (root.has("result")) {
+                        val resultArr = root.getAsJsonArray("result")
+                        for (i in 0 until resultArr.size()) {
+                            val obj = resultArr.get(i).asJsonObject
+                            val title = obj.get("title")?.asString ?: continue
+                            val urlPart = obj.get("url")?.asString ?: continue
+                            val posterPart = obj.get("poster")?.asString ?: ""
+                            
+                            val detailUrl = if (urlPart.startsWith("http")) urlPart else "${provider.mainUrl.trimEnd('/')}/$urlPart"
+                            var poster = if (posterPart.startsWith("http")) posterPart else "${provider.mainUrl.trimEnd('/')}/$posterPart"
+                            if (poster.endsWith("/")) poster = poster.dropLast(1)
+                            
+                            items.add(
+                                ContentItem(
+                                    title = title,
+                                    posterUrl = poster,
+                                    detailUrl = detailUrl,
+                                    category = provider.name,
+                                    providerName = provider.name
+                                )
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            } else {
+                val doc = Jsoup.parse(html, searchUrl)
+                val elements = doc.select("article, .poster-item, .film-box, .anime-card, .entry, .post, .item, .card, .poster, .card-movie, .poster-container")
+                for (el in elements) {
+                    val linkEl = el.select("a").first() ?: continue
+                    val detailUrl = linkEl.attr("abs:href")
+                    val title = el.select(".title, h2, h3, h4, .name").text().ifEmpty { linkEl.attr("title") }.ifEmpty { el.select("img").attr("alt") }
+                    val poster = el.select("img").attr("abs:src").ifEmpty { el.select("img").attr("abs:data-src") }
+    
+                    if (title.isNotBlank() && detailUrl.isNotBlank()) {
+                        items.add(
+                            ContentItem(
+                                title = title,
+                                posterUrl = poster,
+                                detailUrl = detailUrl,
+                                category = provider.name,
+                                providerName = provider.name
+                            )
                         )
-                    )
+                    }
                 }
             }
             Result.success(items.distinctBy { it.detailUrl })
@@ -135,15 +201,21 @@ class SiteProviderScraper(
         }
     }
 
-    suspend fun fetchContentDetail(detailUrl: String): Result<ContentDetail> = withContext(Dispatchers.IO) {
+    suspend fun fetchContentDetail(detailUrl: String, ua: String? = null, cookie: String? = null, htmlFromWebView: String? = null): Result<ContentDetail> = withContext(Dispatchers.IO) {
         try {
-            val req = Request.Builder()
-                .url(detailUrl)
-                .header("User-Agent", userAgent)
-                .build()
+            val html = if (htmlFromWebView != null) {
+                htmlFromWebView
+            } else {
+                val reqBuilder = Request.Builder()
+                    .url(detailUrl)
+                    .header("User-Agent", ua ?: userAgent)
+                    
+                cookie?.let { reqBuilder.header("Cookie", it) }
+                val req = reqBuilder.build()
 
-            val response = client.newCall(req).execute()
-            val html = response.body?.string() ?: ""
+                val response = client.newCall(req).execute()
+                response.body?.string() ?: ""
+            }
             val doc = Jsoup.parse(html, detailUrl)
 
             val title = doc.select("h1, .entry-title, .anime-title, .title").first()?.text() ?: "İçerik Detayı"
@@ -179,16 +251,22 @@ class SiteProviderScraper(
         }
     }
 
-    suspend fun extractStreamFromEpisode(episodeUrl: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun extractStreamFromEpisode(episodeUrl: String, ua: String? = null, cookie: String? = null, htmlFromWebView: String? = null): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val req = Request.Builder()
-                .url(episodeUrl)
-                .header("User-Agent", userAgent)
-                .header("Referer", episodeUrl)
-                .build()
+            val html = if (htmlFromWebView != null) {
+                htmlFromWebView
+            } else {
+                val reqBuilder = Request.Builder()
+                    .url(episodeUrl)
+                    .header("User-Agent", ua ?: userAgent)
+                    .header("Referer", episodeUrl)
+                    
+                cookie?.let { reqBuilder.header("Cookie", it) }
+                val req = reqBuilder.build()
 
-            val response = client.newCall(req).execute()
-            val html = response.body?.string() ?: ""
+                val response = client.newCall(req).execute()
+                response.body?.string() ?: ""
+            }
             val doc = Jsoup.parse(html, episodeUrl)
 
             // 1. Direct <video> or <source> tags

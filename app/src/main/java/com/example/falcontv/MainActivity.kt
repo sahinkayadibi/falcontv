@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.screens.AttachedSnifferWebView
+import com.example.falcontv.ui.screens.CloudflareDialog
 import com.example.falcontv.ui.screens.ContentDetailScreen
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.ui.screens.HomeScreen
@@ -58,11 +59,12 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val favoriteItems by viewModel.favoriteItems.collectAsState()
     val isProviderManagerVisible by viewModel.isProviderManagerVisible.collectAsState()
     val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
+    val cloudflareUrlToResolve by viewModel.cloudflareUrlToResolve.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
 
     val currentPlaying = playingMedia
-    val isExtracting = isExtractingStream || sniffingPageUrl != null
+    val isExtracting = isExtractingStream || sniffingPageUrl != null || cloudflareUrlToResolve != null
 
     val isAtHomeRoot = viewModel.isAtHomeRoot()
 
@@ -84,6 +86,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     if (isExtracting) {
         BackHandler(enabled = true) {
             viewModel.cancelExtraction()
+            if (cloudflareUrlToResolve != null) viewModel.dismissCloudflareDialog()
         }
     }
 
@@ -120,6 +123,14 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     }
 
     if (currentPlaying == null) {
+        cloudflareUrlToResolve?.let { cfUrl ->
+            CloudflareDialog(
+                url = cfUrl,
+                onResolved = { cookie, ua, html -> viewModel.onCloudflareResolved(cookie, ua, html) },
+                onDismiss = { viewModel.dismissCloudflareDialog() }
+            )
+        }
+
         // Active Window-Attached Network Sniffer for Cloudflare/JS Protected Videos
         sniffingPageUrl?.let { pageUrl ->
             AttachedSnifferWebView(
