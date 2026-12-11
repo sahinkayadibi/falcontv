@@ -56,7 +56,7 @@ class MediaRepository(
     // --- REPOSITORY / PLAYLIST SAVING ---
 
     fun getSavedJsonUrl(): String {
-        return prefs.getString("active_json_url", "") ?: ""
+        return prefs.getString("active_json_url", "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u") ?: "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u"
     }
 
     fun saveJsonUrl(url: String) {
@@ -64,13 +64,23 @@ class MediaRepository(
     }
 
     fun getSavedRepositories(): List<SavedRepo> {
+        val powerSeriesRepo = SavedRepo(title = "Power Yabancı Dizi M3U", url = "file://C:/Users/sahin/Downloads/Music/power-yabanci-dizi.m3u")
+        val powerRepo = SavedRepo(title = "Power Sinema M3U", url = "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u")
         val json = prefs.getString("saved_repositories_list", null) ?: return getDefaultSavedRepos()
-        return try {
+        val list = try {
             val type = object : TypeToken<List<SavedRepo>>() {}.type
             gson.fromJson<List<SavedRepo>>(json, type) ?: getDefaultSavedRepos()
         } catch (e: Exception) {
             getDefaultSavedRepos()
         }
+        val mutable = list.toMutableList()
+        if (!mutable.any { it.url == powerSeriesRepo.url }) {
+            mutable.add(0, powerSeriesRepo)
+        }
+        if (!mutable.any { it.url == powerRepo.url }) {
+            mutable.add(1, powerRepo)
+        }
+        return mutable
     }
 
     fun addSavedRepository(title: String, url: String) {
@@ -99,6 +109,8 @@ class MediaRepository(
 
     private fun getDefaultSavedRepos(): List<SavedRepo> {
         return listOf(
+            SavedRepo(title = "Power Yabancı Dizi M3U", url = "file://C:/Users/sahin/Downloads/Music/power-yabanci-dizi.m3u"),
+            SavedRepo(title = "Power Sinema M3U", url = "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u"),
             SavedRepo(title = "Türk TV M3U Listesi", url = "https://antensiztv.com.tr/turktv.m3u"),
             SavedRepo(title = "Anizm Anime Deposu", url = "https://anizm.net")
         )
@@ -249,7 +261,7 @@ class MediaRepository(
     }
 
     suspend fun fetchProviderCatalog(provider: SiteProvider): Result<List<ContentItem>> {
-        if (provider.mainUrl.startsWith("http") && (provider.mainUrl.contains(".json") || provider.mainUrl.contains(".m3u"))) {
+        if ((provider.mainUrl.startsWith("http") || provider.mainUrl.startsWith("file://")) && (provider.mainUrl.contains(".json") || provider.mainUrl.contains(".m3u") || provider.mainUrl.contains(".m3u8"))) {
             val playlistRes = fetchDirectPlaylist(provider.mainUrl)
             if (playlistRes.isSuccess) {
                 val items = playlistRes.getOrNull()?.items?.map { m ->
@@ -282,8 +294,14 @@ class MediaRepository(
     private suspend fun fetchDirectPlaylist(url: String) = withContext(Dispatchers.IO) {
         try {
             if (url.startsWith("file://")) {
-                val file = File(url.removePrefix("file://"))
-                return@withContext Result.success(jsonParser.parse(file.readText(), "Yerel Liste"))
+                val path = url.removePrefix("file://")
+                var file = File(path)
+                if (!file.exists()) {
+                    file = File("/sdcard/Download/power-yabanci-dizi.m3u")
+                }
+                if (file.exists()) {
+                    return@withContext Result.success(jsonParser.parse(file.readText(), "Yerel Dizi Listesi"))
+                }
             }
 
             val req = Request.Builder()
@@ -310,6 +328,52 @@ class MediaRepository(
             }
         }
         return result
+    }
+
+    suspend fun searchMovieWatchPageHtml(title: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val encodedQuery = java.net.URLEncoder.encode(title, "UTF-8")
+            val searchUrl = "https://www.hdfilmcehennemi.life/search/"
+            val formBody = okhttp3.FormBody.Builder().add("query", title).build()
+            val req = Request.Builder()
+                .url(searchUrl)
+                .post(formBody)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                .header("Accept", "application/json, text/javascript, */*; q=0.01")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Referer", "https://www.hdfilmcehennemi.life/")
+                .build()
+
+            val resp = client.newCall(req).execute()
+            val bodyText = resp.body?.string() ?: ""
+
+            if (bodyText.contains("result")) {
+                val root = JsonParser.parseString(bodyText).asJsonObject
+                if (root.has("result")) {
+                    val arr = root.getAsJsonArray("result")
+                    if (arr.size() > 0) {
+                        val firstObj = arr.get(0).asJsonObject
+                        val urlPart = firstObj.get("url")?.asString
+                        if (!urlPart.isNullOrBlank()) {
+                            return@withContext if (urlPart.startsWith("http")) urlPart else "https://www.hdfilmcehennemi.life/$urlPart"
+                        }
+                    }
+                }
+            }
+
+            val htmlSearchUrl = "https://www.hdfilmcehennemi.life/arama/$encodedQuery/"
+            val htmlReq = Request.Builder().url(htmlSearchUrl).header("User-Agent", "Mozilla/5.0").build()
+            val htmlResp = client.newCall(htmlReq).execute()
+            val html = htmlResp.body?.string() ?: ""
+            val doc = org.jsoup.Jsoup.parse(html, htmlSearchUrl)
+            val firstLink = doc.select("a[href]").firstOrNull { 
+                val href = it.attr("abs:href")
+                href.contains("hdfilmcehennemi") && !href.contains("/arama/") && !href.contains("/category/") && (href.contains("-izle") || href.contains("/film/"))
+            }
+            firstLink?.attr("abs:href")
+        } catch (e: Exception) {
+            null
+        }
     }
 
     suspend fun fetchContentDetail(detailUrl: String): Result<ContentDetail> {
@@ -375,6 +439,13 @@ class MediaRepository(
 
     fun getDefaultSiteProviders(): List<SiteProvider> {
         return listOf(
+            SiteProvider(
+                name = "HdFilmCehennemi",
+                mainUrl = "https://www.hdfilmcehennemi.life",
+                description = "HdFilmCehennemi — Full HD Türkçe Dublaj & Altyazılı Film/Dizi Arşivi",
+                version = "v1",
+                language = "TR"
+            ),
             SiteProvider(
                 name = "Anizm",
                 mainUrl = "https://anizm.net",

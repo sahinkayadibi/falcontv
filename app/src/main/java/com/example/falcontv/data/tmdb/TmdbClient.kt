@@ -33,6 +33,19 @@ class TmdbClient(private val apiKey: String) {
             .map { it.results }
     }
 
+    suspend fun getMovieDetails(movieId: Int): Result<TmdbMovieDetail> = withContext(Dispatchers.IO) {
+        fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos")
+    }
+
+    suspend fun getTvDetails(tvId: Int): Result<TmdbTvDetail> = withContext(Dispatchers.IO) {
+        fetchData<TmdbTvDetail>("$baseUrl/tv/$tvId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos")
+    }
+
+    suspend fun searchMulti(query: String): Result<List<TmdbSearchResult>> = withContext(Dispatchers.IO) {
+        fetchData<TmdbResponse<TmdbSearchResult>>("$baseUrl/search/multi?api_key=$apiKey&language=$defaultLanguage&query=$query")
+            .map { it.results }
+    }
+
     private inline fun <reified T> fetchData(url: String): Result<T> {
         return try {
             val request = Request.Builder().url(url).build()

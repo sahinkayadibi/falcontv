@@ -45,6 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.ui.viewmodel.CatalogUiState
@@ -94,6 +97,13 @@ fun HomeScreen(
                 ) {
                         // App Logo / Title
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 32.dp, start = 8.dp)) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                                contentDescription = "Falcon TV Logo",
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .padding(end = 8.dp)
+                            )
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.primary,

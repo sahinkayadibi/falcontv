@@ -49,8 +49,15 @@ data class ContentDetail(
     val director: String = "Eyüp Gökhan Özekin",
     val status: String = "Devam Ediyor",
     val country: String = "Türkiye",
+    val isSeries: Boolean = false,
     val episodes: List<Episode> = emptyList(),
-    val cast: List<CastMember> = emptyList()
+    val cast: List<CastMember> = emptyList(),
+    val imdbRating: String = "8.6",
+    val tmdbRating: String = "%89",
+    val ageRating: String = "16+",
+    val genres: List<String> = listOf("Tarih", "Dram", "Aksiyon", "Savaş"),
+    val trailerUrl: String = "",
+    val similarItems: List<ContentItem> = emptyList()
 )
 
 /**
@@ -59,8 +66,8 @@ data class ContentDetail(
 data class Episode(
     val title: String,
     val url: String,
-    val episodeCode: String = "S1 B1",
+    val episodeCode: String = "",
     val duration: String = "2s 42dk",
-    val airDate: String = "27 Şubat 2024",
+    val airDate: String = "2024",
     val thumbnailUrl: String = ""
 )

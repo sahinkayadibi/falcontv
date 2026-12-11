@@ -3,6 +3,7 @@ package com.example.falcontv.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.falcontv.data.model.CastMember
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
@@ -11,6 +12,7 @@ import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.tmdb.TmdbClient
+import java.util.Locale
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -322,65 +324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun cancelExtraction() {
-        _isExtractingStream.value = false
-        _sniffingPageUrl.value = null
-        _streamExtractError.value = null
-    }
-
     fun openContentDetail(contentItem: ContentItem) {
-        if (contentItem.detailUrl.startsWith("tmdb://")) {
-            viewModelScope.launch {
-                _isLoadingDetail.value = true
-                _streamExtractError.value = null
-
-                val allMatches = mutableListOf<ContentItem>()
-                val providersToSearch = _providers.value
-
-                val deferreds = providersToSearch.map { prov ->
-                    async { repository.searchProvider(prov, contentItem.title) }
-                }
-
-                deferreds.awaitAll().forEach { res ->
-                    res.onSuccess { allMatches.addAll(it) }
-                }
-
-                val episodes = if (allMatches.isNotEmpty()) {
-                    allMatches.mapIndexed { index, match ->
-                        Episode(
-                            title = "[${match.providerName}] ${match.title}",
-                            url = match.detailUrl,
-                            episodeCode = "S1 B${index + 1}",
-                            duration = "2s 40dk",
-                            airDate = "2024",
-                            thumbnailUrl = match.posterUrl
-                        )
-                    }
-                } else {
-                    listOf(
-                        Episode(title = "Genç Sultan", url = contentItem.detailUrl, episodeCode = "S1 B1", duration = "2s 42dk", airDate = "27 Şubat 2024", thumbnailUrl = contentItem.posterUrl),
-                        Episode(title = "Korsanlar", url = contentItem.detailUrl, episodeCode = "S1 B2", duration = "2s 25dk", airDate = "5 Mart 2024", thumbnailUrl = contentItem.posterUrl)
-                    )
-                }
-
-                _selectedContentDetail.value = ContentDetail(
-                    title = contentItem.title,
-                    posterUrl = contentItem.posterUrl,
-                    backdropUrl = contentItem.posterUrl,
-                    description = "Tarihin akışını değiştiren büyük lider Sultan Mehmed'in mücadelesi ve yaşadığı dönemin atmosferiyle büyülenmeye hazır olun!",
-                    category = "Savaş & Politika • Dram",
-                    year = if (contentItem.year.isNotBlank()) contentItem.year else "2024",
-                    duration = "2s 40dk",
-                    director = "Eyüp Gökhan Özekin",
-                    status = "Devam Ediyor",
-                    country = "Türkiye",
-                    episodes = episodes
-                )
-                _isLoadingDetail.value = false
-            }
-            return
-        }
-
         val isDirectUrl = contentItem.detailUrl.endsWith(".m3u8") || 
                           contentItem.detailUrl.endsWith(".mp4") || 
                           contentItem.detailUrl.contains(".m3u8?")
@@ -413,12 +357,175 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isLoadingDetail.value = true
             _streamExtractError.value = null
-            val result = repository.fetchContentDetail(contentItem.detailUrl)
-            result.onSuccess { detail ->
-                val updatedDetail = if (detail.posterUrl.isBlank()) {
-                    detail.copy(posterUrl = contentItem.posterUrl)
-                } else detail
-                _selectedContentDetail.value = updatedDetail
+
+            val currentCatalogItems = (_catalogState.value as? CatalogUiState.Success)?.items ?: emptyList()
+            val similarFromCatalog = currentCatalogItems.filter { 
+                it.title != contentItem.title && 
+                (it.category.equals(contentItem.category, ignoreCase = true) || contentItem.category == "Genel")
+            }.take(6)
+
+            if (contentItem.detailUrl.startsWith("tmdb://")) {
+                val uriStr = contentItem.detailUrl.substringAfter("tmdb://")
+                val isTv = uriStr.startsWith("tv/")
+                val idStr = uriStr.substringAfter("/").substringBefore("?")
+                val tmdbId = idStr.toIntOrNull() ?: 0
+
+                var title = contentItem.title
+                var overview = ""
+                var posterUrl = contentItem.posterUrl
+                var backdropUrl = contentItem.posterUrl
+                var year = contentItem.year.ifBlank { "2024" }
+                var rating = "8.2"
+                var duration = "2s 15dk"
+                var genres = listOf("Aksiyon", "Dram", "Sinema")
+                var castList = emptyList<CastMember>()
+                var trailerUrl = ""
+
+                if (tmdbId > 0) {
+                    if (isTv) {
+                        tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
+                            title = tv.name
+                            overview = tv.overview ?: ""
+                            if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
+                            if (tv.fullBackdropUrl.isNotBlank()) backdropUrl = tv.fullBackdropUrl
+                            if (tv.releaseYear.isNotBlank()) year = tv.releaseYear
+                            rating = String.format(Locale.US, "%.1f", tv.voteAverage)
+                            if (!tv.genres.isNullOrEmpty()) genres = tv.genres.map { it.name }
+                            castList = tv.credits?.cast?.take(6)?.map { 
+                                CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl)
+                            } ?: emptyList()
+                            tv.youtubeTrailerKey?.let { key ->
+                                trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                            }
+                        }
+                    } else {
+                        tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
+                            title = m.title
+                            overview = m.overview ?: ""
+                            if (m.fullPosterUrl.isNotBlank()) posterUrl = m.fullPosterUrl
+                            if (m.fullBackdropUrl.isNotBlank()) backdropUrl = m.fullBackdropUrl
+                            if (m.releaseYear.isNotBlank()) year = m.releaseYear
+                            rating = String.format(Locale.US, "%.1f", m.voteAverage)
+                            duration = m.formattedDuration
+                            if (!m.genres.isNullOrEmpty()) genres = m.genres.map { it.name }
+                            castList = m.credits?.cast?.take(6)?.map { 
+                                CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl)
+                            } ?: emptyList()
+                            m.youtubeTrailerKey?.let { key ->
+                                trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                            }
+                        }
+                    }
+                }
+
+                val episodes = listOf(
+                    Episode(
+                        title = if (isTv) "${contentItem.title} Bölüm 1" else "OYNAT",
+                        url = contentItem.detailUrl,
+                        episodeCode = if (isTv) "S1 B1" else "",
+                        duration = duration,
+                        airDate = year.ifBlank { "2024" },
+                        thumbnailUrl = posterUrl
+                    )
+                )
+
+                val finalOverview = overview.ifBlank {
+                    "$title (${year}), yüksek kaliteli Türkçe alt yazı ve ses seçeneğiyle Falcon TV koleksiyonunda yer almaktadır. Keyifli seyirler dileriz!"
+                }
+
+                _selectedContentDetail.value = ContentDetail(
+                    title = title,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdropUrl,
+                    description = finalOverview,
+                    category = genres.joinToString(" • ").ifBlank { contentItem.category },
+                    year = year,
+                    duration = duration,
+                    director = "Falcon TV Özel",
+                    status = if (isTv) "Devam Ediyor" else "Tamamlandı",
+                    country = "Global / TR",
+                    isSeries = isTv,
+                    episodes = episodes,
+                    cast = castList,
+                    imdbRating = rating,
+                    tmdbRating = "%${((rating.toDoubleOrNull() ?: 8.0) * 10).toInt()}",
+                    ageRating = "16+",
+                    genres = genres,
+                    trailerUrl = trailerUrl,
+                    similarItems = similarFromCatalog
+                )
+                _isLoadingDetail.value = false
+                return@launch
+            }
+
+            // Web Scraper or Site Provider Content
+            val fetchResult = repository.fetchContentDetail(contentItem.detailUrl)
+            fetchResult.onSuccess { scrapedDetail ->
+                var finalDetail = if (scrapedDetail.posterUrl.isBlank()) {
+                    scrapedDetail.copy(posterUrl = contentItem.posterUrl)
+                } else scrapedDetail
+
+                // Try enriching with TMDB Search for real cast, backdrop, and overview
+                tmdbClient.searchMulti(contentItem.title).onSuccess { searchResults ->
+                    val topResult = searchResults.firstOrNull()
+                    if (topResult != null) {
+                        val isTv = topResult.mediaType == "tv"
+                        val tmdbId = topResult.id
+                        if (isTv) {
+                            tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
+                                var tUrl = finalDetail.trailerUrl
+                                tv.youtubeTrailerKey?.let { key ->
+                                    tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                                }
+                                finalDetail = finalDetail.copy(
+                                    backdropUrl = if (tv.fullBackdropUrl.isNotBlank()) tv.fullBackdropUrl else finalDetail.backdropUrl,
+                                    description = if (finalDetail.description.length < 20 && !tv.overview.isNullOrBlank()) tv.overview else finalDetail.description,
+                                    imdbRating = String.format(Locale.US, "%.1f", tv.voteAverage),
+                                    tmdbRating = "%${(tv.voteAverage * 10).toInt()}",
+                                    genres = if (!tv.genres.isNullOrEmpty()) tv.genres.map { it.name } else finalDetail.genres,
+                                    cast = if (!tv.credits?.cast.isNullOrEmpty()) {
+                                        tv.credits?.cast?.take(6)?.map { CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl) } ?: finalDetail.cast
+                                    } else finalDetail.cast,
+                                    trailerUrl = tUrl
+                                )
+                            }
+                        } else {
+                            tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
+                                var tUrl = finalDetail.trailerUrl
+                                m.youtubeTrailerKey?.let { key ->
+                                    tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                                }
+                                finalDetail = finalDetail.copy(
+                                    backdropUrl = if (m.fullBackdropUrl.isNotBlank()) m.fullBackdropUrl else finalDetail.backdropUrl,
+                                    description = if (finalDetail.description.length < 20 && !m.overview.isNullOrBlank()) m.overview else finalDetail.description,
+                                    imdbRating = String.format(Locale.US, "%.1f", m.voteAverage),
+                                    tmdbRating = "%${(m.voteAverage * 10).toInt()}",
+                                    duration = m.formattedDuration,
+                                    genres = if (!m.genres.isNullOrEmpty()) m.genres.map { it.name } else finalDetail.genres,
+                                    cast = if (!m.credits?.cast.isNullOrEmpty()) {
+                                        m.credits?.cast?.take(6)?.map { CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl) } ?: finalDetail.cast
+                                    } else finalDetail.cast,
+                                    trailerUrl = tUrl
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val cleanDescription = finalDetail.description.ifBlank {
+                    "${finalDetail.title}, Türkçe ses ve alt yazı desteğiyle Falcon TV platformunda HD kalitede izlenebilir."
+                }
+
+                val detectedIsSeries = finalDetail.isSeries || 
+                                       finalDetail.episodes.size > 1 || 
+                                       finalDetail.category.lowercase().contains("dizi") || 
+                                       finalDetail.category.lowercase().contains("anime")
+
+                _selectedContentDetail.value = finalDetail.copy(
+                    description = cleanDescription,
+                    isSeries = detectedIsSeries,
+                    similarItems = if (finalDetail.similarItems.isEmpty()) similarFromCatalog else finalDetail.similarItems
+                )
                 _isLoadingDetail.value = false
             }.onFailure { err ->
                 if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
@@ -435,6 +542,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissContentDetail() {
         _selectedContentDetail.value = null
         _isLoadingDetail.value = false
+        cancelExtraction()
     }
 
     fun playEpisode(episode: Episode) {
@@ -444,6 +552,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val title = _selectedContentDetail.value?.title?.let { "$it - ${episode.title}" } ?: episode.title
             _currentPlayingEpisodeTitle.value = title
 
+            if (episode.url.startsWith("tmdb://")) {
+                val searchTitle = _selectedContentDetail.value?.title ?: episode.title
+                var targetMovieWatchPageUrl: String? = null
+
+                val movieProviders = (repository.getDefaultSiteProviders() + _providers.value).filter {
+                    it.name.contains("HdFilm", ignoreCase = true) || it.name.contains("Film", ignoreCase = true)
+                }.distinctBy { it.mainUrl }
+
+                for (prov in movieProviders) {
+                    val searchRes = repository.searchProvider(prov, searchTitle)
+                    val matches = searchRes.getOrNull() ?: emptyList()
+                    val matchedItem = matches.firstOrNull { item ->
+                        val itemTitle = item.title.lowercase()
+                        val queryTitle = searchTitle.lowercase()
+                        itemTitle.contains(queryTitle) || queryTitle.contains(itemTitle) ||
+                                (queryTitle.split(" ").firstOrNull { it.length > 3 }?.let { itemTitle.contains(it) } == true)
+                    }
+                    if (matchedItem != null && matchedItem.detailUrl.isNotBlank() && matchedItem.detailUrl.startsWith("http")) {
+                        targetMovieWatchPageUrl = matchedItem.detailUrl
+                        break
+                    }
+                }
+
+                if (targetMovieWatchPageUrl == null) {
+                    targetMovieWatchPageUrl = repository.searchMovieWatchPageHtml(searchTitle)
+                }
+
+                if (targetMovieWatchPageUrl != null) {
+                    val extractRes = repository.extractEpisodeStream(targetMovieWatchPageUrl)
+                    extractRes.onSuccess { media ->
+                        _isExtractingStream.value = false
+                        _sniffingPageUrl.value = null
+                        _playingMedia.value = media.copy(
+                            title = title,
+                            category = "Video"
+                        )
+                    }.onFailure { err ->
+                        if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                            pendingRetryAction = { playEpisode(episode) }
+                            _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                            _isExtractingStream.value = false
+                        } else {
+                            _isExtractingStream.value = false
+                            _sniffingPageUrl.value = targetMovieWatchPageUrl
+                        }
+                    }
+                    return@launch
+                }
+
+                _isExtractingStream.value = false
+                _streamExtractError.value = "Video kaynağı bulunamadı."
+                return@launch
+            }
+
             val result = repository.extractEpisodeStream(episode.url)
             result.onSuccess { media ->
                 _isExtractingStream.value = false
@@ -452,9 +614,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = title,
                     category = _activeProvider.value?.name ?: "Video"
                 )
-            }.onFailure {
-                // Trigger Attached Window Sniffer
-                _sniffingPageUrl.value = episode.url
+            }.onFailure { err ->
+                if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                    pendingRetryAction = { playEpisode(episode) }
+                    _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                    _isExtractingStream.value = false
+                } else {
+                    _isExtractingStream.value = false
+                    _sniffingPageUrl.value = episode.url
+                }
             }
         }
     }
@@ -486,12 +654,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingRetryAction = null
         _catalogState.value = CatalogUiState.Error("Cloudflare doğrulaması iptal edildi.")
         _isLoadingDetail.value = false
+        cancelExtraction()
     }
 
     fun dismissPlayer() {
         _playingMedia.value = null
         _streamExtractError.value = null
+        cancelExtraction()
+    }
+
+    fun cancelExtraction() {
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
+        _cloudflareUrlToResolve.value = null
     }
 }

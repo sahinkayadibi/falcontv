@@ -1,30 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M31,63.928c0,0 6.4,-11 12.1,-13.1c7.2,-2.6 26,-1.4 26,-1.4l38.1,38.1L107,108.928l-32,-1L31,63.928z">
+
+    <!-- Soft Drop Shadow under Emblem -->
+    <path
+        android:pathData="M54,23 L86,39 L78,66 L54,80 L30,66 L22,39 Z"
+        android:fillColor="#40000000" />
+
+    <!-- Outer Falcon Wing Structure (Deep Violet Secondary Feather Layer) -->
+    <path android:pathData="M54,21 L22,37 L30,64 L54,78 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="85.84757"
-                android:endY="92.4963"
-                android:startX="42.9492"
-                android:startY="49.59793"
+                android:startX="22"
+                android:startY="37"
+                android:endX="54"
+                android:endY="78"
                 android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
+                <item android:offset="0.0" android:color="#6D28D9" />
+                <item android:offset="1.0" android:color="#3B0764" />
             </gradient>
         </aapt:attr>
     </path>
+    <path android:pathData="M54,21 L86,37 L78,64 L54,78 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="86"
+                android:startY="37"
+                android:endX="54"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#6D28D9" />
+                <item android:offset="1.0" android:color="#3B0764" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Main Aerodynamic Falcon Wings (Vibrant Neon Purple Gradient) -->
+    <path android:pathData="M54,25 L25,40 L33,61 L54,49 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="25"
+                android:startY="40"
+                android:endX="54"
+                android:endY="61"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#C084FC" />
+                <item android:offset="0.5" android:color="#A855F7" />
+                <item android:offset="1.0" android:color="#7C3AED" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M54,25 L83,40 L75,61 L54,49 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="83"
+                android:startY="40"
+                android:endX="54"
+                android:endY="61"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#C084FC" />
+                <item android:offset="0.5" android:color="#A855F7" />
+                <item android:offset="1.0" android:color="#7C3AED" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Falcon Head & Crest (Sharp Metallic Top) -->
+    <path android:pathData="M54,19 L44,32 L54,41 L64,32 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="19"
+                android:endX="54"
+                android:endY="41"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#F3E8FF" />
+                <item android:offset="0.6" android:color="#D8B4FE" />
+                <item android:offset="1.0" android:color="#A855F7" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Aggressive Falcon Beak Accent -->
+    <path android:pathData="M54,33 L49,37 L54,44 L59,37 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="33"
+                android:endX="54"
+                android:endY="44"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF4757" />
+                <item android:offset="1.0" android:color="#D97706" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Central Hexagonal TV / Shield Screen -->
+    <path android:pathData="M54,42 L72,51 L72,69 L54,78 L36,69 L36,51 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="42"
+                android:endX="54"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#1E1B4B" />
+                <item android:offset="1.0" android:color="#0F0926" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Screen Outline Stroke -->
     <path
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M65.3,45.828l3.8,-6.6c0.2,-0.4 0.1,-0.9 -0.3,-1.1c-0.4,-0.2 -0.9,-0.1 -1.1,0.3l-3.9,6.7c-6.3,-2.8 -13.4,-2.8 -19.7,0l-3.9,-6.7c-0.2,-0.4 -0.7,-0.5 -1.1,-0.3C38.8,38.328 38.7,38.828 38.9,39.228l3.8,6.6C36.2,49.428 31.7,56.028 31,63.928h46C76.3,56.028 71.8,49.428 65.3,45.828zM43.4,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2c-0.3,-0.7 -0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C45.3,56.528 44.5,57.328 43.4,57.328L43.4,57.328zM64.6,57.328c-0.8,0 -1.5,-0.5 -1.8,-1.2s-0.1,-1.5 0.4,-2.1c0.5,-0.5 1.4,-0.7 2.1,-0.4c0.7,0.3 1.2,1 1.2,1.8C66.5,56.528 65.6,57.328 64.6,57.328L64.6,57.328z"
-        android:strokeWidth="1"
-        android:strokeColor="#00000000" />
+        android:pathData="M54,42 L72,51 L72,69 L54,78 L36,69 L36,51 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#A855F7" />
+
+    <!-- Glass Reflection Highlight on TV Screen -->
+    <path
+        android:pathData="M54,42 L72,51 L66,54 L48,45 Z"
+        android:fillColor="#25FFFFFF" />
+
+    <!-- Glowing Play Symbol Core (Streaming TV Media Accent) -->
+    <path android:pathData="M48,50 L66,59 L48,68 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="48"
+                android:startY="50"
+                android:endX="66"
+                android:endY="68"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF6B81" />
+                <item android:offset="0.5" android:color="#FF4757" />
+                <item android:offset="1.0" android:color="#E11D48" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Play Inner Highlight -->
+    <path
+        android:pathData="M49,52 L62,59 L49,53 Z"
+        android:fillColor="#40FFFFFF" />
+
 </vector>

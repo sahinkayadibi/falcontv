@@ -9,6 +9,24 @@ data class TmdbResponse<T>(
     @SerializedName("total_results") val totalResults: Int
 )
 
+data class TmdbGenre(
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String
+)
+
+data class TmdbCastMember(
+    @SerializedName("name") val name: String,
+    @SerializedName("character") val character: String?,
+    @SerializedName("profile_path") val profilePath: String?
+) {
+    val fullProfileUrl: String
+        get() = if (profilePath != null) "https://image.tmdb.org/t/p/w185$profilePath" else ""
+}
+
+data class TmdbCredits(
+    @SerializedName("cast") val cast: List<TmdbCastMember>?
+)
+
 data class TmdbMovie(
     @SerializedName("id") val id: Int,
     @SerializedName("title") val title: String,
@@ -46,3 +64,90 @@ data class TmdbTvShow(
     val releaseYear: String
         get() = firstAirDate?.take(4) ?: ""
 }
+
+data class TmdbVideo(
+    @SerializedName("id") val id: String?,
+    @SerializedName("key") val key: String?,
+    @SerializedName("name") val name: String?,
+    @SerializedName("site") val site: String?,
+    @SerializedName("type") val type: String?
+)
+
+data class TmdbVideos(
+    @SerializedName("results") val results: List<TmdbVideo>?
+)
+
+data class TmdbMovieDetail(
+    @SerializedName("id") val id: Int,
+    @SerializedName("title") val title: String,
+    @SerializedName("overview") val overview: String?,
+    @SerializedName("poster_path") val posterPath: String?,
+    @SerializedName("backdrop_path") val backdropPath: String?,
+    @SerializedName("release_date") val releaseDate: String?,
+    @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("runtime") val runtime: Int?,
+    @SerializedName("genres") val genres: List<TmdbGenre>?,
+    @SerializedName("credits") val credits: TmdbCredits?,
+    @SerializedName("videos") val videos: TmdbVideos? = null
+) {
+    val fullPosterUrl: String
+        get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+
+    val fullBackdropUrl: String
+        get() = if (backdropPath != null) "https://image.tmdb.org/t/p/w1280$backdropPath" else ""
+
+    val formattedDuration: String
+        get() = if (runtime != null && runtime > 0) "${runtime / 60}s ${runtime % 60}dk" else "2s 15dk"
+
+    val releaseYear: String
+        get() = releaseDate?.take(4) ?: ""
+
+    val youtubeTrailerKey: String?
+        get() = videos?.results?.firstOrNull { 
+            (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) && 
+            it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() 
+        }?.key
+}
+
+data class TmdbTvDetail(
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String,
+    @SerializedName("overview") val overview: String?,
+    @SerializedName("poster_path") val posterPath: String?,
+    @SerializedName("backdrop_path") val backdropPath: String?,
+    @SerializedName("first_air_date") val firstAirDate: String?,
+    @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("number_of_seasons") val numberOfSeasons: Int?,
+    @SerializedName("number_of_episodes") val numberOfEpisodes: Int?,
+    @SerializedName("genres") val genres: List<TmdbGenre>?,
+    @SerializedName("credits") val credits: TmdbCredits?,
+    @SerializedName("videos") val videos: TmdbVideos? = null
+) {
+    val fullPosterUrl: String
+        get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+
+    val fullBackdropUrl: String
+        get() = if (backdropPath != null) "https://image.tmdb.org/t/p/w1280$backdropPath" else ""
+
+    val releaseYear: String
+        get() = firstAirDate?.take(4) ?: ""
+
+    val youtubeTrailerKey: String?
+        get() = videos?.results?.firstOrNull { 
+            (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) && 
+            it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() 
+        }?.key
+}
+
+data class TmdbSearchResult(
+    @SerializedName("id") val id: Int,
+    @SerializedName("media_type") val mediaType: String?,
+    @SerializedName("title") val title: String?,
+    @SerializedName("name") val name: String?,
+    @SerializedName("overview") val overview: String?,
+    @SerializedName("poster_path") val posterPath: String?,
+    @SerializedName("backdrop_path") val backdropPath: String?,
+    @SerializedName("vote_average") val voteAverage: Double?,
+    @SerializedName("release_date") val releaseDate: String?,
+    @SerializedName("first_air_date") val firstAirDate: String?
+)

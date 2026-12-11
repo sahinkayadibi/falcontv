@@ -162,7 +162,8 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             ContentDetailScreen(
                 detail = selectedContentDetail!!,
                 onPlayEpisode = { episode -> viewModel.playEpisode(episode) },
-                onDismiss = { viewModel.dismissContentDetail() }
+                onDismiss = { viewModel.dismissContentDetail() },
+                onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) }
             )
         }
 
