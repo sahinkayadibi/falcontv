@@ -266,14 +266,8 @@ class MediaRepository(
         }
         
         // Önce normal istek atmayı dener, Cloudflare 403 veya 503 verirse Bypass denemesi yapar
-        val urlToFetch = if (provider.name.contains("HdFilmCehennemi", true) && !provider.mainUrl.contains("/category/tavsiye-filmler-izle2")) {
-            "${provider.mainUrl.trimEnd('/')}/category/tavsiye-filmler-izle2/page/1/"
-        } else {
-            provider.mainUrl
-        }
-        
-        var result = siteScraper.fetchCatalog(provider.copy(mainUrl = urlToFetch), currentCfUserAgent, currentCfCookie, currentCfHtml)
-        currentCfHtml = null // Sadece bir kez kullanılır
+        var result = siteScraper.fetchCatalog(provider, currentCfUserAgent, currentCfCookie, currentCfHtml)
+        currentCfHtml = null
         
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""

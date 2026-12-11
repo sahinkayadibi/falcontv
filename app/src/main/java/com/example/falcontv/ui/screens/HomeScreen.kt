@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -99,7 +100,7 @@ fun HomeScreen(
                                 modifier = Modifier.padding(end = 8.dp)
                             ) {
                                 Text(
-                                    text = "REELTU",
+                                    text = "FALCON",
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     fontWeight = FontWeight.Black,
                                     color = Color.White,
@@ -317,11 +318,11 @@ fun HomeScreen(
                             }
                         }
                         is CatalogUiState.Success -> {
-                            val allItems = if (selectedCategory == "❤️ Favorilerim") favoriteItems else catalogState.items
+                            val allItems = if (selectedCategory == "❤️ Favori") favoriteItems else catalogState.items
 
                             // FILTER BY MAIN TAB (Live TV vs Movie vs Series) using keywords/heuristics based on category names
                             val mainTabItems = remember(allItems, activeMainTab) {
-                                if (activeMainTab == "Tümü" || selectedCategory == "❤️ Favorilerim") {
+                                if (activeMainTab == "Tümü" || selectedCategory == "❤️ Favori") {
                                     allItems
                                 } else {
                                     allItems.filter { item ->
@@ -338,7 +339,7 @@ fun HomeScreen(
 
                             // DYNAMICALLY EXTRACT ALL UNIQUE CATEGORIES / FOLDERS FROM CURRENT TAB ITEMS
                             val dynamicCategories = remember(mainTabItems) {
-                                val cats = mutableListOf("Tümü", "❤️ Favorilerim")
+                                val cats = mutableListOf("Tümü", "❤️ Favori")
                                 val uniqueCats = mainTabItems.map { it.category.ifBlank { "Genel" } }.distinct()
                                 cats.addAll(uniqueCats)
                                 cats
@@ -376,7 +377,7 @@ fun HomeScreen(
                             val filteredItems = mainTabItems.filter { item ->
                                 val currentCat = item.category.ifBlank { "Genel" }
                                 val matchesFolder = if (activeFolder != null) currentCat.equals(activeFolder, ignoreCase = true)
-                                else if (selectedCategory == "Tümü" || selectedCategory == "❤️ Favorilerim") true
+                                else if (selectedCategory == "Tümü" || selectedCategory == "❤️ Favori") true
                                 else currentCat.equals(selectedCategory, ignoreCase = true)
 
                                 val matchesSearch = if (normSearch.isBlank()) true else {
@@ -388,7 +389,7 @@ fun HomeScreen(
                             }
 
                             // FOLDER GRID VIEW MODE
-                            if (isFolderViewMode && activeFolder == null && searchQuery.isBlank() && selectedCategory != "❤️ Favorilerim") {
+                            if (isFolderViewMode && activeFolder == null && searchQuery.isBlank() && selectedCategory != "❤️ Favori") {
                                 val foldersList = remember(mainTabItems) {
                                     mainTabItems.groupBy { it.category.ifBlank { "Genel" } }
                                 }
@@ -422,7 +423,7 @@ fun HomeScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (selectedCategory == "❤️ Favorilerim") "Henüz favorilere eklenmiş kanal/film yok." else "Aramanıza uygun yayın bulunamadı.",
+                                            text = if (selectedCategory == "❤️ Favori") "Henüz favorilere eklenmiş kanal/film yok." else "Aramanıza uygun yayın bulunamadı.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -438,16 +439,38 @@ fun HomeScreen(
                                     ) {
                                         groupedItems.forEach { (catName, catItems) ->
                                             item {
-                                                Text(
-                                                    text = catName,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = catName,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 18.sp,
+                                                        color = Color.White
+                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = Color(0xFF222222),
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .clickable { viewModel.setSelectedCategory(catName) }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.ChevronRight,
+                                                            contentDescription = "Tümü",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.padding(6.dp)
+                                                        )
+                                                    }
+                                                }
                                                 LazyRow(
                                                     contentPadding = PaddingValues(horizontal = 16.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                                                 ) {
                                                     items(catItems, key = { it.detailUrl + it.title }) { item ->
                                                         val isFav = favoriteItems.any { it.detailUrl == item.detailUrl }
@@ -461,12 +484,12 @@ fun HomeScreen(
                                                                 modifier = Modifier.width(130.dp)
                                                             )
                                                         } else {
-                                                            ReeltuPosterCard(
+                                                            FalconPosterCard(
                                                                 contentItem = item,
                                                                 isFavorite = isFav,
                                                                 onClick = { onContentItemSelected(item) },
                                                                 onToggleFavorite = { onToggleFavorite(item) },
-                                                                modifier = Modifier.width(110.dp)
+                                                                modifier = Modifier.width(115.dp)
                                                             )
                                                         }
                                                     }
@@ -479,8 +502,8 @@ fun HomeScreen(
                                         columns = GridCells.Adaptive(minSize = if (activeMainTab == "Canlı TV") 120.dp else 110.dp),
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(18.dp)
                                     ) {
                                         items(filteredItems, key = { it.detailUrl + it.title }) { item ->
                                             val isFav = favoriteItems.any { it.detailUrl == item.detailUrl }
@@ -494,7 +517,7 @@ fun HomeScreen(
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
                                             } else {
-                                                ReeltuPosterCard(
+                                                FalconPosterCard(
                                                     contentItem = item,
                                                     isFavorite = isFav,
                                                     onClick = { onContentItemSelected(item) },
@@ -734,7 +757,7 @@ fun ChannelCard(
 }
 
 @Composable
-fun ReeltuPosterCard(
+fun FalconPosterCard(
     contentItem: ContentItem,
     isFavorite: Boolean,
     onClick: () -> Unit,
@@ -748,103 +771,60 @@ fun ReeltuPosterCard(
         label = "scale_anim"
     )
 
-    Card(
+    Column(
         modifier = modifier
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable { onClick() },
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isFocused) 8.dp else 4.dp)
+            .clickable { onClick() }
     ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(145.dp)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-            ) {
-                if (contentItem.posterUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = contentItem.posterUrl,
-                        contentDescription = contentItem.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))
-                            )
-                        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(175.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            if (contentItem.posterUrl.isNotBlank()) {
+                AsyncImage(
+                    model = contentItem.posterUrl,
+                    contentDescription = contentItem.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
-
-                // Play Button
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .size(36.dp)
-                        .align(Alignment.Center)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Oynat",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .padding(6.dp)
-                            .fillMaxSize()
-                    )
-                }
-
-                // Favorite Heart Button (Top Right)
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(2.dp)
-                        .size(30.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favori",
-                        tint = if (isFavorite) Color.Red else Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                if (contentItem.category.isNotBlank()) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.75f),
-                        shape = RoundedCornerShape(bottomEnd = 8.dp),
-                        modifier = Modifier.align(Alignment.TopStart)
-                    ) {
-                        Text(
-                            text = contentItem.category,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
             }
 
-            Column(modifier = Modifier.padding(8.dp)) {
-                Text(
-                    text = contentItem.title,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favori",
+                    tint = if (isFavorite) Color.Red else Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = contentItem.title,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = Color.White
+        )
+
+        Text(
+            text = if (contentItem.year.isNotBlank()) contentItem.year else "2026",
+            fontSize = 12.sp,
+            color = Color(0xFF9E9E9E),
+            maxLines = 1
+        )
     }
 }

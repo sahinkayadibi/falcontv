@@ -22,14 +22,23 @@ class SiteProviderScraper(
 ) {
     private val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 
+    private fun getRealDomain(provider: SiteProvider): String {
+        val name = provider.name.lowercase()
+        return when {
+            name.contains("hdfilmcehennemi") -> "https://www.hdfilmcehennemi.de"
+            name.contains("dizibox") -> "https://www.dizibox.pw"
+            else -> provider.mainUrl.substringBefore(".cs3").trimEnd('/')
+        }
+    }
+
     suspend fun fetchCatalog(provider: SiteProvider, ua: String? = null, cookie: String? = null, htmlFromWebView: String? = null): Result<List<ContentItem>> = withContext(Dispatchers.IO) {
         try {
+            val domain = getRealDomain(provider)
             val isHdFilm = provider.name.contains("HdFilmCehennemi", ignoreCase = true)
-            // Eğer URL kök dizinse (hdfilmcehennemi.de gibi) tavsiye filmler sayfasına git
-            val catalogUrl = if (isHdFilm && (provider.mainUrl.endsWith(".de") || provider.mainUrl.endsWith(".de/") || provider.mainUrl.endsWith(".nl") || provider.mainUrl.endsWith(".nl/"))) {
-                "${provider.mainUrl.trimEnd('/')}/category/tavsiye-filmler-izle2/page/1/"
+            val catalogUrl = if (isHdFilm) {
+                "$domain/category/tavsiye-filmler-izle2/page/1/"
             } else {
-                provider.mainUrl
+                domain
             }
 
             val html = if (htmlFromWebView != null) {
@@ -38,7 +47,7 @@ class SiteProviderScraper(
                 val reqBuilder = Request.Builder()
                     .url(catalogUrl)
                     .header("User-Agent", ua ?: userAgent)
-                    .header("Referer", provider.mainUrl)
+                    .header("Referer", domain)
                     
                 cookie?.let { reqBuilder.header("Cookie", it) }
                 val req = reqBuilder.build()
@@ -110,12 +119,13 @@ class SiteProviderScraper(
 
     suspend fun search(provider: SiteProvider, query: String, ua: String? = null, cookie: String? = null, htmlFromWebView: String? = null): Result<List<ContentItem>> = withContext(Dispatchers.IO) {
         try {
+            val domain = getRealDomain(provider)
             val isHdFilm = provider.name.contains("HdFilmCehennemi", ignoreCase = true)
             
             val searchUrl = if (isHdFilm) {
-                "${provider.mainUrl.trimEnd('/')}/search/"
+                "$domain/search/"
             } else {
-                "${provider.mainUrl.trimEnd('/')}/?s=${query.trim()}"
+                "$domain/?s=${query.trim()}"
             }
             
             val html = if (htmlFromWebView != null) {
@@ -129,11 +139,12 @@ class SiteProviderScraper(
                         .header("User-Agent", ua ?: userAgent)
                         .header("Accept", "application/json, text/javascript, */*; q=0.01")
                         .header("X-Requested-With", "XMLHttpRequest")
-                        .header("Referer", "${provider.mainUrl.trimEnd('/')}/")
+                        .header("Referer", "$domain/")
                 } else {
                     Request.Builder()
                         .url(searchUrl)
                         .header("User-Agent", ua ?: userAgent)
+                        .header("Referer", domain)
                 }
                     
                 cookie?.let { reqBuilder.header("Cookie", it) }
@@ -155,8 +166,8 @@ class SiteProviderScraper(
                             val urlPart = obj.get("url")?.asString ?: continue
                             val posterPart = obj.get("poster")?.asString ?: ""
                             
-                            val detailUrl = if (urlPart.startsWith("http")) urlPart else "${provider.mainUrl.trimEnd('/')}/$urlPart"
-                            var poster = if (posterPart.startsWith("http")) posterPart else "${provider.mainUrl.trimEnd('/')}/$posterPart"
+                            val detailUrl = if (urlPart.startsWith("http")) urlPart else "$domain/$urlPart"
+                            var poster = if (posterPart.startsWith("http")) posterPart else "$domain/$posterPart"
                             if (poster.endsWith("/")) poster = poster.dropLast(1)
                             
                             items.add(

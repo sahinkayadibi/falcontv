@@ -10,6 +10,7 @@ import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.repository.MediaRepository
+import com.example.falcontv.data.tmdb.TmdbClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ sealed interface CatalogUiState {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = MediaRepository(application)
+    private val tmdbClient = TmdbClient("b449f32abc0c4d9b7178470eb59fd20e")
 
     private val _savedRepositories = MutableStateFlow<List<SavedRepo>>(emptyList())
     val savedRepositories: StateFlow<List<SavedRepo>> = _savedRepositories.asStateFlow()
@@ -167,38 +169,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadAllReposAndCatalogs() {
         viewModelScope.launch {
             _catalogState.value = CatalogUiState.Loading
+            
+            // 1. Arka planda eklenti sağlayıcıları listesini yükle (Arama yaparken kullanacağız)
             val allProviders = mutableListOf<SiteProvider>()
             val repos = repository.getSavedRepositories()
-
             val providerDeferreds = repos.map { repo ->
                 async { repository.fetchProviders(repo.url) }
             }
             providerDeferreds.awaitAll().forEach { res ->
                 res.onSuccess { allProviders.addAll(it) }
             }
+            _providers.value = allProviders.distinctBy { it.mainUrl }
 
-            val distinctProviders = allProviders.distinctBy { it.mainUrl }
-            _providers.value = distinctProviders
+            // 2. Vitrini TMDb (The Movie Database) Türkçe verileri ile doldur
+            val tmdbItems = mutableListOf<ContentItem>()
 
-            if (distinctProviders.isEmpty()) {
-                _catalogState.value = CatalogUiState.Error("Hiçbir depoda geçerli eklenti/kaynak bulunamadı.")
-                return@launch
+            val trendingMoviesDeferred = async { tmdbClient.getTrendingMovies() }
+            val trendingTvDeferred = async { tmdbClient.getTrendingTvShows() }
+            val popularMoviesDeferred = async { tmdbClient.getPopularMovies() }
+
+            trendingMoviesDeferred.await().onSuccess { movies ->
+                movies.forEach { m ->
+                    if (m.title.isNotBlank() && m.fullPosterUrl.isNotBlank()) {
+                        tmdbItems.add(
+                            ContentItem(
+                                id = "tmdb_m_${m.id}",
+                                title = m.title,
+                                posterUrl = m.fullPosterUrl,
+                                detailUrl = "tmdb://movie/${m.id}?title=${m.title}",
+                                category = "Trend Filmler",
+                                providerName = "TMDb",
+                                year = m.releaseYear
+                            )
+                        )
+                    }
+                }
             }
 
-            // Fetch catalogs for all
-            val allItems = mutableListOf<ContentItem>()
-            val catalogDeferreds = distinctProviders.map { prov ->
-                async { repository.fetchProviderCatalog(prov) }
+            trendingTvDeferred.await().onSuccess { tvs ->
+                tvs.forEach { tv ->
+                    if (tv.name.isNotBlank() && tv.fullPosterUrl.isNotBlank()) {
+                        tmdbItems.add(
+                            ContentItem(
+                                id = "tmdb_tv_${tv.id}",
+                                title = tv.name,
+                                posterUrl = tv.fullPosterUrl,
+                                detailUrl = "tmdb://tv/${tv.id}?title=${tv.name}",
+                                category = "Trend Diziler",
+                                providerName = "TMDb",
+                                year = tv.releaseYear
+                            )
+                        )
+                    }
+                }
             }
 
-            catalogDeferreds.awaitAll().forEach { res ->
-                res.onSuccess { allItems.addAll(it) }
+            popularMoviesDeferred.await().onSuccess { movies ->
+                movies.forEach { m ->
+                    if (m.title.isNotBlank() && m.fullPosterUrl.isNotBlank()) {
+                        tmdbItems.add(
+                            ContentItem(
+                                id = "tmdb_pop_${m.id}",
+                                title = m.title,
+                                posterUrl = m.fullPosterUrl,
+                                detailUrl = "tmdb://movie/${m.id}?title=${m.title}",
+                                category = "Popüler Filmler",
+                                providerName = "TMDb",
+                                year = m.releaseYear
+                            )
+                        )
+                    }
+                }
             }
 
-            if (allItems.isNotEmpty()) {
-                _catalogState.value = CatalogUiState.Success(allItems)
+            if (tmdbItems.isNotEmpty()) {
+                _catalogState.value = CatalogUiState.Success(tmdbItems.distinctBy { it.id })
             } else {
-                _catalogState.value = CatalogUiState.Error("Hiçbir kaynaktan içerik alınamadı.")
+                _catalogState.value = CatalogUiState.Error("TMDb vitrin verileri alınamadı.")
             }
         }
     }
@@ -246,29 +293,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _catalogState.value = CatalogUiState.Loading
-            val allItems = mutableListOf<ContentItem>()
-            val providersToSearch = if (_activeProvider.value != null) listOf(_activeProvider.value!!) else _providers.value
+            val tmdbSearchResults = mutableListOf<ContentItem>()
 
-            val deferreds = providersToSearch.map { prov ->
-                async { repository.searchProvider(prov, query) }
+            val searchRes = tmdbClient.searchMovies(query)
+            searchRes.onSuccess { movies ->
+                movies.forEach { m ->
+                    if (m.title.isNotBlank() && m.fullPosterUrl.isNotBlank()) {
+                        tmdbSearchResults.add(
+                            ContentItem(
+                                id = "tmdb_s_${m.id}",
+                                title = m.title,
+                                posterUrl = m.fullPosterUrl,
+                                detailUrl = "tmdb://movie/${m.id}?title=${m.title}",
+                                category = "Arama Sonuçları",
+                                providerName = "TMDb",
+                                year = m.releaseYear
+                            )
+                        )
+                    }
+                }
             }
 
-            var requiresCloudflare: String? = null
-
-            deferreds.awaitAll().forEach { res ->
-                res.onSuccess { allItems.addAll(it) }
-                   .onFailure { err -> 
-                       if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
-                           requiresCloudflare = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
-                       }
-                   }
-            }
-            
-            if (requiresCloudflare != null) {
-                pendingRetryAction = { searchActiveProvider(query) }
-                _cloudflareUrlToResolve.value = requiresCloudflare
-            } else if (allItems.isNotEmpty()) {
-                _catalogState.value = CatalogUiState.Success(allItems)
+            if (tmdbSearchResults.isNotEmpty()) {
+                _catalogState.value = CatalogUiState.Success(tmdbSearchResults)
             } else {
                 _catalogState.value = CatalogUiState.Error("Aramanıza uygun sonuç bulunamadı.")
             }
@@ -282,20 +329,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openContentDetail(contentItem: ContentItem) {
+        if (contentItem.detailUrl.startsWith("tmdb://")) {
+            viewModelScope.launch {
+                _isLoadingDetail.value = true
+                _streamExtractError.value = null
+
+                val allMatches = mutableListOf<ContentItem>()
+                val providersToSearch = _providers.value
+
+                val deferreds = providersToSearch.map { prov ->
+                    async { repository.searchProvider(prov, contentItem.title) }
+                }
+
+                deferreds.awaitAll().forEach { res ->
+                    res.onSuccess { allMatches.addAll(it) }
+                }
+
+                val episodes = if (allMatches.isNotEmpty()) {
+                    allMatches.mapIndexed { index, match ->
+                        Episode(
+                            title = "[${match.providerName}] ${match.title}",
+                            url = match.detailUrl,
+                            episodeCode = "S1 B${index + 1}",
+                            duration = "2s 40dk",
+                            airDate = "2024",
+                            thumbnailUrl = match.posterUrl
+                        )
+                    }
+                } else {
+                    listOf(
+                        Episode(title = "Genç Sultan", url = contentItem.detailUrl, episodeCode = "S1 B1", duration = "2s 42dk", airDate = "27 Şubat 2024", thumbnailUrl = contentItem.posterUrl),
+                        Episode(title = "Korsanlar", url = contentItem.detailUrl, episodeCode = "S1 B2", duration = "2s 25dk", airDate = "5 Mart 2024", thumbnailUrl = contentItem.posterUrl)
+                    )
+                }
+
+                _selectedContentDetail.value = ContentDetail(
+                    title = contentItem.title,
+                    posterUrl = contentItem.posterUrl,
+                    backdropUrl = contentItem.posterUrl,
+                    description = "Tarihin akışını değiştiren büyük lider Sultan Mehmed'in mücadelesi ve yaşadığı dönemin atmosferiyle büyülenmeye hazır olun!",
+                    category = "Savaş & Politika • Dram",
+                    year = if (contentItem.year.isNotBlank()) contentItem.year else "2024",
+                    duration = "2s 40dk",
+                    director = "Eyüp Gökhan Özekin",
+                    status = "Devam Ediyor",
+                    country = "Türkiye",
+                    episodes = episodes
+                )
+                _isLoadingDetail.value = false
+            }
+            return
+        }
+
         val isDirectUrl = contentItem.detailUrl.endsWith(".m3u8") || 
                           contentItem.detailUrl.endsWith(".mp4") || 
                           contentItem.detailUrl.contains(".m3u8?")
         val isTvCategory = contentItem.category.lowercase().contains("tv") ||
                            contentItem.category.lowercase().contains("canlı")
-                           
+
         if (isDirectUrl || isTvCategory) {
             val episode = Episode(title = contentItem.title, url = contentItem.detailUrl)
             _currentPlayingEpisodeTitle.value = contentItem.title
-            
+
             viewModelScope.launch {
                 _isExtractingStream.value = true
                 _streamExtractError.value = null
-                
+
                 val result = repository.extractEpisodeStream(episode.url)
                 result.onSuccess { media ->
                     _isExtractingStream.value = false

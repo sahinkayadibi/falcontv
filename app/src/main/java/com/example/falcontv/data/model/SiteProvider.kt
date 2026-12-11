@@ -25,7 +25,14 @@ data class ContentItem(
     val posterUrl: String = "",
     val detailUrl: String,
     val category: String = "Genel",
-    val providerName: String = ""
+    val providerName: String = "",
+    val year: String = ""
+)
+
+data class CastMember(
+    val name: String,
+    val character: String,
+    val imageUrl: String
 )
 
 /**
@@ -34,8 +41,16 @@ data class ContentItem(
 data class ContentDetail(
     val title: String,
     val posterUrl: String = "",
+    val backdropUrl: String = "",
     val description: String = "",
-    val episodes: List<Episode> = emptyList()
+    val category: String = "Savaş & Politika • Dram",
+    val year: String = "2024",
+    val duration: String = "2s 40dk",
+    val director: String = "Eyüp Gökhan Özekin",
+    val status: String = "Devam Ediyor",
+    val country: String = "Türkiye",
+    val episodes: List<Episode> = emptyList(),
+    val cast: List<CastMember> = emptyList()
 )
 
 /**
@@ -43,5 +58,9 @@ data class ContentDetail(
  */
 data class Episode(
     val title: String,
-    val url: String
+    val url: String,
+    val episodeCode: String = "S1 B1",
+    val duration: String = "2s 42dk",
+    val airDate: String = "27 Şubat 2024",
+    val thumbnailUrl: String = ""
 )
