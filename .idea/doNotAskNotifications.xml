@@ -4,6 +4,7 @@
     <option name="idToDisplayName">
       <map>
         <entry key="Deploy" value="Deploy" />
+        <entry key="Gemini - Agent notifications" value="Agent Mode Notifications" />
       </map>
     </option>
   </component>
