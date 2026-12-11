@@ -1,12 +1,19 @@
 package com.example.falcontv.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +37,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,12 +46,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
@@ -61,6 +74,12 @@ fun ContentDetailScreen(
     var isAddedToList by remember { mutableStateOf(false) }
     var episodeSearchQuery by remember { mutableStateOf("") }
     var isTrailerDialogOpen by remember { mutableStateOf(false) }
+    var isTrailerFullscreen by remember { mutableStateOf(false) }
+    var trailerWebView by remember { mutableStateOf<WebView?>(null) }
+    var fullscreenVideoView by remember { mutableStateOf<View?>(null) }
+    var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    val activity = remember(context) { context.findActivity() }
+    var previousRequestedOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
 
@@ -76,6 +95,15 @@ fun ContentDetailScreen(
 
     val displayCast = detail.cast
     val displaySimilarItems = detail.similarItems
+    val episodesBySeason = remember(detail.episodes) {
+        val seasonPattern = Regex("""(?:s|sezon\s*)(\d+)""", RegexOption.IGNORE_CASE)
+        detail.episodes.groupBy { episode ->
+            seasonPattern.find(episode.episodeCode)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        }.toSortedMap()
+    }
+    var selectedSeason by remember(detail) {
+        mutableIntStateOf(episodesBySeason.keys.firstOrNull() ?: 1)
+    }
 
     Box(
         modifier = Modifier
@@ -238,9 +266,10 @@ fun ContentDetailScreen(
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
                     Button(
                         onClick = {
-                            if (detail.episodes.isNotEmpty()) {
-                                onPlayEpisode(detail.episodes.first())
-                            } else {
+                            val firstEpisode = detail.episodes.firstOrNull()
+                            if (firstEpisode != null && firstEpisode.url.isNotBlank()) {
+                                onPlayEpisode(firstEpisode)
+                            } else if (detail.episodes.isEmpty() && !isSeries) {
                                 onPlayEpisode(Episode(title = detail.title, url = detail.posterUrl))
                             }
                         },
@@ -470,12 +499,50 @@ fun ContentDetailScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = "${detail.episodes.size} Bölüm",
+                                text = "${episodesBySeason[selectedSeason]?.size ?: detail.episodes.size} Bölüm",
                                 fontSize = 12.sp,
                                 color = Color.Gray
                             )
                         }
                         Spacer(modifier = Modifier.height(10.dp))
+
+                        if (episodesBySeason.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp)
+                            ) {
+                                items(episodesBySeason.keys.toList()) { season ->
+                                    val isSelected = season == selectedSeason
+                                    Surface(
+                                        modifier = Modifier.clickable { selectedSeason = season },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isSelected) Color(0xFF39352B) else Color.Transparent,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (isSelected) Color(0xFF8B8068) else Color(0xFF2E2E3E)
+                                        )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = season.toString() + ". Sezon",
+                                                color = if (isSelected) Color.White else Color.LightGray,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp
+                                            )
+                                            Text(
+                                                text = (episodesBySeason[season]?.size ?: 0).toString() + " bölüm",
+                                                color = if (isSelected) Color(0xFFCEC8B8) else Color.Gray,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
 
                         if (detail.episodes.size > 5) {
                             OutlinedTextField(
@@ -508,7 +575,7 @@ fun ContentDetailScreen(
                 }
 
                 item {
-                    val filteredEpisodes = detail.episodes.filter { ep ->
+                    val filteredEpisodes = (episodesBySeason[selectedSeason] ?: detail.episodes).filter { ep ->
                         ep.title.contains(episodeSearchQuery, ignoreCase = true) ||
                                 ep.episodeCode.contains(episodeSearchQuery, ignoreCase = true)
                     }
@@ -522,7 +589,7 @@ fun ContentDetailScreen(
                                 Card(
                                     modifier = Modifier
                                         .width(260.dp)
-                                        .clickable { onPlayEpisode(ep) },
+                                        .clickable(enabled = ep.url.isNotBlank()) { onPlayEpisode(ep) },
                                     colors = CardDefaults.cardColors(containerColor = Color(0xFF14141E)),
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
@@ -845,7 +912,7 @@ fun ContentDetailScreen(
             )
         }
 
-        // EMBEDDED IN-APP TRAILER PLAYER DIALOG (YOUTUBE REKLAMSIZ GÖMÜLÜ OYNATICI)
+        // In-app YouTube trailer player with a custom fullscreen surface.
         if (isTrailerDialogOpen) {
             val trailerEmbedUrl = remember(detail) {
                 if (detail.trailerUrl.isNotBlank() && (detail.trailerUrl.contains("youtube.com") || detail.trailerUrl.contains("youtu.be"))) {
@@ -861,74 +928,216 @@ fun ContentDetailScreen(
                 } else if (detail.trailerUrl.startsWith("http")) {
                     detail.trailerUrl
                 } else {
-                    "https://www.youtube-nocookie.com/embed?listType=search&list=${Uri.encode(detail.title + " fragman")}&autoplay=1"
+                    "https://www.youtube.com/results?search_query=${Uri.encode(detail.title + " official trailer")}"
                 }
             }
 
-            Dialog(onDismissRequest = { isTrailerDialogOpen = false }) {
+            fun leaveTrailerFullscreen() {
+                fullscreenVideoView?.let { videoView ->
+                    (videoView.parent as? ViewGroup)?.removeView(videoView)
+                }
+                fullscreenVideoView = null
+                trailerWebView?.visibility = View.VISIBLE
+                fullscreenCallback?.onCustomViewHidden()
+                fullscreenCallback = null
+                isTrailerFullscreen = false
+                activity?.let { host ->
+                    host.requestedOrientation = previousRequestedOrientation
+                    WindowInsetsControllerCompat(host.window, host.window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+
+            BackHandler(enabled = isTrailerFullscreen) {
+                leaveTrailerFullscreen()
+            }
+
+            Dialog(
+                onDismissRequest = {
+                    if (isTrailerFullscreen) leaveTrailerFullscreen()
+                    isTrailerDialogOpen = false
+                },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = !isTrailerFullscreen
+                )
+            ) {
+                val dialogView = LocalView.current
+                SideEffect {
+                    val dialogWindow = (dialogView as? DialogWindowProvider)?.window
+                        ?: (dialogView.parent as? DialogWindowProvider)?.window
+                        ?: (dialogView.parent?.parent as? DialogWindowProvider)?.window
+                    dialogWindow?.setLayout(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        if (isTrailerFullscreen) {
+                            WindowManager.LayoutParams.MATCH_PARENT
+                        } else {
+                            WindowManager.LayoutParams.WRAP_CONTENT
+                        }
+                    )
+                }
+
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF14141E),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(8.dp)
+                    shape = if (isTrailerFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp),
+                    color = if (isTrailerFullscreen) Color.Black else Color(0xFF14141E),
+                    modifier = if (isTrailerFullscreen) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier
+                            .fillMaxWidth(0.96f)
+                            .padding(8.dp)
+                    }
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${detail.title} - Fragman",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { isTrailerDialogOpen = false }) {
-                                Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
+                    Column(
+                        modifier = if (isTrailerFullscreen) Modifier.fillMaxSize() else Modifier.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (!isTrailerFullscreen) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${detail.title} - Fragman",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { isTrailerDialogOpen = false }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
+                                }
                             }
+                            Spacer(modifier = Modifier.height(8.dp))
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(230.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black)
+                            modifier = if (isTrailerFullscreen) {
+                                Modifier.fillMaxSize()
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.Black)
+                            },
+                            contentAlignment = Alignment.Center
                         ) {
                             AndroidView(
                                 factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                        settings.apply {
-                                            javaScriptEnabled = true
-                                            domStorageEnabled = true
-                                            mediaPlaybackRequiresUserGesture = false
-                                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                            userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                                    FrameLayout(ctx).apply {
+                                        val playerView = WebView(ctx).apply {
+                                            trailerWebView = this
+                                            layoutParams = FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            settings.apply {
+                                                javaScriptEnabled = true
+                                                domStorageEnabled = true
+                                                mediaPlaybackRequiresUserGesture = false
+                                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                            }
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onShowCustomView(
+                                                    view: View?,
+                                                    callback: CustomViewCallback?
+                                                ) {
+                                                    if (view == null) return
+                                                    (view.parent as? ViewGroup)?.removeView(view)
+                                                    addView(
+                                                        view,
+                                                        FrameLayout.LayoutParams(
+                                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                                        )
+                                                    )
+                                                    visibility = View.GONE
+                                                    fullscreenVideoView = view
+                                                    fullscreenCallback = callback
+                                                    isTrailerFullscreen = true
+                                                    activity?.let { host ->
+                                                        previousRequestedOrientation = host.requestedOrientation
+                                                        host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                        WindowInsetsControllerCompat(host.window, host.window.decorView)
+                                                            .hide(WindowInsetsCompat.Type.systemBars())
+                                                    }
+                                                }
+
+                                                override fun onHideCustomView() {
+                                                    leaveTrailerFullscreen()
+                                                }
+                                            }
+                                            webViewClient = WebViewClient()
                                         }
-                                        webChromeClient = WebChromeClient()
-                                        webViewClient = WebViewClient()
-                                        loadUrl(trailerEmbedUrl)
+                                        addView(
+                                            playerView,
+                                            FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        )
+                                        playerView.loadUrl(
+                                            trailerEmbedUrl,
+                                            mapOf("Referer" to "https://com.example.falcontv/")
+                                        )
                                     }
+                                },
+                                update = { container ->
+                                    trailerWebView?.let { playerView ->
+                                        if (playerView.parent !== container && fullscreenVideoView == null) {
+                                            (playerView.parent as? ViewGroup)?.removeView(playerView)
+                                            container.addView(
+                                                playerView,
+                                                FrameLayout.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                onRelease = { _ ->
+                                    trailerWebView?.let { playerView ->
+                                        (playerView.parent as? ViewGroup)?.removeView(playerView)
+                                        playerView.stopLoading()
+                                        playerView.destroy()
+                                    }
+                                    fullscreenVideoView?.let { videoView ->
+                                        (videoView.parent as? ViewGroup)?.removeView(videoView)
+                                    }
+                                    trailerWebView = null
+                                    fullscreenVideoView = null
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
+
+                            if (isTrailerFullscreen) {
+                                IconButton(
+                                    onClick = { leaveTrailerFullscreen() },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(12.dp)
+                                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Tam ekrandan çık", tint = Color.White)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

@@ -346,6 +346,7 @@ class MediaRepository(
 
             val resp = client.newCall(req).execute()
             val bodyText = resp.body?.string() ?: ""
+            android.util.Log.d("FalconTV", "searchMovieWatchPageHtml API resp: $bodyText")
 
             if (bodyText.contains("result")) {
                 val root = JsonParser.parseString(bodyText).asJsonObject
@@ -353,9 +354,15 @@ class MediaRepository(
                     val arr = root.getAsJsonArray("result")
                     if (arr.size() > 0) {
                         val firstObj = arr.get(0).asJsonObject
-                        val urlPart = firstObj.get("url")?.asString
+                        val slug = firstObj.get("slug")?.asString
+                        val slugPrefix = firstObj.get("slug_prefix")?.asString ?: ""
+                        val urlPart = firstObj.get("url")?.asString ?: if (!slug.isNullOrBlank()) "$slugPrefix$slug" else null
+
                         if (!urlPart.isNullOrBlank()) {
-                            return@withContext if (urlPart.startsWith("http")) urlPart else "https://www.hdfilmcehennemi.life/$urlPart"
+                            val fullUrl = if (urlPart.startsWith("http")) urlPart else "https://www.hdfilmcehennemi.life/$urlPart"
+                            val finalUrl = if (fullUrl.endsWith("/")) fullUrl else "$fullUrl/"
+                            android.util.Log.d("FalconTV", "searchMovieWatchPageHtml matched API url: $finalUrl")
+                            return@withContext finalUrl
                         }
                     }
                 }

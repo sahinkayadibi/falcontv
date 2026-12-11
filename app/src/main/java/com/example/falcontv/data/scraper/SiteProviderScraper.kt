@@ -25,7 +25,7 @@ class SiteProviderScraper(
     private fun getRealDomain(provider: SiteProvider): String {
         val name = provider.name.lowercase()
         return when {
-            name.contains("hdfilmcehennemi") -> "https://www.hdfilmcehennemi.de"
+            name.contains("hdfilmcehennemi") -> if (provider.mainUrl.startsWith("http")) provider.mainUrl.trimEnd('/') else "https://www.hdfilmcehennemi.life"
             name.contains("dizibox") -> "https://www.dizibox.pw"
             else -> provider.mainUrl.substringBefore(".cs3").trimEnd('/')
         }
@@ -163,13 +163,15 @@ class SiteProviderScraper(
                         for (i in 0 until resultArr.size()) {
                             val obj = resultArr.get(i).asJsonObject
                             val title = obj.get("title")?.asString ?: continue
-                            val urlPart = obj.get("url")?.asString ?: continue
+                            val slug = obj.get("slug")?.asString
+                            val slugPrefix = obj.get("slug_prefix")?.asString ?: ""
+                            val urlPart = obj.get("url")?.asString ?: if (!slug.isNullOrBlank()) "$slugPrefix$slug" else continue
                             val posterPart = obj.get("poster")?.asString ?: ""
-                            
+
                             val detailUrl = if (urlPart.startsWith("http")) urlPart else "$domain/$urlPart"
-                            var poster = if (posterPart.startsWith("http")) posterPart else "$domain/$posterPart"
+                            var poster = if (posterPart.startsWith("http")) posterPart else "$domain/uploads/poster/$posterPart"
                             if (poster.endsWith("/")) poster = poster.dropLast(1)
-                            
+
                             items.add(
                                 ContentItem(
                                     title = title,
@@ -311,7 +313,33 @@ class SiteProviderScraper(
                 }
             }
 
-            // 3. Scan data-url / data-src attributes on div, button, li elements (server selector tabs)
+            // 3. Scan option tab links (server selector sub-pages)
+            val optionLinks = doc.select("nav.card-nav a[href], .nav-tabs a[href], .options-list a[href], .video-options a[href]")
+            for (opt in optionLinks) {
+                val optUrl = opt.attr("abs:href")
+                if (optUrl.isBlank() || optUrl == episodeUrl) continue
+                try {
+                    val optReq = Request.Builder().url(optUrl).header("User-Agent", userAgent).header("Referer", episodeUrl).build()
+                    val optResp = client.newCall(optReq).execute()
+                    val optHtml = optResp.body?.string() ?: ""
+                    val optDoc = Jsoup.parse(optHtml, optUrl)
+
+                    val optIframes = optDoc.select("iframe[src], iframe[data-src], iframe[data-url]")
+                    for (iframe in optIframes) {
+                        val rawSrc = iframe.attr("src").ifEmpty { iframe.attr("data-src") }.ifEmpty { iframe.attr("data-url") }
+                        if (rawSrc.isBlank() || rawSrc.startsWith("about:") || rawSrc.startsWith("javascript:")) continue
+                        val fullIframeUrl = buildAbsUrl(optUrl, if (rawSrc.startsWith("//")) "https:$rawSrc" else rawSrc)
+                        val resolvedStream = resolveVideoHost(fullIframeUrl, optUrl)
+                        if (resolvedStream != null) {
+                            return@withContext Result.success(resolvedStream)
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+
+            // 4. Scan data-url / data-src attributes on div, button, li elements (server selector tabs)
             val dataElements = doc.select("[data-url], [data-src], [data-video], [data-embed]")
             for (el in dataElements) {
                 val dataVal = el.attr("data-url")
@@ -341,10 +369,40 @@ class SiteProviderScraper(
     }
 
     /**
-     * Dedicated resolver for major video hosts (Sibnet, Vidmoly, OK.ru, VK, Fembed, HLS/MP4 embed pages).
+     * Dedicated resolver for major video hosts (Rapidrame, HdFilmCehennemi, Sibnet, Vidmoly, OK.ru, VK, Fembed, HLS/MP4 embed pages).
      */
     private fun resolveVideoHost(embedUrl: String, parentReferer: String): String? {
         try {
+            // Rapidrame / HdFilmCehennemi Local Player Resolver
+            if (embedUrl.contains("hdfilmcehennemi") || embedUrl.contains("rapidrame") || embedUrl.contains("kayan.site") || embedUrl.contains("/player/")) {
+                val req = Request.Builder()
+                    .url(embedUrl)
+                    .header("User-Agent", userAgent)
+                    .header("Referer", parentReferer)
+                    .build()
+                val resp = client.newCall(req).execute()
+                val html = resp.body?.string() ?: ""
+
+                val scriptTags = Jsoup.parse(html, embedUrl).select("script")
+                for (s in scriptTags) {
+                    val scriptData = s.data()
+                    val textToSearch = if (scriptData.contains("eval(function")) unpackJs(scriptData) else scriptData
+
+                    val fileLinkPattern = Pattern.compile("""file_link\s*=\s*["']([^"']+)["']""")
+                    val flMatcher = fileLinkPattern.matcher(textToSearch)
+                    if (flMatcher.find()) {
+                        val encoded = flMatcher.group(1)
+                        if (encoded != null) {
+                            val decoded = decodeBase64(encoded)
+                            if (decoded != null) return decoded
+                        }
+                    }
+
+                    val directMedia = findDirectMediaUrl(textToSearch)
+                    if (directMedia != null) return directMedia
+                }
+            }
+
             // Sibnet Direct Resolver
             if (embedUrl.contains("sibnet.ru")) {
                 val req = Request.Builder()
@@ -409,6 +467,43 @@ class SiteProviderScraper(
             e.printStackTrace()
         }
         return null
+    }
+
+    private fun unpackJs(packedJs: String): String {
+        try {
+            val pattern = Pattern.compile("""eval\(function\(p,a,c,k,e,d\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)""", Pattern.DOTALL)
+            val matcher = pattern.matcher(packedJs)
+            if (matcher.find()) {
+                val p = matcher.group(1) ?: return packedJs
+                val a = matcher.group(2)?.toIntOrNull() ?: 10
+                val c = matcher.group(3)?.toIntOrNull() ?: 0
+                val k = matcher.group(4)?.split("|") ?: emptyList()
+
+                var result = p
+                for (i in c - 1 downTo 0) {
+                    val key = if (i < k.size && k[i].isNotEmpty()) k[i] else i.toString(a)
+                    val radixStr = i.toString(a)
+                    result = result.replace(Regex("\\b$radixStr\\b"), key)
+                }
+                return result
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return packedJs
+    }
+
+    private fun decodeBase64(str: String): String? {
+        return try {
+            val cleaned = str.trim()
+            val decodedBytes = android.util.Base64.decode(cleaned, android.util.Base64.DEFAULT)
+            val result = String(decodedBytes, Charsets.UTF_8)
+            if (result.contains("http://") || result.contains("https://") || result.contains(".m3u8") || result.contains(".mp4")) {
+                result
+            } else null
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun findDirectMediaUrl(html: String): String? {

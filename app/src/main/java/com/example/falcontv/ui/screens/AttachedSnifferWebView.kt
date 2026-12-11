@@ -61,6 +61,17 @@ fun AttachedSnifferWebView(
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            view?.evaluateJavascript(
+                                "(function() { " +
+                                "var v = document.querySelector('video'); if (v) { v.play(); } " +
+                                "var btn = document.querySelector('.play-button, #play-button, .play-icon, .vjs-big-play-button, #player, iframe'); " +
+                                "if (btn) { btn.click(); } " +
+                                "})();", null
+                            )
+                        }
                     }
 
                     loadUrl(pageUrl)
@@ -75,12 +86,14 @@ fun AttachedSnifferWebView(
 
 private fun isVideoStream(url: String): Boolean {
     if (url.endsWith(".jpg") || url.endsWith(".png") || url.endsWith(".gif") ||
-        url.endsWith(".js") || url.endsWith(".css") || url.endsWith(".ico") || url.endsWith(".woff")) {
+        url.endsWith(".js") || url.endsWith(".css") || url.endsWith(".ico") || url.endsWith(".woff") || url.endsWith(".svg")) {
         return false
     }
     return url.contains(".m3u8") ||
-            (url.contains(".mp4") && !url.contains("favicon")) ||
+            (url.contains(".mp4") && !url.contains("favicon") && !url.contains("logo")) ||
             url.contains("video.sibnet.ru/v/") ||
-            (url.contains("vidmoly") && url.contains(".m3u8")) ||
-            (url.contains("ok.ru") && (url.contains("video") || url.contains("m3u8")))
+            url.contains("vidmoly") ||
+            (url.contains("ok.ru") && (url.contains("video") || url.contains("m3u8"))) ||
+            url.contains("googlevideo.com/videoplayback") ||
+            url.contains("rapidrame.com")
 }

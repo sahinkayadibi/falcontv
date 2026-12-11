@@ -380,11 +380,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var genres = listOf("Aksiyon", "Dram", "Sinema")
                 var castList = emptyList<CastMember>()
                 var trailerUrl = ""
+                var tvEpisodes = emptyList<Episode>()
 
                 if (tmdbId > 0) {
                     if (isTv) {
                         tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
                             title = tv.name
+                            tv.seasons.orEmpty()
+                                .filter { it.seasonNumber > 0 }
+                                .sortedBy { it.seasonNumber }
+                                .forEach { season ->
+                                    tmdbClient.getTvSeasonDetails(tmdbId, season.seasonNumber).onSuccess { seasonDetail ->
+                                        tvEpisodes = tvEpisodes + seasonDetail.episodes.orEmpty()
+                                            .sortedBy { it.episodeNumber }
+                                            .map { episode ->
+                                                Episode(
+                                                    title = episode.name?.takeIf { it.isNotBlank() }
+                                                        ?: "Bölüm " + episode.episodeNumber,
+                                                    url = "",
+                                                    episodeCode = "S" + season.seasonNumber + " B" + episode.episodeNumber,
+                                                    duration = episode.runtime?.let { it.toString() + " dk" } ?: "",
+                                                    airDate = episode.airDate.orEmpty().take(4),
+                                                    thumbnailUrl = episode.fullStillUrl.ifBlank { posterUrl }
+                                                )
+                                            }
+                                    }
+                                }
                             overview = tv.overview ?: ""
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
                             if (tv.fullBackdropUrl.isNotBlank()) backdropUrl = tv.fullBackdropUrl
@@ -418,16 +439,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                val episodes = listOf(
-                    Episode(
-                        title = if (isTv) "${contentItem.title} Bölüm 1" else "OYNAT",
-                        url = contentItem.detailUrl,
-                        episodeCode = if (isTv) "S1 B1" else "",
-                        duration = duration,
-                        airDate = year.ifBlank { "2024" },
-                        thumbnailUrl = posterUrl
+                val episodes = if (isTv) {
+                    tvEpisodes
+                } else {
+                    listOf(
+                        Episode(
+                            title = "OYNAT",
+                            url = contentItem.detailUrl,
+                            duration = duration,
+                            airDate = year.ifBlank { "2024" },
+                            thumbnailUrl = posterUrl
+                        )
                     )
-                )
+                }
 
                 val finalOverview = overview.ifBlank {
                     "$title (${year}), yüksek kaliteli Türkçe alt yazı ve ses seçeneğiyle Falcon TV koleksiyonunda yer almaktadır. Keyifli seyirler dileriz!"
@@ -551,6 +575,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _streamExtractError.value = null
             val title = _selectedContentDetail.value?.title?.let { "$it - ${episode.title}" } ?: episode.title
             _currentPlayingEpisodeTitle.value = title
+            android.util.Log.d("FalconTV", "playEpisode started for: $title, url: ${episode.url}")
 
             if (episode.url.startsWith("tmdb://")) {
                 val searchTitle = _selectedContentDetail.value?.title ?: episode.title
@@ -571,16 +596,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (matchedItem != null && matchedItem.detailUrl.isNotBlank() && matchedItem.detailUrl.startsWith("http")) {
                         targetMovieWatchPageUrl = matchedItem.detailUrl
+                        android.util.Log.d("FalconTV", "Found provider match: ${matchedItem.title} -> ${matchedItem.detailUrl}")
                         break
                     }
                 }
 
                 if (targetMovieWatchPageUrl == null) {
                     targetMovieWatchPageUrl = repository.searchMovieWatchPageHtml(searchTitle)
+                    android.util.Log.d("FalconTV", "HTML search match: $targetMovieWatchPageUrl")
                 }
 
                 if (targetMovieWatchPageUrl != null) {
                     val extractRes = repository.extractEpisodeStream(targetMovieWatchPageUrl)
+                    android.util.Log.d("FalconTV", "Extract stream res: $extractRes")
                     extractRes.onSuccess { media ->
                         _isExtractingStream.value = false
                         _sniffingPageUrl.value = null
@@ -596,6 +624,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             _isExtractingStream.value = false
                             _sniffingPageUrl.value = targetMovieWatchPageUrl
+                            android.util.Log.d("FalconTV", "Falling back to sniffer for: $targetMovieWatchPageUrl")
                         }
                     }
                     return@launch
@@ -628,17 +657,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onStreamDetectedBySniffer(streamUrl: String, cookieHeader: String?) {
+        val pageUrl = _sniffingPageUrl.value
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
 
         val headers = mutableMapOf<String, String>()
         cookieHeader?.let { headers["Cookie"] = it }
+        pageUrl?.let { headers["Referer"] = it }
 
         _playingMedia.value = MediaItem(
             title = _currentPlayingEpisodeTitle.value.ifBlank { "Video" },
             streamUrl = streamUrl,
             headers = headers,
-            referer = _sniffingPageUrl.value
+            referer = pageUrl
         )
     }
     
