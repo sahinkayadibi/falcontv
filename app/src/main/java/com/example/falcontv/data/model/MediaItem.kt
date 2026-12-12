@@ -3,6 +3,28 @@ package com.example.falcontv.data.model
 import java.util.UUID
 
 /**
+ * External subtitle track (WebVTT / SRT) associated with a stream.
+ */
+data class SubtitleTrack(
+    val url: String,
+    val label: String,
+    val language: String = "tr",
+    val mimeType: String? = null
+)
+
+/**
+ * Alternative video/language source option extracted from the provider page
+ * (e.g. Türkçe Dublaj vs Türkçe Altyazılı vs Çift Dil on HDFilmCehennemi).
+ */
+data class StreamSourceOption(
+    val id: String,
+    val label: String,
+    val languageLabel: String,
+    val embedUrl: String,
+    val referer: String? = null
+)
+
+/**
  * Represents a playable media item (Movie, Live TV Channel, Episode, etc.)
  */
 data class MediaItem(
@@ -15,7 +37,12 @@ data class MediaItem(
     val headers: Map<String, String> = emptyMap(),
     val userAgent: String? = null,
     val referer: String? = null,
-    val origin: String? = null
+    val origin: String? = null,
+    val subtitles: List<SubtitleTrack> = emptyList(),
+    val sourceOptions: List<StreamSourceOption> = emptyList(),
+    val activeSourceId: String? = null,
+    val audioTrackHints: List<String> = emptyList(),
+    val startPositionMs: Long = 0L
 )
 
 /**

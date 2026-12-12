@@ -30,6 +30,7 @@ data class TmdbCredits(
 data class TmdbMovie(
     @SerializedName("id") val id: Int,
     @SerializedName("title") val title: String,
+    @SerializedName("original_title") val originalTitle: String? = null,
     @SerializedName("overview") val overview: String?,
     @SerializedName("poster_path") val posterPath: String?,
     @SerializedName("backdrop_path") val backdropPath: String?,
@@ -49,6 +50,7 @@ data class TmdbMovie(
 data class TmdbTvShow(
     @SerializedName("id") val id: Int,
     @SerializedName("name") val name: String,
+    @SerializedName("original_name") val originalName: String? = null,
     @SerializedName("overview") val overview: String?,
     @SerializedName("poster_path") val posterPath: String?,
     @SerializedName("backdrop_path") val backdropPath: String?,
@@ -80,6 +82,7 @@ data class TmdbVideos(
 data class TmdbMovieDetail(
     @SerializedName("id") val id: Int,
     @SerializedName("title") val title: String,
+    @SerializedName("original_title") val originalTitle: String? = null,
     @SerializedName("overview") val overview: String?,
     @SerializedName("poster_path") val posterPath: String?,
     @SerializedName("backdrop_path") val backdropPath: String?,
@@ -112,6 +115,7 @@ data class TmdbMovieDetail(
 data class TmdbTvDetail(
     @SerializedName("id") val id: Int,
     @SerializedName("name") val name: String,
+    @SerializedName("original_name") val originalName: String? = null,
     @SerializedName("overview") val overview: String?,
     @SerializedName("poster_path") val posterPath: String?,
     @SerializedName("backdrop_path") val backdropPath: String?,

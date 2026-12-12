@@ -10,9 +10,12 @@ import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.repository.MediaRepository
+import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.tmdb.TmdbClient
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +80,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _playingMedia = MutableStateFlow<MediaItem?>(null)
     val playingMedia: StateFlow<MediaItem?> = _playingMedia.asStateFlow()
 
+    private val _isSwitchingSource = MutableStateFlow(false)
+    val isSwitchingSource: StateFlow<Boolean> = _isSwitchingSource.asStateFlow()
+
     private val _playingWebPage = MutableStateFlow<Pair<String, String>?>(null)
     val playingWebPage: StateFlow<Pair<String, String>?> = _playingWebPage.asStateFlow()
 
@@ -90,6 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val cloudflareUrlToResolve: StateFlow<String?> = _cloudflareUrlToResolve.asStateFlow()
 
     private var pendingRetryAction: (() -> Unit)? = null
+    private val tmdbHdFilmMatchCache = ConcurrentHashMap<String, String>()
 
     private val _activeMainTab = MutableStateFlow("Tümü")
     val activeMainTab: StateFlow<String> = _activeMainTab.asStateFlow()
@@ -384,6 +391,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val tmdbId = idStr.toIntOrNull() ?: 0
 
                 var title = contentItem.title
+                var originalTitle = ""
                 var overview = ""
                 var posterUrl = contentItem.posterUrl
                 var backdropUrl = contentItem.posterUrl
@@ -399,6 +407,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (isTv) {
                         tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
                             title = tv.name
+                            originalTitle = tv.originalName.orEmpty()
                             tv.seasons.orEmpty()
                                 .filter { it.seasonNumber > 0 }
                                 .sortedBy { it.seasonNumber }
@@ -435,6 +444,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
                             title = m.title
+                            originalTitle = m.originalTitle.orEmpty()
                             overview = m.overview ?: ""
                             if (m.fullPosterUrl.isNotBlank()) posterUrl = m.fullPosterUrl
                             if (m.fullBackdropUrl.isNotBlank()) backdropUrl = m.fullBackdropUrl
@@ -457,7 +467,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     listOf(
                         Episode(
-                            title = "OYNAT",
+                            title = title,
                             url = contentItem.detailUrl,
                             duration = duration,
                             airDate = year.ifBlank { "2024" },
@@ -472,6 +482,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 _selectedContentDetail.value = ContentDetail(
                     title = title,
+                    originalTitle = originalTitle,
                     posterUrl = posterUrl,
                     backdropUrl = backdropUrl,
                     description = finalOverview,
@@ -492,6 +503,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     similarItems = similarFromCatalog
                 )
                 _isLoadingDetail.value = false
+
+                // Pre-resolve HDFilmCehennemi match in background so pressing OYNAT starts immediately
+                if (tmdbId > 0) {
+                    val cacheKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
+                    if (!tmdbHdFilmMatchCache.containsKey(cacheKey)) {
+                        viewModelScope.launch {
+                            val (matchedUrl, _) = findHdFilmCehennemiMatch(title, originalTitle, year, isTv)
+                            if (!matchedUrl.isNullOrBlank()) {
+                                tmdbHdFilmMatchCache[cacheKey] = matchedUrl
+                            }
+                        }
+                    }
+                }
                 return@launch
             }
 
@@ -607,114 +631,284 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cancelExtraction()
     }
 
+    private suspend fun findHdFilmCehennemiMatch(
+        title: String,
+        originalTitle: String,
+        year: String,
+        expectSeries: Boolean
+    ): Pair<String?, String?> {
+        val hdFilmProvider = _providers.value.firstOrNull {
+            it.isEnabled && (
+                it.name.contains("hdfilmcehennemi", ignoreCase = true) ||
+                    repository.resolveProviderUrl(it).contains("hdfilmcehennemi", ignoreCase = true)
+                )
+        } ?: repository.getHdFilmCehennemiProvider()
+
+        val queries = ProviderContentMatcher.buildSearchQueries(title, originalTitle)
+        val collected = mutableListOf<ContentItem>()
+        var cloudflareUrl: String? = null
+
+        for (query in queries) {
+            val searchRes = repository.searchProvider(hdFilmProvider, query)
+            val cf = searchRes.exceptionOrNull()?.message
+                ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                ?.substringAfter("CLOUDFLARE_REQUIRED:")
+            if (cloudflareUrl == null && !cf.isNullOrBlank()) {
+                cloudflareUrl = cf
+            }
+            val matches = searchRes.getOrNull().orEmpty()
+            collected.addAll(matches)
+
+            val directHit = ProviderContentMatcher.findBestMatch(
+                candidates = collected.distinctBy { it.detailUrl },
+                title = title,
+                originalTitle = originalTitle,
+                year = year,
+                expectSeries = expectSeries
+            )
+            if (directHit != null) {
+                return directHit.detailUrl to null
+            }
+        }
+        return null to cloudflareUrl
+    }
+
+    private fun formatStreamError(rawMessage: String): String {
+        return when {
+            rawMessage.startsWith("NO_VIDEO_AVAILABLE:") ->
+                rawMessage.removePrefix("NO_VIDEO_AVAILABLE:").trim()
+                    .ifBlank { "Bu içerik için henüz oynatılabilir video kaynağı bulunmuyor." }
+            rawMessage.isBlank() ->
+                "Doğrudan video akışı alınamadı. Lütfen daha sonra tekrar deneyin."
+            else ->
+                "Video akışı açılamadı: $rawMessage"
+        }
+    }
+
+    private suspend fun extractAndPlayDirect(
+        pageUrl: String,
+        providerName: String,
+        displayTitle: String,
+        allowWebFallback: Boolean = false,
+        retryAction: () -> Unit
+    ) {
+        val result = repository.extractEpisodeStream(pageUrl)
+        result.onSuccess { media ->
+            _isExtractingStream.value = false
+            _sniffingPageUrl.value = null
+            _playingWebPage.value = null
+            _playingMedia.value = media.copy(
+                title = displayTitle,
+                category = providerName
+            )
+        }.onFailure { err ->
+            val msg = err.message.orEmpty()
+            if (msg.startsWith("CLOUDFLARE_REQUIRED:")) {
+                pendingRetryAction = retryAction
+                _cloudflareUrlToResolve.value = msg.substringAfter("CLOUDFLARE_REQUIRED:")
+                _isExtractingStream.value = false
+            } else if (allowWebFallback && !msg.startsWith("NO_VIDEO_AVAILABLE:")) {
+                _isExtractingStream.value = false
+                _playingWebPage.value = displayTitle to pageUrl
+            } else {
+                _isExtractingStream.value = false
+                _playingWebPage.value = null
+                _streamExtractError.value = formatStreamError(msg)
+            }
+        }
+    }
+
     fun playEpisode(episode: Episode) {
         viewModelScope.launch {
             _isExtractingStream.value = true
             _streamExtractError.value = null
             _playingWebPage.value = null
-            val title = _selectedContentDetail.value?.title?.let { "$it - ${episode.title}" } ?: episode.title
+            val detail = _selectedContentDetail.value
+            val title = detail?.title?.let {
+                if (episode.title.equals("OYNAT", ignoreCase = true) ||
+                    episode.title.equals(it, ignoreCase = true) ||
+                    episode.title.isBlank()
+                ) {
+                    it
+                } else {
+                    "$it - ${episode.title}"
+                }
+            } ?: episode.title.takeUnless { it.equals("OYNAT", ignoreCase = true) } ?: "Video"
             _currentPlayingEpisodeTitle.value = title
             android.util.Log.d("FalconTV", "playEpisode started for: $title, url: ${episode.url}")
 
             if (episode.url.startsWith("tmdb://")) {
-                val searchTitle = _selectedContentDetail.value?.title ?: episode.title
-                val providers = (repository.getDefaultSiteProviders() + _providers.value)
+                val searchTitle = detail?.title ?: episode.title
+                val originalTitle = detail?.originalTitle.orEmpty()
+                val year = detail?.year.orEmpty()
+                val isTv = episode.url.startsWith("tmdb://tv/")
+                val tmdbId = episode.url.substringAfter("tmdb://").substringAfter("/").substringBefore("?")
+                val cacheKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
+
+                // 1. PRIORITY DIRECT SOURCE: https://www.hdfilmcehennemi.nl/
+                var hdFilmUrl = tmdbHdFilmMatchCache[cacheKey]
+                var hdFilmCfUrl: String? = null
+                if (hdFilmUrl.isNullOrBlank()) {
+                    val (matched, cf) = findHdFilmCehennemiMatch(searchTitle, originalTitle, year, isTv)
+                    hdFilmUrl = matched
+                    hdFilmCfUrl = cf
+                    if (!matched.isNullOrBlank()) {
+                        tmdbHdFilmMatchCache[cacheKey] = matched
+                    }
+                }
+
+                if (!hdFilmUrl.isNullOrBlank()) {
+                    if (!isTv) {
+                        android.util.Log.d("FalconTV", "Direct TMDb -> HDFilmCehennemi movie playback: $hdFilmUrl")
+                        extractAndPlayDirect(hdFilmUrl, "HdFilmCehennemi", title) { playEpisode(episode) }
+                        return@launch
+                    } else {
+                        val seasonNumber = Regex("""season=(\d+)""").find(episode.url)?.groupValues?.get(1)
+                        val episodeNumber = Regex("""episode=(\d+)""").find(episode.url)?.groupValues?.get(1)
+                        val episodeCode = "S${seasonNumber} B${episodeNumber}"
+                        val detailRes = repository.fetchContentDetail(hdFilmUrl)
+                        val detailCf = detailRes.exceptionOrNull()?.message
+                            ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                            ?.substringAfter("CLOUDFLARE_REQUIRED:")
+                        if (!detailCf.isNullOrBlank()) {
+                            pendingRetryAction = { playEpisode(episode) }
+                            _cloudflareUrlToResolve.value = detailCf
+                            _isExtractingStream.value = false
+                            return@launch
+                        }
+                        val matchedEp = detailRes.getOrNull()?.episodes?.firstOrNull {
+                            it.episodeCode.replace(" ", "").equals(episodeCode.replace(" ", ""), ignoreCase = true)
+                        }
+                        if (matchedEp != null) {
+                            android.util.Log.d("FalconTV", "Direct TMDb -> HDFilmCehennemi TV episode playback: ${matchedEp.url}")
+                            extractAndPlayDirect(matchedEp.url, "HdFilmCehennemi", title) { playEpisode(episode) }
+                            return@launch
+                        }
+                    }
+                }
+
+                // 2. FALLBACK: Search remaining enabled site providers
+                val hdFilmHost = "hdfilmcehennemi"
+                val otherProviders = (repository.getDefaultSiteProviders() + _providers.value)
                     .filter { it.isEnabled }
-                    .distinctBy { it.mainUrl }
-                val options = mutableListOf<ProviderPlaybackOption>()
-                if (episode.url.startsWith("tmdb://tv/")) {
+                    .distinctBy { repository.resolveProviderUrl(it).lowercase().ifBlank { it.name.lowercase() } }
+                    .filterNot {
+                        it.name.contains(hdFilmHost, ignoreCase = true) ||
+                            repository.resolveProviderUrl(it).contains(hdFilmHost, ignoreCase = true)
+                    }
+
+                val queries = ProviderContentMatcher.buildSearchQueries(searchTitle, originalTitle)
+                val primaryQuery = queries.firstOrNull() ?: searchTitle
+
+                if (isTv) {
                     val seasonNumber = Regex("""season=(\d+)""").find(episode.url)?.groupValues?.get(1)
                     val episodeNumber = Regex("""episode=(\d+)""").find(episode.url)?.groupValues?.get(1)
                     val episodeCode = "S${seasonNumber} B${episodeNumber}"
-                    for (provider in providers) {
-                        val matches = repository.searchProvider(provider, searchTitle).getOrNull().orEmpty()
-                        val show = matches.firstOrNull { item ->
-                            item.title.contains(searchTitle, ignoreCase = true) ||
-                                searchTitle.contains(item.title, ignoreCase = true)
-                        } ?: continue
-                        val detail = repository.fetchContentDetail(show.detailUrl).getOrNull() ?: continue
-                        val providerEpisode = detail.episodes.firstOrNull {
-                            it.episodeCode.replace(" ", "").equals(episodeCode.replace(" ", ""), ignoreCase = true)
-                        } ?: continue
-                        options += ProviderPlaybackOption(provider.name, providerEpisode.url)
-                    }
-                    if (options.isNotEmpty()) {
-                        _isExtractingStream.value = false
-                        _providerPlaybackOptions.value = options
-                    } else {
-                        _isExtractingStream.value = false
-                        _streamExtractError.value = "Bu bölüm için oynatılabilir kaynak bulunamadı."
-                    }
-                    return@launch
-                }
-                for (prov in providers) {
-                    val searchRes = repository.searchProvider(prov, searchTitle)
-                    val matches = searchRes.getOrNull() ?: emptyList()
-                    val matchedItem = matches.firstOrNull { item ->
-                        val itemTitle = item.title.lowercase()
-                        val queryTitle = searchTitle.lowercase()
-                        itemTitle.contains(queryTitle) || queryTitle.contains(itemTitle) ||
-                                (queryTitle.split(" ").firstOrNull { it.length > 3 }?.let { itemTitle.contains(it) } == true)
-                    }
-                    if (matchedItem != null && matchedItem.detailUrl.isNotBlank() && matchedItem.detailUrl.startsWith("http")) {
-                        options += ProviderPlaybackOption(prov.name, matchedItem.detailUrl)
-                    }
-                }
 
-                if (options.isNotEmpty()) {
-                    _isExtractingStream.value = false
-                    _providerPlaybackOptions.value = options.distinctBy { it.pageUrl }
-                    return@launch
-                }
+                    val searchResults = otherProviders.map { provider ->
+                        async {
+                            val searchRes = repository.searchProvider(provider, primaryQuery)
+                            val cfUrl = searchRes.exceptionOrNull()?.message
+                                ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                                ?.substringAfter("CLOUDFLARE_REQUIRED:")
+                            val matches = searchRes.getOrNull().orEmpty()
+                            val show = ProviderContentMatcher.findBestMatch(
+                                candidates = matches,
+                                title = searchTitle,
+                                originalTitle = originalTitle,
+                                year = year,
+                                expectSeries = true
+                            ) ?: return@async null to cfUrl
+                            val detailRes = repository.fetchContentDetail(show.detailUrl)
+                            val detailCf = detailRes.exceptionOrNull()?.message
+                                ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                                ?.substringAfter("CLOUDFLARE_REQUIRED:")
+                            val showDetail = detailRes.getOrNull() ?: return@async null to (detailCf ?: cfUrl)
+                            val providerEpisode = showDetail.episodes.firstOrNull {
+                                it.episodeCode.replace(" ", "").equals(episodeCode.replace(" ", ""), ignoreCase = true)
+                            } ?: return@async null to (detailCf ?: cfUrl)
+                            ProviderPlaybackOption(provider.name, providerEpisode.url) to null
+                        }
+                    }.awaitAll()
 
-                val targetMovieWatchPageUrl = repository.searchMovieWatchPageHtml(searchTitle)
-                if (targetMovieWatchPageUrl != null) {
-                    val extractRes = repository.extractEpisodeStream(targetMovieWatchPageUrl)
-                    android.util.Log.d("FalconTV", "Extract stream res: $extractRes")
-                    extractRes.onSuccess { media ->
-                        _isExtractingStream.value = false
-                        _sniffingPageUrl.value = null
-                        _playingMedia.value = media.copy(
-                            title = title,
-                            category = "Video"
-                        )
-                    }.onFailure { err ->
-                        if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                    val options = searchResults.mapNotNull { it.first }.distinctBy { it.pageUrl }
+                    val firstCloudflareUrl = hdFilmCfUrl ?: searchResults.firstNotNullOfOrNull { it.second }
+
+                    when {
+                        options.size == 1 -> {
+                            extractAndPlayDirect(options.first().pageUrl, options.first().providerName, title) {
+                                playEpisode(episode)
+                            }
+                        }
+                        options.size > 1 -> {
+                            _isExtractingStream.value = false
+                            _providerPlaybackOptions.value = options
+                        }
+                        !firstCloudflareUrl.isNullOrBlank() -> {
                             pendingRetryAction = { playEpisode(episode) }
-                            _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                            _cloudflareUrlToResolve.value = firstCloudflareUrl
                             _isExtractingStream.value = false
-                        } else {
+                        }
+                        else -> {
                             _isExtractingStream.value = false
-                            _playingWebPage.value = title to targetMovieWatchPageUrl
-                            android.util.Log.d("FalconTV", "Opening source page in web player: $targetMovieWatchPageUrl")
+                            _streamExtractError.value = "Bu bölüm için oynatılabilir kaynak bulunamadı."
                         }
                     }
                     return@launch
                 }
 
-                _isExtractingStream.value = false
-                _streamExtractError.value = "Video kaynağı bulunamadı."
+                val movieResults = otherProviders.map { prov ->
+                    async {
+                        val searchRes = repository.searchProvider(prov, primaryQuery)
+                        val cfUrl = searchRes.exceptionOrNull()?.message
+                            ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                            ?.substringAfter("CLOUDFLARE_REQUIRED:")
+                        val matches = searchRes.getOrNull().orEmpty()
+                        val matchedItem = ProviderContentMatcher.findBestMatch(
+                            candidates = matches,
+                            title = searchTitle,
+                            originalTitle = originalTitle,
+                            year = year,
+                            expectSeries = false
+                        )
+                        val option = matchedItem?.let {
+                            ProviderPlaybackOption(prov.name, it.detailUrl)
+                        }
+                        option to cfUrl
+                    }
+                }.awaitAll()
+
+                val options = movieResults.mapNotNull { it.first }.distinctBy { it.pageUrl }
+                val firstCloudflareUrl = hdFilmCfUrl ?: movieResults.firstNotNullOfOrNull { it.second }
+
+                when {
+                    options.size == 1 -> {
+                        extractAndPlayDirect(options.first().pageUrl, options.first().providerName, title) {
+                            playEpisode(episode)
+                        }
+                    }
+                    options.size > 1 -> {
+                        _isExtractingStream.value = false
+                        _providerPlaybackOptions.value = options
+                    }
+                    !firstCloudflareUrl.isNullOrBlank() -> {
+                        pendingRetryAction = { playEpisode(episode) }
+                        _cloudflareUrlToResolve.value = firstCloudflareUrl
+                        _isExtractingStream.value = false
+                    }
+                    else -> {
+                        _isExtractingStream.value = false
+                        _streamExtractError.value = "Video kaynağı bulunamadı."
+                    }
+                }
                 return@launch
             }
 
-            val result = repository.extractEpisodeStream(episode.url)
-            result.onSuccess { media ->
-                _isExtractingStream.value = false
-                _sniffingPageUrl.value = null
-                _playingMedia.value = media.copy(
-                    title = title,
-                    category = _activeProvider.value?.name ?: "Video"
-                )
-            }.onFailure { err ->
-                if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
-                    pendingRetryAction = { playEpisode(episode) }
-                    _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
-                    _isExtractingStream.value = false
-                } else {
-                    _isExtractingStream.value = false
-                    _playingWebPage.value = title to episode.url
-                }
-            }
+            extractAndPlayDirect(
+                pageUrl = episode.url,
+                providerName = _activeProvider.value?.name ?: "Video",
+                displayTitle = title
+            ) { playEpisode(episode) }
         }
     }
 
@@ -728,19 +922,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val episodeTitle = _currentPlayingEpisodeTitle.value.ifBlank { "Video" }
         viewModelScope.launch {
             _isExtractingStream.value = true
-            val result = repository.extractEpisodeStream(option.pageUrl)
-            result.onSuccess { media ->
-                _playingMedia.value = media.copy(title = episodeTitle, category = option.providerName)
-                _sniffingPageUrl.value = null
-            }.onFailure { error ->
-                if (error.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
-                    pendingRetryAction = { playFromProvider(option) }
-                    _cloudflareUrlToResolve.value = error.message?.substringAfter("CLOUDFLARE_REQUIRED:")
-                } else {
-                    _playingWebPage.value = episodeTitle to option.pageUrl
-                }
-            }
-            _isExtractingStream.value = false
+            _streamExtractError.value = null
+            _playingWebPage.value = null
+            extractAndPlayDirect(
+                pageUrl = option.pageUrl,
+                providerName = option.providerName,
+                displayTitle = episodeTitle,
+                allowWebFallback = false
+            ) { playFromProvider(option) }
         }
     }
 
@@ -762,9 +951,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             referer = pageUrl
         )
     }
-    
+
     fun onCloudflareResolved(cookie: String, userAgent: String, html: String? = null) {
-        repository.updateCloudflareCredentials(cookie, userAgent, html)
+        val resolvedUrl = _cloudflareUrlToResolve.value
+        repository.updateCloudflareCredentials(cookie, userAgent, html, resolvedUrl)
         _cloudflareUrlToResolve.value = null
         pendingRetryAction?.invoke()
         pendingRetryAction = null
@@ -773,14 +963,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissCloudflareDialog() {
         _cloudflareUrlToResolve.value = null
         pendingRetryAction = null
-        _catalogState.value = CatalogUiState.Error("Cloudflare doğrulaması iptal edildi.")
+        if (_catalogState.value is CatalogUiState.Loading) {
+            _catalogState.value = CatalogUiState.Error("Cloudflare doğrulaması iptal edildi.")
+        } else {
+            _streamExtractError.value = "Cloudflare doğrulaması iptal edildi."
+        }
         _isLoadingDetail.value = false
         cancelExtraction()
+    }
+
+    fun switchStreamSource(option: StreamSourceOption, resumePositionMs: Long) {
+        val current = _playingMedia.value ?: return
+        if (_isSwitchingSource.value || option.id == current.activeSourceId) return
+
+        viewModelScope.launch {
+            _isSwitchingSource.value = true
+            val result = repository.extractStreamForSourceOption(option, current.sourceOptions)
+            result.onSuccess { newMedia ->
+                _playingMedia.value = newMedia.copy(
+                    title = current.title,
+                    category = "${current.category.substringBefore(" • ")} • ${option.languageLabel}",
+                    startPositionMs = resumePositionMs.coerceAtLeast(0L)
+                )
+            }
+            _isSwitchingSource.value = false
+        }
     }
 
     fun dismissPlayer() {
         _playingMedia.value = null
         _playingWebPage.value = null
+        _isSwitchingSource.value = false
         _streamExtractError.value = null
         cancelExtraction()
     }

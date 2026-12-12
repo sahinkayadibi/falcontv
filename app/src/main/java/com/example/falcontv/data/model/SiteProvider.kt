@@ -40,6 +40,7 @@ data class CastMember(
  */
 data class ContentDetail(
     val title: String,
+    val originalTitle: String = "",
     val posterUrl: String = "",
     val backdropUrl: String = "",
     val description: String = "",

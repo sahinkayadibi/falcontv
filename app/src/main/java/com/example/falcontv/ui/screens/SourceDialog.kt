@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -225,6 +227,10 @@ fun SourceDialog(
                             singleLine = selectedMode != "JSON KOD GİR",
                             minLines = if (selectedMode == "JSON KOD GİR") 3 else 1,
                             maxLines = if (selectedMode == "JSON KOD GİR") 8 else 1,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (selectedMode == "JSON KOD GİR") KeyboardType.Ascii else KeyboardType.Uri,
+                                autoCorrectEnabled = false
+                            ),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         )

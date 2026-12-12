@@ -8,7 +8,7 @@ import org.jsoup.Jsoup
 
 class HdFilmCehennemiProvider : VideoProvider {
     override val name: String = "HdFilmCehennemi"
-    override val baseUrl: String = "https://www.hdfilmcehennemi.life" // Güncel domaine göre değişebilir
+    override val baseUrl: String = "https://www.hdfilmcehennemi.nl"
 
     private val client = OkHttpClient.Builder()
         .addInterceptor { chain ->

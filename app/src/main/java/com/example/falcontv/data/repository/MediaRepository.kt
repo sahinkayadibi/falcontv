@@ -1,11 +1,15 @@
 package com.example.falcontv.data.repository
 
 import android.content.Context
+import android.webkit.CookieManager
+import android.webkit.WebSettings
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.StreamSourceOption
+import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.parser.JsonPlaylistParser
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
 import com.example.falcontv.data.scraper.SiteProviderScraper
@@ -14,10 +18,19 @@ import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+private data class CfCredentials(
+    val cookie: String,
+    val userAgent: String,
+    @Volatile var html: String? = null,
+    @Volatile var htmlUrl: String? = null
+)
 
 class MediaRepository(
     context: Context,
@@ -25,21 +38,67 @@ class MediaRepository(
     private val siteScraper: SiteProviderScraper = SiteProviderScraper(),
     private val streamSniffer: BackgroundStreamSniffer = BackgroundStreamSniffer(context)
 ) {
-    private val prefs = context.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
     private val gson = Gson()
-
-    @Volatile
-    private var currentCfCookie: String? = null
-    @Volatile
-    private var currentCfUserAgent: String? = null
-    @Volatile
-    private var currentCfHtml: String? = null
-
-    fun updateCloudflareCredentials(cookie: String, userAgent: String, html: String?) {
-        currentCfCookie = cookie
-        currentCfUserAgent = userAgent
-        currentCfHtml = html
+    private val cfCredentialsByHost = ConcurrentHashMap<String, CfCredentials>()
+    private val defaultWebViewUserAgent: String by lazy {
+        try {
+            WebSettings.getDefaultUserAgent(appContext)
+        } catch (_: Exception) {
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+        }
     }
+
+    private fun hostKey(url: String): String {
+        return url.toHttpUrlOrNull()?.host?.lowercase()?.removePrefix("www.") ?: ""
+    }
+
+    private fun credentialsForUrl(url: String): CfCredentials? {
+        val key = hostKey(url)
+        if (key.isBlank()) return null
+        cfCredentialsByHost[key]?.let { return it }
+        val webCookie = try {
+            CookieManager.getInstance().getCookie(url)
+        } catch (_: Exception) {
+            null
+        }
+        return if (!webCookie.isNullOrBlank()) {
+            CfCredentials(
+                cookie = webCookie,
+                userAgent = defaultWebViewUserAgent
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun consumeCachedHtml(url: String): String? {
+        val key = hostKey(url)
+        val creds = cfCredentialsByHost[key] ?: return null
+        val cachedForUrl = creds.htmlUrl?.trimEnd('/')
+        if (cachedForUrl != null && !cachedForUrl.equals(url.trimEnd('/'), ignoreCase = true)) {
+            return null
+        }
+        val html = creds.html
+        creds.html = null
+        creds.htmlUrl = null
+        return html
+    }
+
+    fun updateCloudflareCredentials(cookie: String, userAgent: String, html: String?, url: String? = null) {
+        val key = url?.let { hostKey(it) }.orEmpty()
+        val creds = CfCredentials(cookie = cookie, userAgent = userAgent, html = html, htmlUrl = url)
+        if (key.isNotBlank()) {
+            cfCredentialsByHost[key] = creds
+        } else {
+            cfCredentialsByHost["default"] = creds
+        }
+    }
+
+    fun resolveProviderUrl(provider: SiteProvider): String = siteScraper.resolveProviderDomain(provider)
+
+    fun getHdFilmCehennemiProvider(): SiteProvider = getDefaultSiteProviders().first()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -47,8 +106,9 @@ class MediaRepository(
         .followRedirects(true)
         .addInterceptor { chain ->
             var request = chain.request()
-            currentCfUserAgent?.let { request = request.newBuilder().header("User-Agent", it).build() }
-            currentCfCookie?.let { request = request.newBuilder().header("Cookie", it).build() }
+            val creds = credentialsForUrl(request.url.toString()) ?: cfCredentialsByHost["default"]
+            creds?.userAgent?.let { request = request.newBuilder().header("User-Agent", it).build() }
+            creds?.cookie?.let { request = request.newBuilder().header("Cookie", it).build() }
             chain.proceed(request)
         }
         .build()
@@ -277,15 +337,18 @@ class MediaRepository(
             }
         }
         
+        val resolvedDomain = siteScraper.resolveProviderDomain(provider)
+        val creds = credentialsForUrl(resolvedDomain)
+        val cachedHtml = consumeCachedHtml(resolvedDomain)
+
         // Önce normal istek atmayı dener, Cloudflare 403 veya 503 verirse Bypass denemesi yapar
-        var result = siteScraper.fetchCatalog(provider, currentCfUserAgent, currentCfCookie, currentCfHtml)
-        currentCfHtml = null
-        
+        val result = siteScraper.fetchCatalog(provider, creds?.userAgent, creds?.cookie, cachedHtml)
+
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
-                return Result.failure(Exception("CLOUDFLARE_REQUIRED:${provider.mainUrl}"))
-            } 
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:$resolvedDomain"))
+            }
         }
 
         return result
@@ -319,12 +382,14 @@ class MediaRepository(
     }
 
     suspend fun searchProvider(provider: SiteProvider, query: String): Result<List<ContentItem>> {
-        var result = siteScraper.search(provider, query, currentCfUserAgent, currentCfCookie, currentCfHtml)
-        currentCfHtml = null
+        val resolvedDomain = siteScraper.resolveProviderDomain(provider)
+        val creds = credentialsForUrl(resolvedDomain)
+        val cachedHtml = consumeCachedHtml(resolvedDomain)
+        val result = siteScraper.search(provider, query, creds?.userAgent, creds?.cookie, cachedHtml)
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
-                return Result.failure(Exception("CLOUDFLARE_REQUIRED:${provider.mainUrl}"))
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:$resolvedDomain"))
             }
         }
         return result
@@ -332,53 +397,9 @@ class MediaRepository(
 
     suspend fun searchMovieWatchPageHtml(title: String): String? = withContext(Dispatchers.IO) {
         try {
-            val encodedQuery = java.net.URLEncoder.encode(title, "UTF-8")
-            val searchUrl = "https://www.hdfilmcehennemi.life/search/"
-            val formBody = okhttp3.FormBody.Builder().add("query", title).build()
-            val req = Request.Builder()
-                .url(searchUrl)
-                .post(formBody)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                .header("Accept", "application/json, text/javascript, */*; q=0.01")
-                .header("X-Requested-With", "XMLHttpRequest")
-                .header("Referer", "https://www.hdfilmcehennemi.life/")
-                .build()
-
-            val resp = client.newCall(req).execute()
-            val bodyText = resp.body?.string() ?: ""
-            android.util.Log.d("FalconTV", "searchMovieWatchPageHtml API resp: $bodyText")
-
-            if (bodyText.contains("result")) {
-                val root = JsonParser.parseString(bodyText).asJsonObject
-                if (root.has("result")) {
-                    val arr = root.getAsJsonArray("result")
-                    if (arr.size() > 0) {
-                        val firstObj = arr.get(0).asJsonObject
-                        val slug = firstObj.get("slug")?.asString
-                        val slugPrefix = firstObj.get("slug_prefix")?.asString ?: ""
-                        val urlPart = firstObj.get("url")?.asString ?: if (!slug.isNullOrBlank()) "$slugPrefix$slug" else null
-
-                        if (!urlPart.isNullOrBlank()) {
-                            val fullUrl = if (urlPart.startsWith("http")) urlPart else "https://www.hdfilmcehennemi.life/$urlPart"
-                            val finalUrl = if (fullUrl.endsWith("/")) fullUrl else "$fullUrl/"
-                            android.util.Log.d("FalconTV", "searchMovieWatchPageHtml matched API url: $finalUrl")
-                            return@withContext finalUrl
-                        }
-                    }
-                }
-            }
-
-            val htmlSearchUrl = "https://www.hdfilmcehennemi.life/arama/$encodedQuery/"
-            val htmlReq = Request.Builder().url(htmlSearchUrl).header("User-Agent", "Mozilla/5.0").build()
-            val htmlResp = client.newCall(htmlReq).execute()
-            val html = htmlResp.body?.string() ?: ""
-            val doc = org.jsoup.Jsoup.parse(html, htmlSearchUrl)
-            val firstLink = doc.select("a[href]").firstOrNull { 
-                val href = it.attr("abs:href")
-                href.contains("hdfilmcehennemi") && !href.contains("/arama/") && !href.contains("/category/") && (href.contains("-izle") || href.contains("/film/"))
-            }
-            firstLink?.attr("abs:href")
-        } catch (e: Exception) {
+            val matches = searchProvider(getHdFilmCehennemiProvider(), title).getOrNull().orEmpty()
+            matches.firstOrNull { it.detailUrl.startsWith("http") }?.detailUrl
+        } catch (_: Exception) {
             null
         }
     }
@@ -394,20 +415,37 @@ class MediaRepository(
             )
         }
 
-        var result = siteScraper.fetchContentDetail(detailUrl, currentCfUserAgent, currentCfCookie, currentCfHtml)
-        currentCfHtml = null
+        val creds = credentialsForUrl(detailUrl)
+        val cachedHtml = consumeCachedHtml(detailUrl)
+        val result = siteScraper.fetchContentDetail(detailUrl, creds?.userAgent, creds?.cookie, cachedHtml)
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
-                return Result.failure(Exception("CLOUDFLARE_REQUIRED:${detailUrl}"))
+                // First attempt invisible background Cloudflare clearance before ever showing a visible dialog
+                val silent = streamSniffer.fetchPageSilently(detailUrl, timeoutMs = 8_000L)
+                val silentPage = silent.getOrNull()
+                if (silentPage != null) {
+                    updateCloudflareCredentials(
+                        cookie = silentPage.cookie,
+                        userAgent = silentPage.userAgent,
+                        html = null,
+                        url = silentPage.finalUrl
+                    )
+                    return siteScraper.fetchContentDetail(
+                        detailUrl = detailUrl,
+                        ua = silentPage.userAgent,
+                        cookie = silentPage.cookie,
+                        htmlFromWebView = silentPage.html
+                    )
+                }
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:$detailUrl"))
             }
         }
         return result
     }
 
     suspend fun extractEpisodeStream(episodeUrl: String): Result<MediaItem> {
-        if (episodeUrl.endsWith(".m3u8") || episodeUrl.endsWith(".mp4") || episodeUrl.contains(".m3u8?") ||
-            (episodeUrl.contains("vixolity", ignoreCase = true) && episodeUrl.contains("/vs/", ignoreCase = true))) {
+        if (isDirectPlayableStreamUrl(episodeUrl)) {
             return Result.success(
                 MediaItem(
                     title = "Video",
@@ -417,41 +455,245 @@ class MediaRepository(
             )
         }
 
-        val staticResult = siteScraper.extractStreamFromEpisode(episodeUrl, currentCfUserAgent, currentCfCookie, currentCfHtml)
-        currentCfHtml = null
-        if (staticResult.isSuccess) {
-            val stream = staticResult.getOrNull()
-            if (stream != null && (stream.contains(".m3u8") || stream.contains(".mp4") || stream.contains("sibnet.ru"))) {
-                return Result.success(
-                    MediaItem(
-                        title = "Video",
-                        streamUrl = stream,
-                        referer = episodeUrl
-                    )
+        val isProtectedProvider = episodeUrl.contains("dizibox", ignoreCase = true) ||
+            episodeUrl.contains("hdfilmcehennemi", ignoreCase = true)
+
+        var creds = credentialsForUrl(episodeUrl)
+        val cachedHtml = consumeCachedHtml(episodeUrl)
+        var staticResult = siteScraper.extractStreamFromEpisode(episodeUrl, creds?.userAgent, creds?.cookie, cachedHtml)
+
+        // If protected provider returned Cloudflare 403/503, try invisible background clearance first
+        val initialError = staticResult.exceptionOrNull()?.message.orEmpty()
+        if (isProtectedProvider && (initialError.contains("HTTP 403") || initialError.contains("HTTP 503"))) {
+            val silent = streamSniffer.fetchPageSilently(episodeUrl, timeoutMs = 8_000L)
+            val silentPage = silent.getOrNull()
+            if (silentPage != null) {
+                updateCloudflareCredentials(
+                    cookie = silentPage.cookie,
+                    userAgent = silentPage.userAgent,
+                    html = null,
+                    url = silentPage.finalUrl
                 )
+                creds = credentialsForUrl(episodeUrl)
+                staticResult = siteScraper.extractStreamFromEpisode(
+                    episodeUrl = episodeUrl,
+                    ua = silentPage.userAgent,
+                    cookie = silentPage.cookie,
+                    htmlFromWebView = silentPage.html
+                )
+            } else {
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:$episodeUrl"))
             }
         }
 
-        val sniffResult = streamSniffer.sniffStreamUrl(episodeUrl)
+        val postError = staticResult.exceptionOrNull()?.message.orEmpty()
+        if (postError.startsWith("NO_VIDEO_AVAILABLE:")) {
+            return Result.failure(Exception(postError))
+        }
+
+        if (staticResult.isSuccess) {
+            val extracted = staticResult.getOrNull()
+            val stream = extracted?.streamUrl
+            if (extracted != null && stream != null) {
+                if (extracted.isDirectStream && isDirectPlayableStreamUrl(stream)) {
+                    return Result.success(
+                        MediaItem(
+                            title = "Video",
+                            streamUrl = stream,
+                            headers = extracted.headers,
+                            userAgent = extracted.userAgent,
+                            referer = extracted.referer ?: episodeUrl,
+                            origin = extracted.headers["Origin"],
+                            subtitles = extracted.subtitles,
+                            sourceOptions = extracted.sourceOptions,
+                            activeSourceId = extracted.activeSourceId,
+                            audioTrackHints = extracted.audioTrackHints
+                        )
+                    )
+                } else if (!extracted.isDirectStream && stream.startsWith("http")) {
+                    // Static decoder resolved player embed URL(s) (e.g. Close / Rapidrame); execute them invisibly
+                    val embedCandidates = (listOf(stream) + extracted.fallbackEmbedUrls)
+                        .filter { it.startsWith("http") }
+                        .distinct()
+                        .take(2)
+                    val embedReferer = extracted.referer ?: episodeUrl
+                    var lastErr: Throwable? = null
+                    for (embedUrl in embedCandidates) {
+                        val sniffRes = streamSniffer.sniffStreamUrl(
+                            pageUrl = embedUrl,
+                            timeoutMs = 15_000L,
+                            referer = embedReferer
+                        )
+                        if (sniffRes.isSuccess) {
+                            val res = sniffRes.getOrThrow()
+                            val matchedOptionId = extracted.sourceOptions
+                                .firstOrNull { it.embedUrl == embedUrl }?.id
+                                ?: extracted.activeSourceId
+                            val built = buildSniffedMediaItem(
+                                res = res,
+                                fallbackReferer = embedReferer,
+                                extraSubtitles = extracted.subtitles,
+                                sourceOptions = extracted.sourceOptions,
+                                activeSourceId = matchedOptionId
+                            )
+                            val hints = withContext(Dispatchers.IO) {
+                                siteScraper.inspectHlsAudioTracks(built.streamUrl, built.headers)
+                            }
+                            return Result.success(built.copy(audioTrackHints = hints))
+                        }
+                        lastErr = sniffRes.exceptionOrNull()
+                    }
+                    // If sniffing preferred DUAL Close embed failed, fall back seamlessly to already-decoded direct stream
+                    val fallbackDirect = extracted.fallbackDirectStream
+                    if (fallbackDirect != null && isDirectPlayableStreamUrl(fallbackDirect.streamUrl)) {
+                        return Result.success(
+                            MediaItem(
+                                title = "Video",
+                                streamUrl = fallbackDirect.streamUrl,
+                                headers = fallbackDirect.headers,
+                                userAgent = fallbackDirect.userAgent,
+                                referer = fallbackDirect.referer ?: episodeUrl,
+                                origin = fallbackDirect.headers["Origin"],
+                                subtitles = fallbackDirect.subtitles,
+                                sourceOptions = fallbackDirect.sourceOptions.ifEmpty { extracted.sourceOptions },
+                                activeSourceId = fallbackDirect.activeSourceId ?: extracted.activeSourceId,
+                                audioTrackHints = fallbackDirect.audioTrackHints
+                            )
+                        )
+                    }
+                    return Result.failure(lastErr ?: Exception("Video oynatıcı akışı çıkarılamadı."))
+                }
+            }
+        }
+
+        val hasCloudflareClearance = creds?.cookie
+            ?.split(";")
+            ?.any { it.trim().startsWith("cf_clearance=") } == true
+        if (isProtectedProvider && !hasCloudflareClearance &&
+            (postError.contains("HTTP 403") || postError.contains("HTTP 503"))) {
+            return Result.failure(Exception("CLOUDFLARE_REQUIRED:$episodeUrl"))
+        }
+
+        val sniffTimeoutMs = if (isProtectedProvider) 20_000L else 15_000L
+        val sniffResult = streamSniffer.sniffStreamUrl(episodeUrl, timeoutMs = sniffTimeoutMs)
+        if (isProtectedProvider && !hasCloudflareClearance && sniffResult.isFailure) {
+            val error = sniffResult.exceptionOrNull()?.message.orEmpty()
+            if (error.contains("timeout", ignoreCase = true) ||
+                error.contains("zaman aşımı", ignoreCase = true) ||
+                error.contains("HTTP 403") ||
+                error.contains("HTTP 503")) {
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:$episodeUrl"))
+            }
+        }
         return sniffResult.map { res ->
-            val headers = mutableMapOf<String, String>()
-            res.cookie?.let { headers["Cookie"] = it }
-            headers["Referer"] = episodeUrl
-            MediaItem(
-                title = "Video",
-                streamUrl = res.url,
-                headers = headers,
-                referer = episodeUrl
+            val built = buildSniffedMediaItem(res, episodeUrl)
+            val hints = withContext(Dispatchers.IO) {
+                siteScraper.inspectHlsAudioTracks(built.streamUrl, built.headers)
+            }
+            built.copy(audioTrackHints = hints)
+        }
+    }
+
+    suspend fun extractStreamForSourceOption(
+        option: StreamSourceOption,
+        allOptions: List<StreamSourceOption>
+    ): Result<MediaItem> {
+        val referer = option.referer ?: option.embedUrl
+        val creds = credentialsForUrl(referer) ?: credentialsForUrl(option.embedUrl)
+        val staticRes = siteScraper.extractFromEmbedUrl(
+            embedUrl = option.embedUrl,
+            referer = referer,
+            ua = creds?.userAgent,
+            cookie = creds?.cookie
+        )
+        val extracted = staticRes.getOrNull()
+        if (extracted != null && extracted.isDirectStream && isDirectPlayableStreamUrl(extracted.streamUrl)) {
+            return Result.success(
+                MediaItem(
+                    title = "Video",
+                    streamUrl = extracted.streamUrl,
+                    headers = extracted.headers,
+                    userAgent = extracted.userAgent,
+                    referer = extracted.referer ?: referer,
+                    origin = extracted.headers["Origin"],
+                    subtitles = extracted.subtitles,
+                    sourceOptions = allOptions,
+                    activeSourceId = option.id,
+                    audioTrackHints = extracted.audioTrackHints
+                )
             )
         }
+        val sniffRes = streamSniffer.sniffStreamUrl(
+            pageUrl = option.embedUrl,
+            timeoutMs = 15_000L,
+            referer = referer
+        )
+        return sniffRes.map { res ->
+            val built = buildSniffedMediaItem(
+                res = res,
+                fallbackReferer = referer,
+                extraSubtitles = extracted?.subtitles.orEmpty(),
+                sourceOptions = allOptions,
+                activeSourceId = option.id
+            )
+            val hints = withContext(Dispatchers.IO) {
+                siteScraper.inspectHlsAudioTracks(built.streamUrl, built.headers)
+            }
+            built.copy(audioTrackHints = hints)
+        }
+    }
+
+    private fun buildSniffedMediaItem(
+        res: com.example.falcontv.data.scraper.StreamResult,
+        fallbackReferer: String,
+        extraSubtitles: List<SubtitleTrack> = emptyList(),
+        sourceOptions: List<StreamSourceOption> = emptyList(),
+        activeSourceId: String? = null
+    ): MediaItem {
+        val headers = mutableMapOf<String, String>()
+        res.cookie?.let { headers["Cookie"] = it }
+        val effectiveReferer = res.referer ?: fallbackReferer
+        headers["Referer"] = effectiveReferer
+        res.origin?.let { headers["Origin"] = it }
+        val mergedSubs = (res.subtitles + extraSubtitles).distinctBy { it.url }
+        return MediaItem(
+            title = "Video",
+            streamUrl = res.url,
+            headers = headers,
+            userAgent = res.userAgent,
+            referer = effectiveReferer,
+            origin = res.origin,
+            subtitles = mergedSubs,
+            sourceOptions = sourceOptions,
+            activeSourceId = activeSourceId
+        )
+    }
+
+    private fun isDirectPlayableStreamUrl(url: String): Boolean {
+        return url.contains(".m3u8", ignoreCase = true) ||
+            url.contains(".mp4", ignoreCase = true) ||
+            url.contains("master.txt", ignoreCase = true) ||
+            url.contains("junior.txt", ignoreCase = true) ||
+            url.contains("/hls/", ignoreCase = true) ||
+            url.contains("/hls2/", ignoreCase = true) ||
+            url.contains("sibnet.ru", ignoreCase = true) ||
+            url.contains("/embed/sheila/", ignoreCase = true) ||
+            (url.contains("vixolity", ignoreCase = true) && url.contains("/vs/", ignoreCase = true))
     }
 
     fun getDefaultSiteProviders(): List<SiteProvider> {
         return listOf(
             SiteProvider(
                 name = "HdFilmCehennemi",
-                mainUrl = "https://www.hdfilmcehennemi.life",
+                mainUrl = "https://www.hdfilmcehennemi.nl",
                 description = "HdFilmCehennemi — Full HD Türkçe Dublaj & Altyazılı Film/Dizi Arşivi",
+                version = "v1",
+                language = "TR"
+            ),
+            SiteProvider(
+                name = "Dizibox",
+                mainUrl = "https://www.dizibox.live",
+                description = "Dizibox — yabancı diziler ve bölüm arşivi",
                 version = "v1",
                 language = "TR"
             ),
@@ -509,13 +751,6 @@ class MediaRepository(
                 mainUrl = "https://asyawatch.net",
                 description = "AsyaWatch — Kore ve Asya web dramaları, Türkçe altyazılı",
                 version = "v19",
-                language = "TR"
-            ),
-            SiteProvider(
-                name = "HdFilmCehennemi",
-                mainUrl = "https://www.hdfilmcehennemi.de",
-                description = "HdFilmCehennemi — Türkçe dublaj/altyazılı film arşivi",
-                version = "v2",
                 language = "TR"
             )
         )

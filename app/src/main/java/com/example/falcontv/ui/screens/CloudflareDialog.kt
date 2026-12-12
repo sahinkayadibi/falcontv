@@ -1,16 +1,23 @@
 package com.example.falcontv.ui.screens
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.falcontv.data.scraper.CloudflarePageInspector
+import org.json.JSONObject
+import org.json.JSONTokener
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -19,7 +26,13 @@ fun CloudflareDialog(
     onResolved: (cookie: String, userAgent: String, html: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val userAgentStr = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    val handler = remember { Handler(Looper.getMainLooper()) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            handler.removeCallbacksAndMessages(null)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -32,37 +45,78 @@ fun CloudflareDialog(
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
-                        userAgentString = userAgentStr
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        // Keep native WebView User-Agent so Client Hints match Cloudflare verification
                     }
+                    val nativeUa = settings.userAgentString
                     val cookieManager = CookieManager.getInstance()
                     cookieManager.setAcceptCookie(true)
                     cookieManager.setAcceptThirdPartyCookies(this, true)
 
+                    var resolved = false
+                    var currentLoadedUrl = url
+
+                    lateinit var pollForResolution: Runnable
+                    pollForResolution = Runnable {
+                        if (resolved || !isAttachedToWindow) return@Runnable
+
+                        val cookieHeader = listOfNotNull(
+                            cookieManager.getCookie(currentLoadedUrl),
+                            cookieManager.getCookie(url)
+                        ).firstOrNull { it.isNotBlank() }
+
+                        evaluateJavascript(
+                            "(function(){return JSON.stringify({title:document.title||'',text:document.body?document.body.innerText:'',html:document.documentElement?document.documentElement.outerHTML:''});})()"
+                        ) { value ->
+                            if (resolved || value == null || value == "null") {
+                                if (!resolved && isAttachedToWindow) {
+                                    handler.postDelayed(pollForResolution, 500L)
+                                }
+                                return@evaluateJavascript
+                            }
+                            try {
+                                val jsonText = JSONTokener(value).nextValue() as? String ?: return@evaluateJavascript
+                                val page = JSONObject(jsonText)
+                                val title = page.optString("title")
+                                val body = page.optString("text")
+                                val html = page.optString("html")
+                                val challengeVisible = CloudflarePageInspector.isChallengePage(title, body, html)
+                                val readyRealPage = CloudflarePageInspector.isReadyRealPage(title, body, html)
+                                val hasClearanceCookie = cookieHeader
+                                    ?.split(";")
+                                    ?.any { it.trim().startsWith("cf_clearance=") } == true
+
+                                if (!challengeVisible && (readyRealPage || hasClearanceCookie)) {
+                                    resolved = true
+                                    handler.removeCallbacks(pollForResolution)
+                                    cookieManager.flush()
+                                    onResolved(cookieHeader.orEmpty(), nativeUa, html)
+                                } else {
+                                    handler.postDelayed(pollForResolution, 500L)
+                                }
+                            } catch (_: Exception) {
+                                handler.postDelayed(pollForResolution, 500L)
+                            }
+                        }
+                    }
+
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                             super.onPageFinished(view, loadedUrl)
-                            view?.evaluateJavascript("(function() { return document.title; })();") { title ->
-                                val cleanTitle = title?.replace("\"", "") ?: ""
-                                if (!cleanTitle.contains("Just a moment", ignoreCase = true) &&
-                                    !cleanTitle.contains("Cloudflare", ignoreCase = true)
-                                ) {
-                                    val cookieHeader = cookieManager.getCookie(url) ?: loadedUrl?.let { cookieManager.getCookie(it) }
-                                    if (cookieHeader != null) {
-                                        view.evaluateJavascript("(function() { return document.documentElement.outerHTML; })();") { htmlString ->
-                                            val html = htmlString?.replace("\\u003C", "<")
-                                                ?.replace("\\\"", "\"")
-                                                ?.replace("\\n", "\n")
-                                                ?.replace("^\"|\"$".toRegex(), "")
-                                            onResolved(cookieHeader, userAgentStr, html)
-                                        }
-                                    }
-                                }
+                            if (!loadedUrl.isNullOrBlank()) {
+                                currentLoadedUrl = loadedUrl
                             }
+                            handler.removeCallbacks(pollForResolution)
+                            handler.postDelayed(pollForResolution, 200L)
                         }
                     }
                     loadUrl(url)
                 }
+            },
+            onRelease = { webView ->
+                handler.removeCallbacksAndMessages(null)
+                webView.stopLoading()
+                webView.destroy()
             }
         )
     }

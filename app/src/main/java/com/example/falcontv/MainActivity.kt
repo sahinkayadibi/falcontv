@@ -59,6 +59,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val sniffingPageUrl by viewModel.sniffingPageUrl.collectAsState()
     val streamExtractError by viewModel.streamExtractError.collectAsState()
     val playingMedia by viewModel.playingMedia.collectAsState()
+    val isSwitchingSource by viewModel.isSwitchingSource.collectAsState()
     val playingWebPage by viewModel.playingWebPage.collectAsState()
     val savedRepositories by viewModel.savedRepositories.collectAsState()
     val favoriteItems by viewModel.favoriteItems.collectAsState()
@@ -107,6 +108,10 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
         VideoPlayerScreen(
             mediaItem = currentPlaying,
             resolvedStreamUrl = currentPlaying.streamUrl,
+            isSwitchingSource = isSwitchingSource,
+            onSwitchSource = { option, currentPosMs ->
+                viewModel.switchStreamSource(option, currentPosMs)
+            },
             onBack = { viewModel.dismissPlayer() }
         )
     } else if (playingWebPage != null) {
