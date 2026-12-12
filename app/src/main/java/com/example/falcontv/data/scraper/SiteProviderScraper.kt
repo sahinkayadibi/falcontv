@@ -46,11 +46,12 @@ class SiteProviderScraper(
     @Volatile
     var onDomainRedirected: ((requestedOrigin: String, finalOrigin: String) -> Unit)? = null
 
-    private enum class ProviderKind { DIZIBOX, HDFILM, OTHER }
+    private enum class ProviderKind { DIZIBOX, HDFILM, INATBOX, OTHER }
 
     private companion object {
         const val DIZIBOX_BASE_URL = "https://www.dizibox.live"
         const val HDFILM_BASE_URL = "https://www.hdfilmcehennemi.nl"
+        const val INATBOX_BASE_URL = "https://diziboxen.top"
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
@@ -58,6 +59,8 @@ class SiteProviderScraper(
             "hdfilmcehennemi" to HDFILM_BASE_URL,
             "dizibox" to DIZIBOX_BASE_URL,
             "ddizibox" to DIZIBOX_BASE_URL,
+            "inatbox" to INATBOX_BASE_URL,
+            "inattv" to INATBOX_BASE_URL,
             "anizm" to "https://anizm.net",
             "asyaanimeleri" to "https://asyaanimeleri.com",
             "asyadizi" to "https://asyadizi.com",
@@ -94,8 +97,9 @@ class SiteProviderScraper(
         val norm = normalizeName(provider.name)
         val host = provider.mainUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
         return when {
+            norm == "inatbox" || norm == "inattv" || host.contains("diziboxen") -> ProviderKind.INATBOX
             norm == "hdfilmcehennemi" || host.contains("hdfilmcehennemi") -> ProviderKind.HDFILM
-            norm == "dizibox" || norm == "ddizibox" || host.contains("dizibox") -> ProviderKind.DIZIBOX
+            norm == "dizibox" || norm == "ddizibox" || (host.contains("dizibox") && !host.contains("diziboxen")) -> ProviderKind.DIZIBOX
             else -> ProviderKind.OTHER
         }
     }
@@ -116,8 +120,16 @@ class SiteProviderScraper(
             configuredHost.contains("github.com")
 
         return when (providerKind(provider)) {
+            ProviderKind.INATBOX -> {
+                if (!isPluginBinaryUrl && configuredHost.isNotBlank()) {
+                    parsed?.newBuilder()?.encodedPath("/")?.query(null)?.fragment(null)?.build()?.toString()?.trimEnd('/')
+                        ?: INATBOX_BASE_URL
+                } else {
+                    INATBOX_BASE_URL
+                }
+            }
             ProviderKind.DIZIBOX -> {
-                if (!isPluginBinaryUrl && configuredHost.contains("dizibox")) {
+                if (!isPluginBinaryUrl && configuredHost.contains("dizibox") && !configuredHost.contains("diziboxen")) {
                     parsed?.newBuilder()?.encodedPath("/")?.query(null)?.fragment(null)?.build()?.toString()?.trimEnd('/')
                         ?: DIZIBOX_BASE_URL
                 } else {
@@ -232,7 +244,7 @@ class SiteProviderScraper(
                 ProviderKind.HDFILM -> doc.select(
                     "div.poster-container, article, .film-box, .movie-item, .film-item, .poster-item, .movie-poster, .card-movie, .item"
                 )
-                ProviderKind.OTHER -> doc.select(
+                ProviderKind.INATBOX, ProviderKind.OTHER -> doc.select(
                     "article, .poster-item, .film-box, .anime-card, .entry, .post, .item, .col-item, .card, .poster, .card-movie, .movie-poster, .poster-container"
                 )
             }
@@ -284,7 +296,7 @@ class SiteProviderScraper(
                     val isContentPath = when (kind) {
                         ProviderKind.DIZIBOX -> href.contains("/diziler/") || href.contains("/dizi/") || href.contains("-sezon-")
                         ProviderKind.HDFILM -> href.contains("/film/") || href.contains("-izle") || href.contains("/dizi/")
-                        ProviderKind.OTHER -> href.contains("/dizi/") || href.contains("/anime/") || href.contains("/film/") || href.contains("/izle/")
+                        ProviderKind.INATBOX, ProviderKind.OTHER -> href.contains("/dizi/") || href.contains("/anime/") || href.contains("/film/") || href.contains("/izle/")
                     }
                     if (text.length > 2 && isContentPath && !isIgnoredLink(href, text)) {
                         items.add(
@@ -402,7 +414,7 @@ class SiteProviderScraper(
                     val encoded = URLEncoder.encode(trimmedQuery, "UTF-8").replace("%20", "+")
                     "$domain/search/$encoded/"
                 }
-                ProviderKind.OTHER -> "$domain/".toHttpUrlOrNull()?.newBuilder()
+                ProviderKind.INATBOX, ProviderKind.OTHER -> "$domain/".toHttpUrlOrNull()?.newBuilder()
                     ?.addQueryParameter("s", trimmedQuery)
                     ?.build()?.toString() ?: "$domain/?s=${URLEncoder.encode(trimmedQuery, "UTF-8")}"
             }
@@ -565,7 +577,7 @@ class SiteProviderScraper(
                 else doc.select("article, .series-item, .dizi-item, .poster-item, .post, .item, .card")
             }
             ProviderKind.HDFILM -> doc.select("div.poster-container, article, .film-box, .movie-item, .film-item, .poster-item, .card-movie, .item")
-            ProviderKind.OTHER -> doc.select(
+            ProviderKind.INATBOX, ProviderKind.OTHER -> doc.select(
                 "article, .poster-item, .film-box, .movie-item, .series-item, .dizi-item, .anime-card, " +
                     ".entry, .post, .item, .card, .poster, .card-movie, .poster-container, .movie-box, .film-card"
             )

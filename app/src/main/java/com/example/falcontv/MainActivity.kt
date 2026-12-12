@@ -63,6 +63,8 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val playingWebPage by viewModel.playingWebPage.collectAsState()
     val savedRepositories by viewModel.savedRepositories.collectAsState()
     val favoriteItems by viewModel.favoriteItems.collectAsState()
+    val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()
+    val watchProgressByEpisodeKey by viewModel.watchProgressByEpisodeKey.collectAsState()
     val isProviderManagerVisible by viewModel.isProviderManagerVisible.collectAsState()
     val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
     val cloudflareUrlToResolve by viewModel.cloudflareUrlToResolve.collectAsState()
@@ -112,6 +114,9 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             onSwitchSource = { option, currentPosMs ->
                 viewModel.switchStreamSource(option, currentPosMs)
             },
+            onProgressUpdate = { posMs, durMs ->
+                viewModel.onPlaybackProgress(posMs, durMs)
+            },
             onBack = { viewModel.dismissPlayer() }
         )
     } else if (playingWebPage != null) {
@@ -129,6 +134,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             activeProvider = activeProvider,
             searchQuery = searchQuery,
             favoriteItems = favoriteItems,
+            continueWatchingItems = continueWatchingItems,
             isLoadingDetail = isLoadingDetail,
             isExtractingStream = isExtractingStream || sniffingPageUrl != null,
             streamExtractError = streamExtractError,
@@ -138,6 +144,8 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             onSearchQueryChanged = { query -> viewModel.searchActiveProvider(query) },
             onContentItemSelected = { item -> viewModel.openContentDetail(item) },
             onToggleFavorite = { item -> viewModel.toggleFavorite(item) },
+            onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
+            onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
             onClearError = { viewModel.dismissPlayer() },
             viewModel = viewModel
         )
@@ -187,7 +195,9 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             }
             ContentDetailScreen(
                 detail = selectedContentDetail!!,
-                onPlayEpisode = { episode -> viewModel.playEpisode(episode) },
+                onPlayEpisode = { episode -> viewModel.playEpisode(episode, startFromBeginning = false) },
+                onPlayFromBeginning = { episode -> viewModel.playEpisode(episode, startFromBeginning = true) },
+                watchProgressByEpisodeKey = watchProgressByEpisodeKey,
                 onDismiss = { viewModel.dismissContentDetail() },
                 onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
                 isExtractingStream = isExtractingStream || sniffingPageUrl != null,

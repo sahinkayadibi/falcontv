@@ -300,14 +300,17 @@ fun VideoPlayerScreen(
     resolvedStreamUrl: String,
     isSwitchingSource: Boolean = false,
     onSwitchSource: (StreamSourceOption, Long) -> Unit = { _, _ -> },
+    onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
 
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
+    var hasReachedReady by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryTrigger by remember { mutableIntStateOf(0) }
     var isLandscape by remember { mutableStateOf(false) }
@@ -472,9 +475,11 @@ fun VideoPlayerScreen(
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build().apply {
-            setMediaSource(mediaSource)
+            hasReachedReady = false
             if (mediaItem.startPositionMs > 0L) {
-                seekTo(mediaItem.startPositionMs)
+                setMediaSource(mediaSource, mediaItem.startPositionMs)
+            } else {
+                setMediaSource(mediaSource)
             }
             prepare()
             playWhenReady = true
@@ -482,8 +487,14 @@ fun VideoPlayerScreen(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     isBuffering = (playbackState == Player.STATE_BUFFERING)
                     if (playbackState == Player.STATE_READY) {
+                        hasReachedReady = true
                         errorMessage = null
                         totalDurationMs = duration.coerceAtLeast(0L)
+                    } else if (playbackState == Player.STATE_ENDED && hasReachedReady) {
+                        val dur = duration.coerceAtLeast(0L)
+                        if (dur > 0L) {
+                            latestOnProgressUpdate(dur, dur)
+                        }
                     }
                 }
 
@@ -592,12 +603,33 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Ticker to update progress position
+    // Ticker to update progress position & persist watch progress every 5s
     LaunchedEffect(exoPlayer) {
+        var lastSavedAtMs = 0L
         while (true) {
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            totalDurationMs = exoPlayer.duration.coerceAtLeast(0L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            currentPositionMs = pos
+            totalDurationMs = dur
+            if (hasReachedReady && dur > 0L && pos >= 5_000L) {
+                val now = System.currentTimeMillis()
+                if (now - lastSavedAtMs >= 5_000L) {
+                    lastSavedAtMs = now
+                    latestOnProgressUpdate(pos, dur)
+                }
+            }
             delay(500)
+        }
+    }
+
+    // Also persist immediately whenever playback pauses
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying && hasReachedReady) {
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (dur > 0L && pos >= 5_000L) {
+                latestOnProgressUpdate(pos, dur)
+            }
         }
     }
 
@@ -610,17 +642,33 @@ fun VideoPlayerScreen(
     }
 
     DisposableEffect(exoPlayer) {
+        val saveSnapshot = {
+            if (hasReachedReady) {
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                if (dur > 0L && pos >= 5_000L) {
+                    latestOnProgressUpdate(pos, dur)
+                }
+            }
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
+                Lifecycle.Event.ON_PAUSE -> {
+                    saveSnapshot()
+                    exoPlayer.pause()
+                }
                 Lifecycle.Event.ON_RESUME -> exoPlayer.play()
-                Lifecycle.Event.ON_DESTROY -> exoPlayer.release()
+                Lifecycle.Event.ON_DESTROY -> {
+                    saveSnapshot()
+                    exoPlayer.release()
+                }
                 else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            saveSnapshot()
             lifecycleOwner.lifecycle.removeObserver(observer)
             exoPlayer.release()
         }

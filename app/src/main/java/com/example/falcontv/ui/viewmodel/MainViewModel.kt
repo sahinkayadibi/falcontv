@@ -11,6 +11,8 @@ import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.scraper.SiteDomainHelper
@@ -48,6 +50,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _favoriteItems = MutableStateFlow<List<ContentItem>>(emptyList())
     val favoriteItems: StateFlow<List<ContentItem>> = _favoriteItems.asStateFlow()
+
+    private val _continueWatchingItems = MutableStateFlow<List<WatchProgress>>(emptyList())
+    val continueWatchingItems: StateFlow<List<WatchProgress>> = _continueWatchingItems.asStateFlow()
+
+    private val _watchProgressByEpisodeKey = MutableStateFlow<Map<String, WatchProgress>>(emptyMap())
+    val watchProgressByEpisodeKey: StateFlow<Map<String, WatchProgress>> = _watchProgressByEpisodeKey.asStateFlow()
 
     private val _providers = MutableStateFlow<List<SiteProvider>>(emptyList())
     val providers: StateFlow<List<SiteProvider>> = _providers.asStateFlow()
@@ -111,6 +119,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activePreExtractDeferred: Deferred<Result<MediaItem>>? = null
     private var activePlayJob: Job? = null
     private var cachedRepoProviders: List<SiteProvider> = emptyList()
+    private var currentContentDetailUrl: String = ""
+    private var activeWatchProgressMeta: WatchProgress? = null
+    private var pendingResumePositionMs: Long = 0L
 
     private companion object {
         const val PRE_EXTRACT_CACHE_TTL_MS = 3 * 60 * 1000L
@@ -131,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshSavedRepos()
         refreshFavorites()
+        refreshWatchProgress()
         loadAllReposAndCatalogs()
     }
 
@@ -142,6 +154,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshFavorites() {
         _favoriteItems.value = repository.getFavoriteItems()
+    }
+
+    fun refreshWatchProgress() {
+        val all = repository.getAllWatchProgress()
+        _watchProgressByEpisodeKey.value = all.associateBy { it.episodeKey }
+        _continueWatchingItems.value = repository.getContinueWatchingItems()
+    }
+
+    fun onPlaybackProgress(positionMs: Long, durationMs: Long) {
+        val meta = activeWatchProgressMeta ?: return
+        if (durationMs <= 0L) return
+        val updated = meta.copy(
+            positionMs = positionMs.coerceIn(0L, durationMs),
+            durationMs = durationMs,
+            lastWatchedAt = System.currentTimeMillis()
+        )
+        activeWatchProgressMeta = updated
+        repository.saveWatchProgress(updated)
+        refreshWatchProgress()
+    }
+
+    fun removeContinueWatchingItem(progress: WatchProgress) {
+        repository.removeWatchProgressByContentKey(progress.contentKey)
+        refreshWatchProgress()
+    }
+
+    fun resumeWatchProgress(progress: WatchProgress) {
+        activePlayJob?.cancel()
+        currentContentDetailUrl = progress.contentDetailUrl
+        activeWatchProgressMeta = progress
+        pendingResumePositionMs = if (progress.isResumable) progress.positionMs else 0L
+
+        val episode = Episode(
+            title = progress.episodeTitle.ifBlank { progress.title },
+            url = progress.episodeUrl,
+            episodeCode = progress.episodeCode,
+            thumbnailUrl = progress.posterUrl
+        )
+
+        // Ensure detail metadata (including originalTitle for TMDb matching) is ready before playing
+        viewModelScope.launch {
+            if (progress.episodeUrl.startsWith("tmdb://")) {
+                val isTv = progress.episodeUrl.startsWith("tmdb://tv/")
+                val tmdbId = progress.episodeUrl.substringAfter("tmdb://").substringAfter("/").substringBefore("?").toIntOrNull() ?: 0
+                var originalTitle = ""
+                if (tmdbId > 0) {
+                    if (isTv) {
+                        tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
+                            originalTitle = tv.originalName.orEmpty()
+                        }
+                    } else {
+                        tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
+                            originalTitle = m.originalTitle.orEmpty()
+                        }
+                    }
+                }
+                playEpisodeInternal(
+                    episode = episode,
+                    overrideTitle = progress.title,
+                    overrideOriginalTitle = originalTitle,
+                    overrideYear = progress.year,
+                    overridePosterUrl = progress.posterUrl,
+                    overrideBackdropUrl = progress.backdropUrl,
+                    overrideCategory = progress.category,
+                    overrideContentDetailUrl = progress.contentDetailUrl,
+                    overrideIsSeries = progress.isSeries,
+                    startFromBeginning = false
+                )
+            } else {
+                playEpisodeInternal(
+                    episode = episode,
+                    overrideTitle = progress.title,
+                    overrideOriginalTitle = "",
+                    overrideYear = progress.year,
+                    overridePosterUrl = progress.posterUrl,
+                    overrideBackdropUrl = progress.backdropUrl,
+                    overrideCategory = progress.category,
+                    overrideContentDetailUrl = progress.contentDetailUrl,
+                    overrideIsSeries = progress.isSeries,
+                    startFromBeginning = false
+                )
+            }
+        }
     }
 
     fun addRepository(title: String, url: String) {
@@ -460,6 +555,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            currentContentDetailUrl = contentItem.detailUrl
             _isLoadingDetail.value = true
             _streamExtractError.value = null
 
@@ -984,8 +1080,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Searches user-added custom sites in parallel in the background and live-merges any matching
-     * movie or TV episode into the active player's unified source selector with zero startup delay.
+     * Searches InatBox, user-added custom sites, and other enabled real-URL web providers in parallel
+     * in the background and live-merges any matching movie or TV episode into the active player's
+     * unified source selector with zero startup delay.
      */
     private fun launchCustomSiteUnifiedSources(
         searchTitle: String,
@@ -996,44 +1093,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         expectedTitle: String,
         currentProviderFallback: String
     ) {
-        val customSites = repository.getCustomSiteProviders().filter { prov ->
-            val resolved = repository.resolveProviderUrl(prov)
-            prov.isEnabled &&
-                !prov.name.contains("hdfilmcehennemi", ignoreCase = true) &&
-                !resolved.contains("hdfilmcehennemi", ignoreCase = true) &&
-                !prov.name.contains("dizibox", ignoreCase = true) &&
-                !resolved.contains("dizibox", ignoreCase = true)
-        }
-        if (customSites.isEmpty()) return
+        val secondarySites = repository.getManagedSiteProviders(_providers.value)
+            .filter { prov ->
+                val resolved = repository.resolveProviderUrl(prov)
+                val isInat = repository.isInatBoxProvider(prov)
+                val isHdFilm = prov.name.contains("hdfilmcehennemi", ignoreCase = true) ||
+                    resolved.contains("hdfilmcehennemi", ignoreCase = true)
+                val isDizibox = !isInat && (
+                    prov.name.equals("Dizibox", ignoreCase = true) ||
+                        (resolved.contains("dizibox", ignoreCase = true) && !resolved.contains("diziboxen", ignoreCase = true))
+                    )
+                val isPlaylist = SiteDomainHelper.isDirectPlaylistUrl(resolved)
+                prov.isEnabled && !isHdFilm && !isDizibox && !isPlaylist
+            }
+            .sortedByDescending { prov ->
+                when {
+                    repository.isInatBoxProvider(prov) -> 3
+                    prov.isCustom -> 2
+                    repository.hasDomainOverride(prov) -> 1
+                    else -> 0
+                }
+            }
+            .take(8)
+
+        if (secondarySites.isEmpty()) return
 
         val queries = ProviderContentMatcher.buildSearchQueries(searchTitle, originalTitle)
         val primaryQuery = queries.firstOrNull() ?: searchTitle
 
-        customSites.forEach { provider ->
+        secondarySites.forEach { provider ->
             viewModelScope.launch {
                 try {
-                    val searchRes = repository.searchProvider(provider, primaryQuery)
-                    val matches = searchRes.getOrNull().orEmpty()
-                    val best = ProviderContentMatcher.findBestMatch(
-                        candidates = matches,
-                        title = searchTitle,
-                        originalTitle = originalTitle,
-                        year = year,
-                        expectSeries = isTv
-                    ) ?: return@launch
+                    val isInat = repository.isInatBoxProvider(provider)
+                    val queryList = if (isInat) queries else listOf(primaryQuery)
+                    val collected = mutableListOf<ContentItem>()
+                    var best: ContentItem? = null
+
+                    for (q in queryList) {
+                        val searchRes = repository.searchProvider(provider, q)
+                        val matches = searchRes.getOrNull().orEmpty()
+                        collected.addAll(matches)
+                        best = ProviderContentMatcher.findBestMatch(
+                            candidates = collected.distinctBy { it.detailUrl },
+                            title = searchTitle,
+                            originalTitle = originalTitle,
+                            year = year,
+                            expectSeries = isTv
+                        )
+                        if (best != null) break
+                    }
+                    val matched = best ?: return@launch
 
                     val targetPageUrl = if (isTv) {
-                        resolveTvEpisodeFromSeries(best.detailUrl, episodeCode).first
+                        resolveTvEpisodeFromSeries(matched.detailUrl, episodeCode).first
                     } else {
-                        best.detailUrl
+                        matched.detailUrl
                     } ?: return@launch
 
-                    val hostLabel = SiteDomainHelper.extractHostDisplay(targetPageUrl)
+                    val labelText = if (isInat) {
+                        "InatBox • ${matched.category.ifBlank { "Yayın" }}"
+                    } else {
+                        val hostLabel = SiteDomainHelper.extractHostDisplay(targetPageUrl)
+                        "Otomatik Kaynak • $hostLabel"
+                    }
                     attachUnifiedSourceOption(
                         option = StreamSourceOption(
-                            id = "custom_${provider.name.hashCode()}_${targetPageUrl.hashCode()}",
-                            label = "Otomatik Kaynak • $hostLabel",
-                            languageLabel = provider.name,
+                            id = "site_${provider.name.hashCode()}_${targetPageUrl.hashCode()}",
+                            label = labelText,
+                            languageLabel = if (isInat) "Dublaj / Altyazı" else provider.name,
                             embedUrl = targetPageUrl,
                             referer = targetPageUrl,
                             providerName = provider.name,
@@ -1043,7 +1170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         currentProviderFallback = currentProviderFallback
                     )
                 } catch (_: Exception) {
-                    // Non-blocking enrichment: ignore unreachable custom sites quietly
+                    // Non-blocking enrichment: ignore unreachable sites quietly
                 }
             }
         }
@@ -1131,10 +1258,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val taggedOptions = media.sourceOptions.map { opt ->
                 if (opt.providerName.isBlank()) opt.copy(providerName = providerName) else opt
             }
+            val resumeMs = pendingResumePositionMs.coerceAtLeast(0L)
             _playingMedia.value = media.copy(
                 title = displayTitle,
                 category = providerName,
-                sourceOptions = taggedOptions
+                sourceOptions = taggedOptions,
+                startPositionMs = resumeMs
             )
         }.onFailure { err ->
             if (!deferFailureHandling) {
@@ -1144,30 +1273,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return result
     }
 
-    fun playEpisode(episode: Episode) {
+    fun playEpisode(episode: Episode, startFromBeginning: Boolean = false) {
+        val detail = _selectedContentDetail.value
+        playEpisodeInternal(
+            episode = episode,
+            overrideTitle = detail?.title.orEmpty(),
+            overrideOriginalTitle = detail?.originalTitle.orEmpty(),
+            overrideYear = detail?.year.orEmpty(),
+            overridePosterUrl = detail?.posterUrl.orEmpty(),
+            overrideBackdropUrl = detail?.backdropUrl.orEmpty(),
+            overrideCategory = detail?.category.orEmpty(),
+            overrideContentDetailUrl = currentContentDetailUrl,
+            overrideIsSeries = detail?.isSeries ?: episode.url.startsWith("tmdb://tv/"),
+            startFromBeginning = startFromBeginning
+        )
+    }
+
+    private fun playEpisodeInternal(
+        episode: Episode,
+        overrideTitle: String,
+        overrideOriginalTitle: String,
+        overrideYear: String,
+        overridePosterUrl: String,
+        overrideBackdropUrl: String,
+        overrideCategory: String,
+        overrideContentDetailUrl: String,
+        overrideIsSeries: Boolean,
+        startFromBeginning: Boolean
+    ) {
         activePlayJob?.cancel()
         activePlayJob = viewModelScope.launch {
             _isExtractingStream.value = true
             _streamExtractError.value = null
             _playingWebPage.value = null
-            val detail = _selectedContentDetail.value
-            val title = detail?.title?.let {
+
+            val baseTitle = overrideTitle.ifBlank {
+                episode.title.takeUnless { it.equals("OYNAT", ignoreCase = true) } ?: "Video"
+            }
+            val title = if (overrideTitle.isNotBlank()) {
                 if (episode.title.equals("OYNAT", ignoreCase = true) ||
-                    episode.title.equals(it, ignoreCase = true) ||
+                    episode.title.equals(overrideTitle, ignoreCase = true) ||
                     episode.title.isBlank()
                 ) {
-                    it
+                    overrideTitle
                 } else {
-                    "$it - ${episode.title}"
+                    "$overrideTitle - ${episode.title}"
                 }
-            } ?: episode.title.takeUnless { it.equals("OYNAT", ignoreCase = true) } ?: "Video"
+            } else {
+                baseTitle
+            }
+
+            // Prepare watch progress tracking & auto-resume position
+            val episodeKey = WatchProgressHelper.normalizeEpisodeKey(episode.url)
+            val contentKey = WatchProgressHelper.extractContentKey(episode.url, overrideContentDetailUrl)
+            val savedProgress = if (startFromBeginning) null else repository.getWatchProgressForEpisode(episode.url)
+            pendingResumePositionMs = if (savedProgress?.isResumable == true) savedProgress.positionMs else 0L
+            activeWatchProgressMeta = WatchProgress(
+                episodeKey = episodeKey,
+                contentKey = contentKey,
+                title = baseTitle,
+                episodeTitle = if (overrideIsSeries) episode.title else "",
+                episodeCode = episode.episodeCode,
+                episodeUrl = episode.url,
+                contentDetailUrl = overrideContentDetailUrl.ifBlank { episode.url },
+                posterUrl = overridePosterUrl.ifBlank { episode.thumbnailUrl },
+                backdropUrl = overrideBackdropUrl.ifBlank { overridePosterUrl },
+                category = overrideCategory,
+                year = overrideYear,
+                isSeries = overrideIsSeries,
+                positionMs = pendingResumePositionMs,
+                durationMs = savedProgress?.durationMs ?: 0L
+            )
+
             _currentPlayingEpisodeTitle.value = title
-            android.util.Log.d("FalconTV", "playEpisode started for: $title, url: ${episode.url}")
+            android.util.Log.d(
+                "FalconTV",
+                "playEpisode started for: $title, url: ${episode.url}, resumeMs=$pendingResumePositionMs"
+            )
 
             if (episode.url.startsWith("tmdb://")) {
-                val searchTitle = detail?.title ?: episode.title
-                val originalTitle = detail?.originalTitle.orEmpty()
-                val year = detail?.year.orEmpty()
+                val searchTitle = overrideTitle.ifBlank { episode.title }
+                val originalTitle = overrideOriginalTitle
+                val year = overrideYear
                 val isTv = episode.url.startsWith("tmdb://tv/")
                 val tmdbId = episode.url.substringAfter("tmdb://").substringAfter("/").substringBefore("?")
                 val cacheKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
@@ -1348,16 +1535,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                // 2. FALLBACK: Search remaining enabled site providers (including user-added custom sites)
+                // 2. FALLBACK: Search remaining enabled real web providers (InatBox + custom + built-in sites)
                 val otherProviders = repository.getManagedSiteProviders(_providers.value)
-                    .filter { it.isEnabled }
+                    .filter { prov ->
+                        val resolvedUrl = repository.resolveProviderUrl(prov)
+                        prov.isEnabled && !SiteDomainHelper.isDirectPlaylistUrl(resolvedUrl)
+                    }
                     .distinctBy { repository.resolveProviderUrl(it).lowercase().ifBlank { it.name.lowercase() } }
                     .filterNot {
                         val resolvedUrl = repository.resolveProviderUrl(it)
+                        val isInat = repository.isInatBoxProvider(it)
                         it.name.contains("hdfilmcehennemi", ignoreCase = true) ||
                             resolvedUrl.contains("hdfilmcehennemi", ignoreCase = true) ||
-                            (isTv && (it.name.contains("dizibox", ignoreCase = true) ||
-                                resolvedUrl.contains("dizibox", ignoreCase = true)))
+                            (isTv && !isInat && (it.name.equals("Dizibox", ignoreCase = true) ||
+                                (resolvedUrl.contains("dizibox", ignoreCase = true) && !resolvedUrl.contains("diziboxen", ignoreCase = true))))
+                    }
+                    .sortedByDescending { prov ->
+                        when {
+                            repository.isInatBoxProvider(prov) -> 2
+                            prov.isCustom -> 1
+                            else -> 0
+                        }
                     }
 
                 val queries = ProviderContentMatcher.buildSearchQueries(searchTitle, originalTitle)
@@ -1366,19 +1564,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (isTv) {
                     val searchResults = otherProviders.map { provider ->
                         async {
-                            val searchRes = repository.searchProvider(provider, primaryQuery)
-                            val cfUrl = searchRes.exceptionOrNull()?.message
-                                ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
-                                ?.substringAfter("CLOUDFLARE_REQUIRED:")
-                            val matches = searchRes.getOrNull().orEmpty()
-                            val show = ProviderContentMatcher.findBestMatch(
-                                candidates = matches,
-                                title = searchTitle,
-                                originalTitle = originalTitle,
-                                year = year,
-                                expectSeries = true
-                            ) ?: return@async null to cfUrl
-                            val detailRes = repository.fetchContentDetail(show.detailUrl)
+                            val providerQueries = if (repository.isInatBoxProvider(provider)) queries else listOf(primaryQuery)
+                            val collected = mutableListOf<ContentItem>()
+                            var cfUrl: String? = null
+                            var show: ContentItem? = null
+                            for (q in providerQueries) {
+                                val searchRes = repository.searchProvider(provider, q)
+                                if (cfUrl == null) {
+                                    cfUrl = searchRes.exceptionOrNull()?.message
+                                        ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                                        ?.substringAfter("CLOUDFLARE_REQUIRED:")
+                                }
+                                collected.addAll(searchRes.getOrNull().orEmpty())
+                                show = ProviderContentMatcher.findBestMatch(
+                                    candidates = collected.distinctBy { it.detailUrl },
+                                    title = searchTitle,
+                                    originalTitle = originalTitle,
+                                    year = year,
+                                    expectSeries = true
+                                )
+                                if (show != null) break
+                            }
+                            val matchedShow = show ?: return@async null to cfUrl
+                            val detailRes = repository.fetchContentDetail(matchedShow.detailUrl)
                             val detailCf = detailRes.exceptionOrNull()?.message
                                 ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
                                 ?.substringAfter("CLOUDFLARE_REQUIRED:")
@@ -1418,18 +1626,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val movieResults = otherProviders.map { prov ->
                     async {
-                        val searchRes = repository.searchProvider(prov, primaryQuery)
-                        val cfUrl = searchRes.exceptionOrNull()?.message
-                            ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
-                            ?.substringAfter("CLOUDFLARE_REQUIRED:")
-                        val matches = searchRes.getOrNull().orEmpty()
-                        val matchedItem = ProviderContentMatcher.findBestMatch(
-                            candidates = matches,
-                            title = searchTitle,
-                            originalTitle = originalTitle,
-                            year = year,
-                            expectSeries = false
-                        )
+                        val providerQueries = if (repository.isInatBoxProvider(prov)) queries else listOf(primaryQuery)
+                        val collected = mutableListOf<ContentItem>()
+                        var cfUrl: String? = null
+                        var matchedItem: ContentItem? = null
+                        for (q in providerQueries) {
+                            val searchRes = repository.searchProvider(prov, q)
+                            if (cfUrl == null) {
+                                cfUrl = searchRes.exceptionOrNull()?.message
+                                    ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                                    ?.substringAfter("CLOUDFLARE_REQUIRED:")
+                            }
+                            collected.addAll(searchRes.getOrNull().orEmpty())
+                            matchedItem = ProviderContentMatcher.findBestMatch(
+                                candidates = collected.distinctBy { it.detailUrl },
+                                title = searchTitle,
+                                originalTitle = originalTitle,
+                                year = year,
+                                expectSeries = false
+                            )
+                            if (matchedItem != null) break
+                        }
                         val option = matchedItem?.let {
                             ProviderPlaybackOption(prov.name, it.detailUrl)
                         }
@@ -1555,6 +1772,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playingWebPage.value = null
         _isSwitchingSource.value = false
         _streamExtractError.value = null
+        pendingResumePositionMs = 0L
         cancelExtraction()
     }
 

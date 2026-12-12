@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -61,6 +62,8 @@ import coil.compose.AsyncImage
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,6 +71,8 @@ fun ContentDetailScreen(
     detail: ContentDetail,
     onPlayEpisode: (Episode) -> Unit,
     onDismiss: () -> Unit,
+    onPlayFromBeginning: (Episode) -> Unit = onPlayEpisode,
+    watchProgressByEpisodeKey: Map<String, WatchProgress> = emptyMap(),
     onSelectSimilarContent: ((ContentItem) -> Unit)? = null,
     isExtractingStream: Boolean = false,
     streamExtractError: String? = null,
@@ -104,8 +109,18 @@ fun ContentDetailScreen(
             seasonPattern.find(episode.episodeCode)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
         }.toSortedMap()
     }
+    val resumeCandidate = remember(detail.episodes, watchProgressByEpisodeKey) {
+        detail.episodes.mapNotNull { ep ->
+            val progress = watchProgressByEpisodeKey[WatchProgressHelper.normalizeEpisodeKey(ep.url)]
+            if (progress != null && progress.isResumable) ep to progress else null
+        }.maxByOrNull { it.second.lastWatchedAt }
+    }
     var selectedSeason by remember(detail) {
-        mutableIntStateOf(episodesBySeason.keys.firstOrNull() ?: 1)
+        val initialSeason = resumeCandidate?.first?.let { ep ->
+            Regex("""(?:s|sezon\s*)(\d+)""", RegexOption.IGNORE_CASE)
+                .find(ep.episodeCode)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        } ?: episodesBySeason.keys.firstOrNull() ?: 1
+        mutableIntStateOf(initialSeason)
     }
 
     Box(
@@ -267,39 +282,106 @@ fun ContentDetailScreen(
             // 2. MAIN PLAY & ACTION BUTTONS ROW
             item {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-                    Button(
-                        onClick = {
-                            val firstEpisode = detail.episodes.firstOrNull()
-                            if (firstEpisode != null && firstEpisode.url.isNotBlank()) {
-                                onPlayEpisode(firstEpisode)
-                            } else if (detail.episodes.isEmpty() && !isSeries) {
-                                onPlayEpisode(Episode(title = detail.title, url = detail.posterUrl))
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                        shape = RoundedCornerShape(30.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
+                    val primaryEpisode = resumeCandidate?.first ?: detail.episodes.firstOrNull()
+                    val resumeProgress = resumeCandidate?.second
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.PlayArrow,
-                                contentDescription = "Oynat",
-                                tint = Color.Black,
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                        Button(
+                            onClick = {
+                                if (primaryEpisode != null && primaryEpisode.url.isNotBlank()) {
+                                    onPlayEpisode(primaryEpisode)
+                                } else if (detail.episodes.isEmpty() && !isSeries) {
+                                    onPlayEpisode(Episode(title = detail.title, url = detail.posterUrl))
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                            shape = RoundedCornerShape(30.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = "Oynat",
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = when {
+                                        resumeProgress != null && isSeries -> {
+                                            val code = primaryEpisode?.episodeCode?.ifBlank { "S1 B1" } ?: "S1 B1"
+                                            "$code Devam Et • ${WatchProgressHelper.formatTimestamp(resumeProgress.positionMs)}"
+                                        }
+                                        resumeProgress != null -> {
+                                            "DEVAM ET • ${WatchProgressHelper.formatTimestamp(resumeProgress.positionMs)}"
+                                        }
+                                        isSeries -> {
+                                            val code = detail.episodes.firstOrNull()?.episodeCode?.ifBlank { "S1 B1" } ?: "S1 B1"
+                                            "$code Oynat"
+                                        }
+                                        else -> "OYNAT"
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = if (resumeProgress != null) 14.sp else 16.sp,
+                                    color = Color.Black,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (resumeProgress != null && primaryEpisode != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF1E1E2C),
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clickable { onPlayFromBeginning(primaryEpisode) }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        imageVector = Icons.Default.Replay,
+                                        contentDescription = "Baştan İzle",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (resumeProgress != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(resumeProgress.progressFraction.coerceIn(0.03f, 1f))
+                                        .background(Color(0xFF8B5CF6))
+                                )
+                            }
                             Text(
-                                text = if (isSeries) {
-                                    val code = detail.episodes.firstOrNull()?.episodeCode?.ifBlank { "S1 B1" } ?: "S1 B1"
-                                    "$code Oynat"
-                                } else {
-                                    "OYNAT"
-                                },
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = Color.Black
+                                text = WatchProgressHelper.formatRemainingLabel(resumeProgress),
+                                fontSize = 11.sp,
+                                color = Color(0xFFCEC8D8),
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -639,6 +721,62 @@ fun ContentDetailScreen(
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 11.sp,
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            val epProgress = watchProgressByEpisodeKey[
+                                                WatchProgressHelper.normalizeEpisodeKey(ep.url)
+                                            ]
+                                            if (epProgress != null && epProgress.isCompleted) {
+                                                Surface(
+                                                    color = Color(0xFF10B981).copy(alpha = 0.9f),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "İzlendi",
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            } else if (epProgress != null && epProgress.isResumable) {
+                                                Surface(
+                                                    color = Color.Black.copy(alpha = 0.72f),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(end = 8.dp, bottom = 10.dp)
+                                                ) {
+                                                    Text(
+                                                        text = WatchProgressHelper.formatTimestamp(epProgress.positionMs),
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            if (epProgress != null && epProgress.progressFraction > 0.01f) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .fillMaxWidth()
+                                                        .height(4.dp)
+                                                        .background(Color.White.copy(alpha = 0.25f))
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxHeight()
+                                                            .fillMaxWidth(epProgress.progressFraction.coerceIn(0.03f, 1f))
+                                                            .background(
+                                                                if (epProgress.isCompleted) Color(0xFF10B981) else Color(0xFF8B5CF6)
+                                                            )
                                                     )
                                                 }
                                             }

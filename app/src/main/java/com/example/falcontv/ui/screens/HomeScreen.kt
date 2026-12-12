@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -50,6 +51,8 @@ import androidx.compose.ui.res.painterResource
 import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -64,6 +67,7 @@ fun HomeScreen(
     activeProvider: SiteProvider?,
     searchQuery: String,
     favoriteItems: List<ContentItem>,
+    continueWatchingItems: List<WatchProgress> = emptyList(),
     isLoadingDetail: Boolean,
     isExtractingStream: Boolean,
     streamExtractError: String?,
@@ -73,6 +77,8 @@ fun HomeScreen(
     onSearchQueryChanged: (String) -> Unit,
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
+    onResumeWatchProgress: (WatchProgress) -> Unit = {},
+    onRemoveContinueWatching: (WatchProgress) -> Unit = {},
     onClearError: () -> Unit
 ) {
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -447,6 +453,46 @@ fun HomeScreen(
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(bottom = 24.dp)
                                     ) {
+                                        if (continueWatchingItems.isNotEmpty()) {
+                                            item(key = "continue_watching_section") {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "İzlemeye Devam Et",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 18.sp,
+                                                        color = Color.White
+                                                    )
+                                                    Text(
+                                                        text = "${continueWatchingItems.size} içerik",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                LazyRow(
+                                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    items(
+                                                        continueWatchingItems,
+                                                        key = { "cw_${it.contentKey}_${it.episodeKey}" }
+                                                    ) { progress ->
+                                                        ContinueWatchingCard(
+                                                            progress = progress,
+                                                            onClick = { onResumeWatchProgress(progress) },
+                                                            onRemove = { onRemoveContinueWatching(progress) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         groupedItems.forEach { (catName, catItems) ->
                                             item {
                                                 Row(
@@ -835,6 +881,166 @@ fun FalconPosterCard(
             fontSize = 12.sp,
             color = Color(0xFF9E9E9E),
             maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun ContinueWatchingCard(
+    progress: WatchProgress,
+    onClick: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(196.dp)
+            .clickable { onClick() }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(114.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF1A1A26))
+        ) {
+            val imageUrl = progress.backdropUrl.ifBlank { progress.posterUrl }
+            if (imageUrl.isNotBlank()) {
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = progress.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.15f),
+                                Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+            )
+
+            // Center Play Pill
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Devam Et",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .padding(8.dp)
+                        .fillMaxSize()
+                )
+            }
+
+            // Episode Code badge (for series)
+            if (progress.episodeCode.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = progress.episodeCode,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            // Remove from Continue Watching button
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .clickable { onRemove() }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Kaldır",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .fillMaxSize()
+                )
+            }
+
+            // Timestamp chip bottom-right above progress bar
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = 8.dp)
+            ) {
+                Text(
+                    text = WatchProgressHelper.formatTimestamp(progress.positionMs),
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+
+            // Progress bar along bottom edge
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(Color.White.copy(alpha = 0.25f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(progress.progressFraction.coerceIn(0.03f, 1f))
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = progress.title,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        val subtitleText = buildString {
+            if (progress.episodeTitle.isNotBlank() && !progress.episodeTitle.equals(progress.title, ignoreCase = true)) {
+                append(progress.episodeTitle)
+                append(" • ")
+            }
+            append(WatchProgressHelper.formatRemainingLabel(progress))
+        }
+        Text(
+            text = subtitleText,
+            fontSize = 11.sp,
+            color = Color(0xFFB0B0C0),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

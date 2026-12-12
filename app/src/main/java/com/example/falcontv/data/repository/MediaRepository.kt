@@ -10,8 +10,11 @@ import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
+import com.example.falcontv.data.scraper.InatBoxScraper
 import com.example.falcontv.data.scraper.SiteDomainHelper
 import com.example.falcontv.data.scraper.SiteProviderScraper
 import com.google.gson.Gson
@@ -38,6 +41,7 @@ class MediaRepository(
     context: Context,
     private val jsonParser: JsonPlaylistParser = JsonPlaylistParser(),
     private val siteScraper: SiteProviderScraper = SiteProviderScraper(),
+    private val inatBoxScraper: InatBoxScraper = InatBoxScraper(),
     private val streamSniffer: BackgroundStreamSniffer = BackgroundStreamSniffer(context)
 ) {
     private val appContext = context.applicationContext
@@ -112,10 +116,19 @@ class MediaRepository(
                 resolveProviderUrl(it).contains("hdfilmcehennemi", ignoreCase = true)
         } ?: getDefaultSiteProviders().first()
 
+    fun isInatBoxProvider(provider: SiteProvider): Boolean {
+        val cleanName = provider.name.lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
+        val resolved = resolveProviderUrl(provider).lowercase(Locale.ROOT)
+        return cleanName == "inatbox" || cleanName == "inattv" || resolved.contains("diziboxen")
+    }
+
     fun getDiziboxProvider(): SiteProvider =
         getManagedSiteProviders().firstOrNull {
-            it.name.contains("dizibox", ignoreCase = true) ||
-                resolveProviderUrl(it).contains("dizibox", ignoreCase = true)
+            !isInatBoxProvider(it) && (
+                it.name.equals("Dizibox", ignoreCase = true) ||
+                    (it.name.contains("dizibox", ignoreCase = true) && !it.name.contains("diziboxen", ignoreCase = true)) ||
+                    (resolveProviderUrl(it).contains("dizibox", ignoreCase = true) && !resolveProviderUrl(it).contains("diziboxen", ignoreCase = true))
+                )
         } ?: getDefaultSiteProviders().firstOrNull { it.name.equals("Dizibox", ignoreCase = true) }
             ?: SiteProvider(
                 name = "Dizibox",
@@ -125,10 +138,22 @@ class MediaRepository(
                 language = "TR"
             )
 
+    fun getInatBoxProvider(): SiteProvider =
+        getManagedSiteProviders().firstOrNull { isInatBoxProvider(it) }
+            ?: getDefaultSiteProviders().firstOrNull { it.name.equals("InatBox", ignoreCase = true) }
+            ?: SiteProvider(
+                name = "InatBox",
+                mainUrl = "https://diziboxen.top",
+                description = "InatBox / InatTV — Netflix, Disney+, Prime, Exxen, Tabii, MUBI, Yabancı & Yerli Dizi/Film",
+                version = "v19",
+                language = "TR"
+            )
+
     // --- DYNAMIC SITE DOMAINS & USER CUSTOM SITES ---
 
     private fun providerKey(provider: SiteProvider): String {
         val cleanName = provider.name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        if (cleanName == "inattv" || cleanName == "inatbox") return "inatbox"
         if (cleanName.isNotBlank()) return cleanName
         return SiteDomainHelper.extractHostDisplay(provider.mainUrl).lowercase(Locale.ROOT)
     }
@@ -184,6 +209,10 @@ class MediaRepository(
 
         fun addIfNew(raw: SiteProvider) {
             val configured = applyUserPreferencesToProvider(raw)
+            val resolvedUrl = resolveProviderUrl(configured)
+            if (SiteDomainHelper.isUnresolvedPluginBinaryUrl(resolvedUrl)) {
+                return
+            }
             val key = providerKey(configured)
             if (seenKeys.add(key)) {
                 result.add(configured)
@@ -420,6 +449,54 @@ class MediaRepository(
         return getFavoriteItems().any { it.detailUrl == detailUrl }
     }
 
+    // --- WATCH PROGRESS / CONTINUE WATCHING SYSTEM ---
+
+    fun getAllWatchProgress(): List<WatchProgress> {
+        val json = prefs.getString("watch_progress_list_v1", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<WatchProgress>>() {}.type
+            (gson.fromJson<List<WatchProgress>>(json, type) ?: emptyList())
+                .sortedByDescending { it.lastWatchedAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun getContinueWatchingItems(): List<WatchProgress> {
+        val all = getAllWatchProgress()
+        // Keep only the most recently watched episode per movie/series, and show only resumable ones
+        return all
+            .groupBy { it.contentKey }
+            .values
+            .mapNotNull { entries -> entries.maxByOrNull { it.lastWatchedAt } }
+            .filter { it.isResumable }
+            .sortedByDescending { it.lastWatchedAt }
+            .take(20)
+    }
+
+    fun getWatchProgressForEpisode(episodeUrl: String): WatchProgress? {
+        val key = WatchProgressHelper.normalizeEpisodeKey(episodeUrl)
+        if (key.isBlank()) return null
+        return getAllWatchProgress().firstOrNull { it.episodeKey == key }
+    }
+
+    fun saveWatchProgress(progress: WatchProgress) {
+        if (progress.episodeKey.isBlank() || progress.durationMs <= 0L) return
+        if (progress.positionMs < WatchProgressHelper.MIN_SAVE_POSITION_MS && !progress.isCompleted) return
+
+        val current = getAllWatchProgress().toMutableList()
+        current.removeAll { it.episodeKey == progress.episodeKey }
+        current.add(0, progress.copy(lastWatchedAt = System.currentTimeMillis()))
+        val trimmed = current.take(80)
+        prefs.edit().putString("watch_progress_list_v1", gson.toJson(trimmed)).apply()
+    }
+
+    fun removeWatchProgressByContentKey(contentKey: String) {
+        if (contentKey.isBlank()) return
+        val updated = getAllWatchProgress().filterNot { it.contentKey == contentKey }
+        prefs.edit().putString("watch_progress_list_v1", gson.toJson(updated)).apply()
+    }
+
     // --- FETCHING LOGIC ---
 
     suspend fun fetchProviders(input: String): Result<List<SiteProvider>> = withContext(Dispatchers.IO) {
@@ -548,6 +625,10 @@ class MediaRepository(
             }
         }
         
+        if (isInatBoxProvider(provider)) {
+            return inatBoxScraper.fetchCatalog(resolveProviderUrl(provider), provider.name)
+        }
+
         val resolvedDomain = siteScraper.resolveProviderDomain(provider)
         val creds = credentialsForUrl(resolvedDomain)
         val cachedHtml = consumeCachedHtml(resolvedDomain)
@@ -593,6 +674,9 @@ class MediaRepository(
     }
 
     suspend fun searchProvider(provider: SiteProvider, query: String): Result<List<ContentItem>> {
+        if (isInatBoxProvider(provider)) {
+            return inatBoxScraper.search(resolveProviderUrl(provider), query, provider.name)
+        }
         val resolvedDomain = siteScraper.resolveProviderDomain(provider)
         val creds = credentialsForUrl(resolvedDomain)
         val cachedHtml = consumeCachedHtml(resolvedDomain)
@@ -616,6 +700,9 @@ class MediaRepository(
     }
 
     suspend fun fetchContentDetail(detailUrl: String): Result<ContentDetail> {
+        if (InatBoxScraper.isInatBoxUrl(detailUrl)) {
+            return inatBoxScraper.fetchContentDetail(detailUrl)
+        }
         if (detailUrl.endsWith(".m3u8") || detailUrl.endsWith(".mp4") || detailUrl.contains(".m3u8?") ||
             (detailUrl.contains("vixolity", ignoreCase = true) && detailUrl.contains("/vs/", ignoreCase = true))) {
             return Result.success(
@@ -656,6 +743,70 @@ class MediaRepository(
     }
 
     suspend fun extractEpisodeStream(episodeUrl: String): Result<MediaItem> {
+        if (InatBoxScraper.isInatBoxUrl(episodeUrl)) {
+            val inatRes = inatBoxScraper.extractStream(episodeUrl)
+            return inatRes.fold(
+                onSuccess = { extracted ->
+                    if (extracted.isDirectStream && isDirectPlayableStreamUrl(extracted.streamUrl)) {
+                        Result.success(
+                            MediaItem(
+                                title = "Video",
+                                streamUrl = extracted.streamUrl,
+                                headers = extracted.headers,
+                                userAgent = extracted.userAgent,
+                                referer = extracted.referer ?: extracted.streamUrl,
+                                origin = extracted.headers["Origin"],
+                                subtitles = extracted.subtitles,
+                                sourceOptions = extracted.sourceOptions,
+                                activeSourceId = extracted.activeSourceId,
+                                audioTrackHints = extracted.audioTrackHints
+                            )
+                        )
+                    } else if (extracted.streamUrl.startsWith("http", ignoreCase = true)) {
+                        val embedReferer = extracted.referer ?: extracted.streamUrl
+                        val staticEmbed = siteScraper.extractFromEmbedUrl(
+                            embedUrl = extracted.streamUrl,
+                            referer = embedReferer,
+                            ua = extracted.userAgent,
+                            cookie = null
+                        ).getOrNull()
+                        if (staticEmbed != null && staticEmbed.isDirectStream && isDirectPlayableStreamUrl(staticEmbed.streamUrl)) {
+                            Result.success(
+                                MediaItem(
+                                    title = "Video",
+                                    streamUrl = staticEmbed.streamUrl,
+                                    headers = staticEmbed.headers,
+                                    userAgent = staticEmbed.userAgent,
+                                    referer = staticEmbed.referer ?: embedReferer,
+                                    origin = staticEmbed.headers["Origin"],
+                                    subtitles = staticEmbed.subtitles,
+                                    sourceOptions = extracted.sourceOptions,
+                                    activeSourceId = extracted.activeSourceId
+                                )
+                            )
+                        } else {
+                            streamSniffer.sniffStreamUrl(
+                                pageUrl = extracted.streamUrl,
+                                timeoutMs = 10_000L,
+                                referer = embedReferer
+                            ).map { res ->
+                                buildSniffedMediaItem(
+                                    res = res,
+                                    fallbackReferer = embedReferer,
+                                    extraSubtitles = extracted.subtitles,
+                                    sourceOptions = extracted.sourceOptions,
+                                    activeSourceId = extracted.activeSourceId
+                                )
+                            }
+                        }
+                    } else {
+                        Result.failure(Exception("InatBox oynatılabilir yayın akışı bulunamadı."))
+                    }
+                },
+                onFailure = { Result.failure(it) }
+            )
+        }
+
         if (isDirectPlayableStreamUrl(episodeUrl)) {
             return Result.success(
                 MediaItem(
@@ -838,7 +989,8 @@ class MediaRepository(
             return epResult.map { resolved ->
                 val providerTag = option.providerName.ifBlank {
                     when {
-                        option.embedUrl.contains("dizibox", ignoreCase = true) -> "Dizibox"
+                        InatBoxScraper.isInatBoxUrl(option.embedUrl) -> "InatBox"
+                        option.embedUrl.contains("dizibox", ignoreCase = true) && !option.embedUrl.contains("diziboxen", ignoreCase = true) -> "Dizibox"
                         option.embedUrl.contains("hdfilmcehennemi", ignoreCase = true) -> "HdFilmCehennemi"
                         else -> SiteDomainHelper.deriveSiteName(option.embedUrl)
                     }
@@ -864,6 +1016,15 @@ class MediaRepository(
                 resolved.copy(
                     sourceOptions = mergedOptions,
                     activeSourceId = matchedActiveId
+                )
+            }
+        }
+
+        if (InatBoxScraper.isInatBoxUrl(option.embedUrl)) {
+            return extractEpisodeStream(option.embedUrl).map { resolved ->
+                resolved.copy(
+                    sourceOptions = allOptions,
+                    activeSourceId = option.id
                 )
             }
         }
@@ -961,6 +1122,13 @@ class MediaRepository(
                 mainUrl = "https://www.dizibox.live",
                 description = "Dizibox — yabancı diziler ve bölüm arşivi",
                 version = "v1",
+                language = "TR"
+            ),
+            SiteProvider(
+                name = "InatBox",
+                mainUrl = "https://diziboxen.top",
+                description = "InatBox / InatTV — Netflix, Disney+, Prime, Exxen, Tabii, MUBI, Yabancı & Yerli Dizi/Film",
+                version = "v19",
                 language = "TR"
             ),
             SiteProvider(
