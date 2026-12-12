@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.Collections
 import kotlin.coroutines.resume
@@ -172,7 +173,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     "(function(){return JSON.stringify({title:document.title||'',text:document.body?document.body.innerText:'',html:document.documentElement?document.documentElement.outerHTML:''});})()"
                 ) { value ->
                     if (isResumed || value == null || value == "null") {
-                        if (!isResumed) mainHandler.postDelayed(pollRunnable, 400L)
+                        if (!isResumed) mainHandler.postDelayed(pollRunnable, 160L)
                         return@evaluateJavascript
                     }
                     try {
@@ -208,7 +209,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     } catch (_: Exception) {
                     }
                     if (!isResumed) {
-                        mainHandler.postDelayed(pollRunnable, 400L)
+                        mainHandler.postDelayed(pollRunnable, 160L)
                     }
                 }
             }
@@ -223,6 +224,8 @@ class BackgroundStreamSniffer(private val context: Context) {
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        loadsImagesAutomatically = false
+                        blockNetworkImage = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         // Keep native WebView User-Agent so Client Hints (Sec-CH-UA) match Cloudflare checks
                     }
@@ -254,12 +257,24 @@ class BackgroundStreamSniffer(private val context: Context) {
                             super.onPageFinished(view, url)
                             if (!isResumed) {
                                 mainHandler.removeCallbacks(pollRunnable)
-                                mainHandler.postDelayed(pollRunnable, 250L)
+                                mainHandler.postDelayed(pollRunnable, 80L)
                             }
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val url = request?.url?.toString()
+                            if (!url.isNullOrBlank() && shouldBlockNonEssentialResource(url, blockStylesheets = false)) {
+                                return emptyBlockedResponse()
+                            }
+                            return super.shouldInterceptRequest(view, request)
                         }
                     }
 
                     loadUrl(pageUrl)
+                    mainHandler.postDelayed(pollRunnable, 350L)
                 }
             } catch (e: Exception) {
                 fail(e.localizedMessage ?: "Sessiz WebView başlatılamadı.")
@@ -469,7 +484,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     val fallbackTimer = Runnable {
                         finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader)
                     }
-                    mainHandler.postDelayed(fallbackTimer, 350L)
+                    mainHandler.postDelayed(fallbackTimer, 150L)
                     view.evaluateJavascript(jsProbeScript) { value ->
                         mainHandler.removeCallbacks(fallbackTimer)
                         val extraSubs = try {
@@ -525,7 +540,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     } catch (_: Exception) {
                     }
                     if (!isResumed && !isCapturingSubtitles) {
-                        mainHandler.postDelayed(jsProbeRunnable, 500L)
+                        mainHandler.postDelayed(jsProbeRunnable, 200L)
                     }
                 }
             }
@@ -540,6 +555,8 @@ class BackgroundStreamSniffer(private val context: Context) {
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        loadsImagesAutomatically = false
+                        blockNetworkImage = true
                         mediaPlaybackRequiresUserGesture = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         // Preserve native WebView User-Agent so Client Hints & cookies stay consistent
@@ -559,7 +576,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                             super.onPageFinished(view, url)
                             if (!isResumed && !isCapturingSubtitles) {
                                 mainHandler.removeCallbacks(jsProbeRunnable)
-                                mainHandler.postDelayed(jsProbeRunnable, 350L)
+                                mainHandler.postDelayed(jsProbeRunnable, 120L)
                             }
                         }
 
@@ -598,7 +615,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                                             )
                                         }
                                         pendingChildFallback = fallbackTask
-                                        mainHandler.postDelayed(fallbackTask, 1_200L)
+                                        mainHandler.postDelayed(fallbackTask, 650L)
                                     }
                                 } else {
                                     resolveStreamWithSubtitles(
@@ -607,7 +624,11 @@ class BackgroundStreamSniffer(private val context: Context) {
                                         reqOrigin = reqOrigin,
                                         cookieHeader = cookieHeader
                                     )
+                                    // Stop the hidden WebView from downloading playlist/segments once ExoPlayer has the URL
+                                    return emptyBlockedResponse()
                                 }
+                            } else if (shouldBlockNonEssentialResource(url, blockStylesheets = false)) {
+                                return emptyBlockedResponse()
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -618,6 +639,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     } else {
                         loadUrl(pageUrl)
                     }
+                    mainHandler.postDelayed(jsProbeRunnable, 400L)
                 }
             } catch (e: Exception) {
                 if (!isResumed) {
@@ -728,6 +750,9 @@ class BackgroundStreamSniffer(private val context: Context) {
         }
     }
 
+    private fun emptyBlockedResponse(): WebResourceResponse =
+        WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+
     internal companion object {
         val AUDIO_ONLY_PLAYLIST_REGEX = Regex(
             """(?i)(?:/audio[_/-]|/aud[_/-]|[/_-]audio(?:[._/-]|$)|[/_-]a\d+\.(?:m3u8|txt)$|index-a\d+|audio\.(?:m3u8|txt)$)"""
@@ -735,6 +760,73 @@ class BackgroundStreamSniffer(private val context: Context) {
         val CHILD_HLS_PLAYLIST_REGEX = Regex(
             """(?i)(?:index-v\d|chunklist|seglist|prog_index|media_\d+|level_\d+|/\d{3,4}p[/.]|video\d*\.(?:m3u8|txt)$|[/_-]v\d+(?:-a\d+)?\.(?:m3u8|txt)$)"""
         )
+
+        private val BLOCKED_AD_TRACKER_HOSTS = listOf(
+            "doubleclick.net",
+            "googlesyndication.com",
+            "googletagmanager.com",
+            "google-analytics.com",
+            "pagead2.googlesyndication",
+            "yandex.ru",
+            "mc.yandex",
+            "connect.facebook.net",
+            "facebook.com/tr",
+            "popads.net",
+            "popcash.net",
+            "exoclick.com",
+            "adsterra.com",
+            "propellerads.com",
+            "histats.com",
+            "statcounter.com",
+            "hotjar.com",
+            "clarity.ms",
+            "jwpltx.com",
+            "ping.jwplatform.com",
+            "adskeeper.com",
+            "mgid.com",
+            "taboola.com",
+            "outbrain.com",
+            "disqus.com",
+            "onesignal.com",
+            "pushwoosh.com",
+            "acscdn.com",
+            "profitablegatecpm.com",
+            "highperformanceformat.com"
+        )
+
+        private val BLOCKED_STATIC_EXTENSIONS = listOf(
+            ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif",
+            ".woff", ".woff2", ".ttf", ".otf", ".eot"
+        )
+
+        fun shouldBlockNonEssentialResource(url: String, blockStylesheets: Boolean): Boolean {
+            val lower = url.lowercase()
+            // Never interfere with Cloudflare challenge scripts or endpoints
+            if (lower.contains("/cdn-cgi/") ||
+                lower.contains("challenges.cloudflare.com") ||
+                lower.contains("turnstile")
+            ) {
+                return false
+            }
+            val path = lower.substringBefore('?').substringBefore('#')
+            // Never block media playlists, segments, subtitles, or encryption keys
+            if (path.endsWith(".m3u8") || path.endsWith(".txt") || path.endsWith(".mp4") ||
+                path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".ts") ||
+                path.endsWith(".m4s") || path.endsWith(".key")
+            ) {
+                return false
+            }
+            if (BLOCKED_AD_TRACKER_HOSTS.any { lower.contains(it) }) {
+                return true
+            }
+            if (BLOCKED_STATIC_EXTENSIONS.any { path.endsWith(it) }) {
+                return true
+            }
+            if (blockStylesheets && path.endsWith(".css")) {
+                return true
+            }
+            return false
+        }
 
         fun isLikelyChildHlsPlaylist(url: String): Boolean {
             val path = url.lowercase().substringBefore('?').substringBefore('#')

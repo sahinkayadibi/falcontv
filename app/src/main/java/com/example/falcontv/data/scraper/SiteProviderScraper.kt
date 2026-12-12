@@ -8,6 +8,9 @@ import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -35,11 +38,14 @@ data class ExtractedStream(
 
 class SiteProviderScraper(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 ) {
+    @Volatile
+    var onDomainRedirected: ((requestedOrigin: String, finalOrigin: String) -> Unit)? = null
+
     private enum class ProviderKind { DIZIBOX, HDFILM, OTHER }
 
     private companion object {
@@ -64,11 +70,7 @@ class SiteProviderScraper(
 
         val DEAD_HDFILM_HOSTS = setOf(
             "hdfilmcehennemi.de",
-            "www.hdfilmcehennemi.de",
-            "hdfilmcehennemi.life",
-            "www.hdfilmcehennemi.life",
-            "hdfilmcehennemi.sh",
-            "www.hdfilmcehennemi.sh"
+            "www.hdfilmcehennemi.de"
         )
 
         val INVALID_TITLE_MARKERS = setOf(
@@ -89,11 +91,20 @@ class SiteProviderScraper(
         name.lowercase().filter(Char::isLetterOrDigit)
 
     private fun providerKind(provider: SiteProvider): ProviderKind {
-        return when (normalizeName(provider.name)) {
-            "hdfilmcehennemi" -> ProviderKind.HDFILM
-            "dizibox", "ddizibox" -> ProviderKind.DIZIBOX
+        val norm = normalizeName(provider.name)
+        val host = provider.mainUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+        return when {
+            norm == "hdfilmcehennemi" || host.contains("hdfilmcehennemi") -> ProviderKind.HDFILM
+            norm == "dizibox" || norm == "ddizibox" || host.contains("dizibox") -> ProviderKind.DIZIBOX
             else -> ProviderKind.OTHER
         }
+    }
+
+    private fun notifyIfDomainRedirected(requestedUrl: String, finalUrl: String) {
+        val newOrigin = SiteDomainHelper.shouldAutoAdoptRedirect(requestedUrl, finalUrl) ?: return
+        val reqParsed = requestedUrl.toHttpUrlOrNull() ?: return
+        val requestedOrigin = "${reqParsed.scheme}://${reqParsed.host}"
+        onDomainRedirected?.invoke(requestedOrigin, newOrigin)
     }
 
     fun resolveProviderDomain(provider: SiteProvider): String {
@@ -378,6 +389,10 @@ class SiteProviderScraper(
             val isHdFilm = kind == ProviderKind.HDFILM
             val trimmedQuery = query.trim()
 
+            if (kind == ProviderKind.OTHER && htmlFromWebView == null) {
+                return@withContext searchGenericSite(provider, domain, trimmedQuery, ua, cookie)
+            }
+
             val searchUrl = when (kind) {
                 ProviderKind.HDFILM -> {
                     val encoded = URLEncoder.encode(trimmedQuery, "UTF-8")
@@ -415,6 +430,7 @@ class SiteProviderScraper(
                 }
 
                 client.newCall(reqBuilder.build()).execute().use { response ->
+                    notifyIfDomainRedirected(searchUrl, response.request.url.toString())
                     if (!response.isSuccessful) {
                         val code = response.code
                         if (isHdFilm && code == 404) {
@@ -453,46 +469,7 @@ class SiteProviderScraper(
             }
 
             if (items.isEmpty()) {
-                val doc = Jsoup.parse(html, searchUrl)
-                val elements = when (kind) {
-                    ProviderKind.DIZIBOX -> {
-                        val detailed = doc.select("article.detailed-article")
-                        if (detailed.isNotEmpty()) detailed
-                        else doc.select("article, .series-item, .dizi-item, .poster-item, .post, .item, .card")
-                    }
-                    ProviderKind.HDFILM -> doc.select("div.poster-container, article, .film-box, .movie-item, .film-item, .poster-item, .card-movie, .item")
-                    ProviderKind.OTHER -> doc.select("article, .poster-item, .film-box, .anime-card, .entry, .post, .item, .card, .poster, .card-movie, .poster-container")
-                }
-
-                for (el in elements) {
-                    val linkEl = when (kind) {
-                        ProviderKind.DIZIBOX -> el.selectFirst("h3 a[href], h2 a[href], a[href*=/diziler/], a[href]")
-                        else -> el.selectFirst("a[href]")
-                    } ?: continue
-                    val detailUrl = linkEl.attr("abs:href")
-                    val title = el.selectFirst("h3 a, h2.title, .title, .name, h2, h3, h4")?.text()?.trim().orEmpty()
-                        .ifBlank { linkEl.attr("title").trim() }
-                        .ifBlank { el.select("img").attr("alt").trim() }
-                        .ifBlank { linkEl.text().trim() }
-                    if (isIgnoredLink(detailUrl, title)) continue
-
-                    val image = el.selectFirst("img")
-                    val poster = image?.let {
-                        it.absUrl("data-src")
-                            .ifBlank { it.absUrl("data-lazy-src") }
-                            .ifBlank { it.absUrl("src") }
-                    }.orEmpty()
-
-                    items.add(
-                        ContentItem(
-                            title = title,
-                            posterUrl = poster,
-                            detailUrl = detailUrl,
-                            category = provider.name,
-                            providerName = provider.name
-                        )
-                    )
-                }
+                items.addAll(parseSearchDocument(Jsoup.parse(html, searchUrl), kind, provider.name))
             }
 
             if (items.isEmpty() && kind == ProviderKind.DIZIBOX) {
@@ -506,6 +483,144 @@ class SiteProviderScraper(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun searchGenericSite(
+        provider: SiteProvider,
+        domain: String,
+        query: String,
+        ua: String?,
+        cookie: String?
+    ): Result<List<ContentItem>> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val plusEncoded = encoded.replace("%20", "+")
+        val candidateUrls = listOf(
+            "$domain/?s=$encoded",
+            "$domain/search/?q=$encoded",
+            "$domain/search/$plusEncoded/",
+            "$domain/arama?q=$encoded"
+        )
+        var lastError: Exception? = null
+        val genericClient = client.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+
+        for (candidateUrl in candidateUrls) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(candidateUrl)
+                    .header("User-Agent", ua ?: DEFAULT_USER_AGENT)
+                    .header("Accept-Language", "tr-TR,tr;q=0.9")
+                    .header("Referer", "$domain/")
+                if (!cookie.isNullOrBlank()) {
+                    reqBuilder.header("Cookie", cookie)
+                }
+                val (code, body, finalUrl) = genericClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    Triple(resp.code, if (resp.isSuccessful) resp.body?.string().orEmpty() else "", resp.request.url.toString())
+                }
+                notifyIfDomainRedirected(candidateUrl, finalUrl)
+                if (code == 403 || code == 503) {
+                    return Result.failure(Exception("Site araması başarısız: HTTP $code"))
+                }
+                if (code !in 200..299 || body.isBlank()) {
+                    lastError = Exception("Site araması başarısız: HTTP $code")
+                    continue
+                }
+                val parsed = parseGenericSearchHtml(body, finalUrl, domain, provider.name)
+                if (parsed.isNotEmpty()) {
+                    return Result.success(parsed.distinctBy { it.detailUrl })
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        return if (lastError != null) Result.failure(lastError) else Result.success(emptyList())
+    }
+
+    internal fun parseGenericSearchHtml(
+        html: String,
+        baseUrl: String,
+        domain: String,
+        providerName: String
+    ): List<ContentItem> {
+        val trimmed = html.trimStart()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            val fromJson = parseHdFilmSearchResponse(html, domain, providerName)
+            if (fromJson.isNotEmpty()) return fromJson
+        }
+        return parseSearchDocument(Jsoup.parse(html, baseUrl), ProviderKind.OTHER, providerName)
+    }
+
+    private fun parseSearchDocument(
+        doc: Document,
+        kind: ProviderKind,
+        providerName: String
+    ): List<ContentItem> {
+        val items = mutableListOf<ContentItem>()
+        val elements = when (kind) {
+            ProviderKind.DIZIBOX -> {
+                val detailed = doc.select("article.detailed-article")
+                if (detailed.isNotEmpty()) detailed
+                else doc.select("article, .series-item, .dizi-item, .poster-item, .post, .item, .card")
+            }
+            ProviderKind.HDFILM -> doc.select("div.poster-container, article, .film-box, .movie-item, .film-item, .poster-item, .card-movie, .item")
+            ProviderKind.OTHER -> doc.select(
+                "article, .poster-item, .film-box, .movie-item, .series-item, .dizi-item, .anime-card, " +
+                    ".entry, .post, .item, .card, .poster, .card-movie, .poster-container, .movie-box, .film-card"
+            )
+        }
+
+        for (el in elements) {
+            val linkEl = when (kind) {
+                ProviderKind.DIZIBOX -> el.selectFirst("h3 a[href], h2 a[href], a[href*=/diziler/], a[href]")
+                else -> el.selectFirst("h2 a[href], h3 a[href], h4 a[href], a.poster[href], a[href]")
+            } ?: continue
+            val detailUrl = linkEl.attr("abs:href")
+            val title = el.selectFirst("h3 a, h2.title, .title, .name, .film-title, .movie-title, h2, h3, h4")?.text()?.trim().orEmpty()
+                .ifBlank { linkEl.attr("title").trim() }
+                .ifBlank { el.select("img").attr("alt").trim() }
+                .ifBlank { linkEl.text().trim() }
+            if (isIgnoredLink(detailUrl, title)) continue
+
+            val image = el.selectFirst("img")
+            val poster = image?.let {
+                it.absUrl("data-src")
+                    .ifBlank { it.absUrl("data-lazy-src") }
+                    .ifBlank { it.absUrl("src") }
+            }.orEmpty()
+
+            val yearSource = when (kind) {
+                ProviderKind.DIZIBOX -> el.selectFirst(".custom-fields-container")?.text().orEmpty()
+                else -> el.selectFirst(".year, .date, .meta, .custom-fields-container, .film-year, span.year")?.text().orEmpty()
+            }
+            val parsedYear = Regex("""\b((?:19|20)\d{2})\b""")
+                .find(yearSource)
+                ?.groupValues?.getOrNull(1)
+                .orEmpty()
+
+            val category = when {
+                kind == ProviderKind.DIZIBOX -> "Dizi"
+                detailUrl.contains("/dizi", ignoreCase = true) ||
+                    detailUrl.contains("/series", ignoreCase = true) ||
+                    detailUrl.contains("/tv/", ignoreCase = true) -> "Dizi"
+                detailUrl.contains("/film", ignoreCase = true) ||
+                    detailUrl.contains("/movie", ignoreCase = true) -> "Film"
+                else -> providerName
+            }
+
+            items.add(
+                ContentItem(
+                    title = title,
+                    posterUrl = poster,
+                    detailUrl = detailUrl,
+                    category = category,
+                    providerName = providerName,
+                    year = parsedYear
+                )
+            )
+        }
+        return items
     }
 
     private suspend fun searchDiziboxViaCatalogFallback(
@@ -567,21 +682,42 @@ class SiteProviderScraper(
             if (isDizibox) {
                 collectDiziboxEpisodes(doc, detailUrl, episodes)
 
-                // If series detail page lists season tabs but not episodes directly, follow season pages
-                if (episodes.isEmpty()) {
-                    val seasonUrls = findDiziboxSeasonLinks(doc, detailUrl).take(2)
-                    for (seasonUrl in seasonUrls) {
-                        try {
-                            val seasonReq = buildGetRequest(seasonUrl, ua, cookie, referer = detailUrl)
-                            client.newCall(seasonReq).execute().use { seasonResp ->
-                                if (seasonResp.isSuccessful) {
-                                    val seasonHtml = seasonResp.body?.string() ?: ""
-                                    val seasonDoc = Jsoup.parse(seasonHtml, seasonUrl)
-                                    collectDiziboxEpisodes(seasonDoc, seasonUrl, episodes)
+                // Fetch additional season pages (e.g. 2. Sezon, 3. Sezon) in parallel so multi-season
+                // TMDb series resolve all seasons cleanly without stalling.
+                val existingEpUrls = episodes.map { it.url.trimEnd('/') }.toHashSet()
+                val seasonUrls = findDiziboxSeasonLinks(doc, detailUrl)
+                    .filterNot { it.trimEnd('/').equals(detailUrl.trimEnd('/'), ignoreCase = true) }
+                    .take(4)
+                if (seasonUrls.isNotEmpty()) {
+                    val seasonClient = client.newBuilder()
+                        .connectTimeout(6, TimeUnit.SECONDS)
+                        .readTimeout(8, TimeUnit.SECONDS)
+                        .build()
+                    val seasonEpisodes = coroutineScope {
+                        seasonUrls.map { seasonUrl ->
+                            async(Dispatchers.IO) {
+                                val list = mutableListOf<Episode>()
+                                try {
+                                    val seasonReq = buildGetRequest(seasonUrl, ua, cookie, referer = detailUrl)
+                                    seasonClient.newCall(seasonReq).execute().use { seasonResp ->
+                                        if (seasonResp.isSuccessful) {
+                                            val seasonHtml = seasonResp.body?.string() ?: ""
+                                            val seasonDoc = Jsoup.parse(seasonHtml, seasonUrl)
+                                            collectDiziboxEpisodes(seasonDoc, seasonUrl, list)
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    // Continue with other seasons
                                 }
+                                list
                             }
-                        } catch (_: Exception) {
-                            // Continue to next season link
+                        }.awaitAll()
+                    }
+                    for (seasonList in seasonEpisodes) {
+                        for (ep in seasonList) {
+                            if (existingEpUrls.add(ep.url.trimEnd('/'))) {
+                                episodes.add(ep)
+                            }
                         }
                     }
                 }
@@ -768,7 +904,7 @@ class SiteProviderScraper(
 
     private fun findDiziboxSeasonLinks(doc: Document, detailUrl: String): List<String> {
         val seasonUrls = linkedSetOf<String>()
-        val seasonPattern = Regex("""(?i)-\d{1,2}-sezon(?:-[^/"']+)?/?$""")
+        val seasonPattern = Regex("""(?i)[-/]\d{1,2}-sezon(?:-[^/"']+)?/?$""")
 
         doc.select("a[href]").forEach { link ->
             val url = link.attr("abs:href")
@@ -857,6 +993,7 @@ class SiteProviderScraper(
             }
 
             // 2. Scan ALL iframe / embed elements and resolve them to direct .mp4 / .m3u8 stream links
+            val discoveredPlayerIframes = mutableListOf<String>()
             val allIframes = doc.select("div.card-video > iframe, #video-area iframe, iframe[src], iframe[data-src], iframe[data-url], iframe[data-video], iframe[data-embed]")
             for (iframe in allIframes) {
                 val rawSrc = iframe.attr("data-src")
@@ -868,6 +1005,9 @@ class SiteProviderScraper(
                 if (rawSrc.isBlank() || rawSrc.startsWith("about:") || rawSrc.startsWith("javascript:")) continue
 
                 val fullIframeUrl = buildAbsUrl(episodeUrl, rawSrc)
+                if (isLikelyPlayerIframeUrl(fullIframeUrl) && fullIframeUrl !in discoveredPlayerIframes) {
+                    discoveredPlayerIframes.add(fullIframeUrl)
+                }
                 val resolvedStream = resolveVideoHost(fullIframeUrl, episodeUrl, effectiveUa, cookie)
                 if (resolvedStream != null) {
                     return@withContext Result.success(resolvedStream)
@@ -906,6 +1046,9 @@ class SiteProviderScraper(
                             .ifEmpty { iframe.attr("data-url") }
                         if (rawSrc.isBlank() || rawSrc.startsWith("about:") || rawSrc.startsWith("javascript:")) continue
                         val fullIframeUrl = buildAbsUrl(optUrl, rawSrc)
+                        if (isLikelyPlayerIframeUrl(fullIframeUrl) && fullIframeUrl !in discoveredPlayerIframes) {
+                            discoveredPlayerIframes.add(fullIframeUrl)
+                        }
                         val resolvedStream = resolveVideoHost(fullIframeUrl, optUrl, effectiveUa, cookie)
                         if (resolvedStream != null) {
                             return@withContext Result.success(resolvedStream)
@@ -954,10 +1097,111 @@ class SiteProviderScraper(
                 )
             }
 
+            // 6. Generic auto-sniffer handoff: hand clean player iframe(s) directly to BackgroundStreamSniffer
+            if (discoveredPlayerIframes.isNotEmpty()) {
+                val primaryEmbed = discoveredPlayerIframes.first()
+                return@withContext Result.success(
+                    ExtractedStream(
+                        streamUrl = primaryEmbed,
+                        headers = buildPlaybackHeaders(episodeUrl, effectiveUa, cookie),
+                        referer = episodeUrl,
+                        userAgent = effectiveUa,
+                        isDirectStream = false,
+                        fallbackEmbedUrls = discoveredPlayerIframes.drop(1)
+                    )
+                )
+            }
+
             Result.failure(Exception("Bölüm sayfasından doğrudan oynatılabilir video adresi çıkarılamadı."))
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun isLikelyPlayerIframeUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http")) return false
+        val ignoredHosts = listOf(
+            "youtube.com", "youtu.be", "youtube-nocookie.com",
+            "facebook.com", "twitter.com", "instagram.com", "disqus.com",
+            "doubleclick.net", "googlesyndication.com", "google.com/recaptcha",
+            "googletagmanager.com", "yandex.ru/metrika", "criteo.com", "taboola.com"
+        )
+        return ignoredHosts.none { lower.contains(it) }
+    }
+
+    internal fun parseDiziboxSourceOptions(
+        doc: Document,
+        episodeUrl: String
+    ): Pair<List<StreamSourceOption>, String?> {
+        val options = mutableListOf<StreamSourceOption>()
+        val seenUrls = linkedSetOf<String>()
+        var activeId: String? = null
+        val normalizedCurrent = episodeUrl.trimEnd('/')
+
+        val selectOptions = doc.select("select.woca-linkpages-dd option, .video-toolbar select option")
+        for ((index, opt) in selectOptions.withIndex()) {
+            val rawUrl = opt.attr("value").trim()
+                .ifBlank { opt.attr("href").trim() }
+                .ifBlank { if (opt.hasAttr("selected")) episodeUrl else "" }
+            if (rawUrl.isBlank() || rawUrl.startsWith("#")) continue
+            val resolvedUrl = resolveUrl(episodeUrl, rawUrl)
+            if (!resolvedUrl.startsWith("http")) continue
+            val key = resolvedUrl.trimEnd('/').lowercase()
+            if (!seenUrls.add(key)) continue
+
+            val rawName = opt.text().trim().ifBlank { "Kaynak ${index + 1}" }
+            val lowerName = rawName.replace('İ', 'i').replace('I', 'ı').lowercase(java.util.Locale.ROOT)
+            val (langLabel, displayLabel) = when {
+                lowerName.contains("ingilizce") || lowerName.contains("english") -> {
+                    val label = if (lowerName == "ingilizce" || lowerName == "english") {
+                        "Orijinal (İngilizce)"
+                    } else {
+                        "Orijinal (İngilizce) • $rawName"
+                    }
+                    "Orijinal (İngilizce)" to label
+                }
+                lowerName.contains("dublaj") ->
+                    "Türkçe (Dublaj)" to "Türkçe (Dublaj) • $rawName"
+                else ->
+                    "Türkçe Altyazılı" to "Türkçe Altyazılı • $rawName"
+            }
+            val optId = "dizibox_${index + 1}_${key.hashCode()}"
+            if (opt.hasAttr("selected") || resolvedUrl.trimEnd('/').equals(normalizedCurrent, ignoreCase = true)) {
+                activeId = optId
+            }
+            options.add(
+                StreamSourceOption(
+                    id = optId,
+                    label = displayLabel,
+                    languageLabel = langLabel,
+                    embedUrl = resolvedUrl,
+                    referer = episodeUrl,
+                    providerName = "Dizibox",
+                    isEpisodePage = true
+                )
+            )
+        }
+
+        if (options.isEmpty()) {
+            val defaultId = "dizibox_default_${normalizedCurrent.lowercase().hashCode()}"
+            activeId = defaultId
+            options.add(
+                StreamSourceOption(
+                    id = defaultId,
+                    label = "Türkçe Altyazılı • DBX Pro",
+                    languageLabel = "Türkçe Altyazılı",
+                    embedUrl = episodeUrl,
+                    referer = episodeUrl,
+                    providerName = "Dizibox",
+                    isEpisodePage = true
+                )
+            )
+        } else if (activeId == null) {
+            activeId = options.first().id
+        }
+
+        return options to activeId
     }
 
     private fun extractDiziboxStream(
@@ -966,6 +1210,7 @@ class SiteProviderScraper(
         ua: String,
         cookie: String?
     ): ExtractedStream? {
+        val (diziboxOptions, activeSourceId) = parseDiziboxSourceOptions(doc, episodeUrl)
         val candidateIframes = doc.select("#video-area iframe[src], #video-area iframe[data-src], iframe[src*=king.php], iframe[data-src*=king.php]")
         for (iframe in candidateIframes) {
             val rawSrc = iframe.attr("src").ifBlank { iframe.attr("data-src") }
@@ -973,8 +1218,21 @@ class SiteProviderScraper(
             val playerUrl = buildAbsUrl(episodeUrl, rawSrc)
             if (!playerUrl.contains("king.php", ignoreCase = true)) {
                 val resolved = resolveVideoHost(playerUrl, episodeUrl, ua, cookie)
-                if (resolved != null) return resolved
-                continue
+                if (resolved != null) {
+                    return resolved.copy(
+                        sourceOptions = diziboxOptions,
+                        activeSourceId = activeSourceId
+                    )
+                }
+                return ExtractedStream(
+                    streamUrl = playerUrl,
+                    headers = buildPlaybackHeaders(episodeUrl, ua, if (sameRegistrableHost(playerUrl, episodeUrl)) cookie else null),
+                    referer = episodeUrl,
+                    userAgent = ua,
+                    isDirectStream = false,
+                    sourceOptions = diziboxOptions,
+                    activeSourceId = activeSourceId
+                )
             }
 
             val kingUrl = if (playerUrl.contains("king.php?v=", ignoreCase = true) &&
@@ -994,7 +1252,7 @@ class SiteProviderScraper(
                 if (kingHtml.isBlank()) continue
 
                 val kingDoc = Jsoup.parse(kingHtml, kingUrl)
-                val innerSrc = kingDoc.selectFirst("#Player iframe[src], #Player iframe[data-src], iframe[src*=/embed/], iframe[data-src*=/embed/]")
+                val innerSrc = kingDoc.selectFirst("#Player iframe[src], #Player iframe[data-src], iframe[src*=/embed/], iframe[data-src*=/embed/], iframe[src]")
                     ?.let { it.attr("src").ifBlank { it.attr("data-src") } }
                     .orEmpty()
                 if (innerSrc.isBlank()) continue
@@ -1017,13 +1275,31 @@ class SiteProviderScraper(
                             streamUrl = streamUrl,
                             headers = mapOf("Referer" to embedUrl, "User-Agent" to ua),
                             referer = embedUrl,
-                            userAgent = ua
+                            userAgent = ua,
+                            sourceOptions = diziboxOptions,
+                            activeSourceId = activeSourceId
                         )
                     }
                 }
 
                 val fallback = resolveVideoHost(embedUrl, kingUrl, ua, cookie)
-                if (fallback != null) return fallback
+                if (fallback != null) {
+                    return fallback.copy(
+                        sourceOptions = diziboxOptions,
+                        activeSourceId = activeSourceId
+                    )
+                }
+
+                // Let BackgroundStreamSniffer handle non-sheila embeds (Moly+, Odnok, etc.) invisibly
+                return ExtractedStream(
+                    streamUrl = embedUrl,
+                    headers = buildPlaybackHeaders(kingUrl, ua, null),
+                    referer = kingUrl,
+                    userAgent = ua,
+                    isDirectStream = false,
+                    sourceOptions = diziboxOptions,
+                    activeSourceId = activeSourceId
+                )
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1250,11 +1526,20 @@ class SiteProviderScraper(
     ): Result<ExtractedStream> = withContext(Dispatchers.IO) {
         try {
             val effectiveUa = ua ?: DEFAULT_USER_AGENT
-            val direct = resolveHdFilmPlayer(embedUrl, referer, effectiveUa, cookie)
-                ?: resolveVideoHost(embedUrl, referer, effectiveUa, cookie)
+            val lowerEmbed = embedUrl.lowercase()
+            val isHdFilmEmbed = lowerEmbed.contains("hdfilmcehennemi") ||
+                lowerEmbed.contains("/rplayer/") ||
+                lowerEmbed.contains("/video/embed/") ||
+                lowerEmbed.contains("rapidrame") ||
+                lowerEmbed.contains("closeload")
+            val direct = if (isHdFilmEmbed) {
+                resolveHdFilmPlayer(embedUrl, referer, effectiveUa, cookie)
+            } else {
+                resolveHdFilmPlayer(embedUrl, referer, effectiveUa, cookie)
+                    ?: resolveVideoHost(embedUrl, referer, effectiveUa, cookie)
+            }
             if (direct != null) {
-                val audioHints = inspectHlsAudioTracks(direct.streamUrl, direct.headers)
-                Result.success(direct.copy(audioTrackHints = audioHints))
+                Result.success(direct)
             } else {
                 Result.success(
                     ExtractedStream(
@@ -1369,12 +1654,7 @@ class SiteProviderScraper(
         return lower.contains("/video/embed/") || lower.contains("closeload")
     }
 
-    private fun isDualLanguageOption(option: StreamSourceOption): Boolean {
-        val l = "${option.label} ${option.languageLabel}".lowercase()
-        return l.contains("dual") || l.contains("çift")
-    }
-
-    private fun extractHdFilmCehennemiStream(
+    private suspend fun extractHdFilmCehennemiStream(
         doc: Document,
         episodeUrl: String,
         ua: String,
@@ -1403,60 +1683,74 @@ class SiteProviderScraper(
                     label = uniqueLabel,
                     languageLabel = langLabel.ifBlank { playerLabel },
                     embedUrl = embedUrl,
-                    referer = episodeUrl
+                    referer = episodeUrl,
+                    providerName = "HdFilmCehennemi",
+                    isEpisodePage = false
                 )
             )
         }
 
-        // 1. Modern hdfilmcehennemi.nl source buttons: div.alternative-links [data-video] -> GET /video/{id}/
+        // 1. Modern hdfilmcehennemi.nl source buttons: fetch all /video/{id}/ endpoints IN PARALLEL
         val altButtons = parseHdFilmAlternativeButtons(doc)
-        for ((videoId, langLabel, playerLabel) in altButtons) {
-            try {
-                val apiUrl = "$origin/video/$videoId/"
-                val apiReq = Request.Builder()
-                    .url(apiUrl)
-                    .header("User-Agent", ua)
-                    .header("X-Requested-With", "fetch")
-                    .header("Accept", "*/*")
-                    .header("Content-Type", "application/json")
-                    .header("Referer", episodeUrl)
-                    .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
-                    .build()
-                val body = client.newCall(apiReq).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use ""
-                    resp.body?.string() ?: ""
-                }
-                if (body.isBlank()) continue
-                val htmlChunk = try {
-                    val root = JsonParser.parseString(body).asJsonObject
-                    root.getAsJsonObject("data")?.get("html")?.asString
-                        ?: root.get("html")?.asString
-                        ?: body
-                } catch (_: Exception) {
-                    body
-                }
-                val iframeDoc = Jsoup.parse(htmlChunk, episodeUrl)
-                for (frame in iframeDoc.select("iframe")) {
-                    val rawSrc = frame.attr("data-src")
-                        .ifBlank { frame.attr("data-lazy-src") }
-                        .ifBlank { frame.attr("src") }
-                        .replace("\\/", "/")
-                        .replace("{rapidrame_id}", "")
-                        .trim()
-                    if (rawSrc.isBlank() || rawSrc.contains("youtube", ignoreCase = true)) continue
-                    val resolved = resolveUrl(episodeUrl, rawSrc)
-                    if (resolved.startsWith("http")) {
-                        val effectivePlayer = if (isCloseEmbedUrl(resolved)) "Close"
-                        else if (resolved.contains("/rplayer/", ignoreCase = true)) "Rapidrame"
-                        else playerLabel
-                        addOption("vid_$videoId", langLabel, effectivePlayer, resolved)
-                        extractQueryParam(resolved, "rapidrame_id")?.let { rid ->
-                            addOption("rplayer_$rid", langLabel, "Rapidrame", "$origin/rplayer/$rid/")
+        val buttonIframeResults = coroutineScope {
+            altButtons.map { (videoId, langLabel, playerLabel) ->
+                async(Dispatchers.IO) {
+                    val found = mutableListOf<Triple<String, String, String>>()
+                    try {
+                        val apiUrl = "$origin/video/$videoId/"
+                        val apiReq = Request.Builder()
+                            .url(apiUrl)
+                            .header("User-Agent", ua)
+                            .header("X-Requested-With", "fetch")
+                            .header("Accept", "*/*")
+                            .header("Content-Type", "application/json")
+                            .header("Referer", episodeUrl)
+                            .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
+                            .build()
+                        val body = client.newCall(apiReq).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use ""
+                            resp.body?.string() ?: ""
                         }
+                        if (body.isNotBlank()) {
+                            val htmlChunk = try {
+                                val root = JsonParser.parseString(body).asJsonObject
+                                root.getAsJsonObject("data")?.get("html")?.asString
+                                    ?: root.get("html")?.asString
+                                    ?: body
+                            } catch (_: Exception) {
+                                body
+                            }
+                            val iframeDoc = Jsoup.parse(htmlChunk, episodeUrl)
+                            for (frame in iframeDoc.select("iframe")) {
+                                val rawSrc = frame.attr("data-src")
+                                    .ifBlank { frame.attr("data-lazy-src") }
+                                    .ifBlank { frame.attr("src") }
+                                    .replace("\\/", "/")
+                                    .replace("{rapidrame_id}", "")
+                                    .trim()
+                                if (rawSrc.isBlank() || rawSrc.contains("youtube", ignoreCase = true)) continue
+                                val resolved = resolveUrl(episodeUrl, rawSrc)
+                                if (resolved.startsWith("http")) {
+                                    val effectivePlayer = if (isCloseEmbedUrl(resolved)) "Close"
+                                    else if (resolved.contains("/rplayer/", ignoreCase = true)) "Rapidrame"
+                                    else playerLabel
+                                    found.add(Triple("vid_$videoId", effectivePlayer, resolved))
+                                    extractQueryParam(resolved, "rapidrame_id")?.let { rid ->
+                                        found.add(Triple("rplayer_$rid", "Rapidrame", "$origin/rplayer/$rid/"))
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Continue with other buttons
                     }
+                    langLabel to found
                 }
-            } catch (_: Exception) {
-                // Continue to next source button
+            }.awaitAll()
+        }
+        for ((langLabel, entries) in buttonIframeResults) {
+            for ((optId, effectivePlayer, embedUrl) in entries) {
+                addOption(optId, langLabel, effectivePlayer, embedUrl)
             }
         }
 
@@ -1491,56 +1785,36 @@ class SiteProviderScraper(
             }
         }
 
-        // Prefer DUAL + Close first (CloseLoad carries full TR + Original #EXT-X-MEDIA audio tracks),
-        // then DUAL + Rapidrame, then Orijinal / Altyazılı, then Türkçe Dublaj.
+        // Prefer DUAL + Rapidrame first (same hdfilmcehennemi.nl host with warm cf_clearance,
+        // carries full TR + Original #EXT-X-MEDIA audio tracks + subtitles, and decodes statically
+        // via Base-62 P.A.C.K.E.R. without waiting on slower/blocked hdfilmcehennemi.mobi Close embeds).
         val orderedOptions = sourceOptions.sortedByDescending { opt ->
             val l = opt.label.lowercase()
-            val isClose = isCloseEmbedUrl(opt.embedUrl)
+            val isRapidrame = opt.embedUrl.contains("/rplayer/", ignoreCase = true) ||
+                opt.embedUrl.contains("rapidrame", ignoreCase = true)
+            val isDual = l.contains("dual") || l.contains("çift")
             when {
-                (l.contains("dual") || l.contains("çift")) && isClose -> 4
-                l.contains("dual") || l.contains("çift") -> 3
+                isDual && isRapidrame -> 4
+                isDual -> 3
+                (l.contains("altyaz") || l.contains("orijinal")) && isRapidrame -> 2
                 l.contains("altyaz") || l.contains("orijinal") -> 2
                 l.contains("dublaj") || l.contains("türkçe") -> 1
                 else -> 0
             }
         }
 
-        // Try static decoding, verifying multi-audio on DUAL options so we never silently settle
-        // for a single-audio Rapidrame stream when Close (true TR + Original DUAL) can be sniffed.
-        val unresolvedDualCloseOptions = mutableListOf<StreamSourceOption>()
-        var singleAudioFallback: ExtractedStream? = null
+        val primaryOption = orderedOptions.firstOrNull() ?: return null
 
-        for (option in orderedOptions) {
-            val direct = resolveHdFilmPlayer(option.embedUrl, episodeUrl, ua, cookie)
-            if (direct != null) {
-                val audioHints = inspectHlsAudioTracks(direct.streamUrl, direct.headers)
-                val enriched = direct.copy(
-                    sourceOptions = orderedOptions,
-                    activeSourceId = option.id,
-                    audioTrackHints = audioHints
-                )
-                val needsBetterDualSource = isDualLanguageOption(option) &&
-                    audioHints.size < 2 &&
-                    !isCloseEmbedUrl(option.embedUrl) &&
-                    (unresolvedDualCloseOptions.isNotEmpty() ||
-                        orderedOptions.any { it.id != option.id && isDualLanguageOption(it) && isCloseEmbedUrl(it.embedUrl) })
-
-                if (!needsBetterDualSource) {
-                    return enriched
-                }
-                if (singleAudioFallback == null) {
-                    singleAudioFallback = enriched
-                }
-            } else if (isDualLanguageOption(option) && isCloseEmbedUrl(option.embedUrl)) {
-                unresolvedDualCloseOptions.add(option)
-            }
+        // Try static decoding on the top-priority option first (fast path: <1s with Base-62 unpackJs).
+        // If it fails static decode, hand it directly to BackgroundStreamSniffer rather than stalling
+        // on secondary/unreachable hosts like hdfilmcehennemi.mobi.
+        val directPrimary = resolveHdFilmPlayer(primaryOption.embedUrl, episodeUrl, ua, cookie)
+        if (directPrimary != null) {
+            return directPrimary.copy(
+                sourceOptions = orderedOptions,
+                activeSourceId = primaryOption.id
+            )
         }
-
-        // If a DUAL Close embed couldn't be statically decoded (e.g. rotated location.hostname cipher),
-        // prefer sniffing Close in BackgroundStreamSniffer and keep any decoded Rapidrame as instant fallback.
-        val primaryOption = unresolvedDualCloseOptions.firstOrNull()
-            ?: if (singleAudioFallback != null) return singleAudioFallback else orderedOptions.firstOrNull()
-            ?: return null
 
         val remainingEmbeds = orderedOptions
             .filter { it.id != primaryOption.id }
@@ -1548,14 +1822,17 @@ class SiteProviderScraper(
 
         return ExtractedStream(
             streamUrl = primaryOption.embedUrl,
-            headers = buildPlaybackHeaders(episodeUrl, ua, if (sameRegistrableHost(primaryOption.embedUrl, episodeUrl)) cookie else null),
+            headers = buildPlaybackHeaders(
+                episodeUrl,
+                ua,
+                if (sameRegistrableHost(primaryOption.embedUrl, episodeUrl)) cookie else null
+            ),
             referer = episodeUrl,
             userAgent = ua,
             isDirectStream = false,
             fallbackEmbedUrls = remainingEmbeds,
             sourceOptions = orderedOptions,
-            activeSourceId = primaryOption.id,
-            fallbackDirectStream = singleAudioFallback
+            activeSourceId = primaryOption.id
         )
     }
 
@@ -1599,8 +1876,12 @@ class SiteProviderScraper(
     ): ExtractedStream? {
         try {
             val sameHostCookie = if (sameRegistrableHost(embedUrl, pageReferer)) cookie else null
+            val embedClient = client.newBuilder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
             val req = buildGetRequest(embedUrl, ua, sameHostCookie, referer = pageReferer)
-            val (finalUrl, html) = client.newCall(req).execute().use { resp ->
+            val (finalUrl, html) = embedClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 resp.request.url.toString() to (resp.body?.string() ?: "")
             }
@@ -1957,26 +2238,52 @@ class SiteProviderScraper(
         return hostA == hostB || hostA.endsWith(".$hostB") || hostB.endsWith(".$hostA")
     }
 
-    private fun unpackJs(packedJs: String): String {
+    private fun encodeBase(value: Int, radix: Int): String {
+        val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        if (radix < 2 || radix > alphabet.length) return value.toString()
+        if (value == 0) return "0"
+        val sb = StringBuilder()
+        var n = value
+        while (n > 0) {
+            sb.append(alphabet[n % radix])
+            n /= radix
+        }
+        return sb.reverse().toString()
+    }
+
+    internal fun unpackJs(packedJs: String): String {
         try {
-            val pattern = Pattern.compile("""eval\(function\(p,a,c,k,e,d\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)""", Pattern.DOTALL)
+            val pattern = Pattern.compile(
+                """eval\(function\(p,a,c,k,e,[dr]\)\{.*?\}\('((?:\\.|[^'\\])*)',\s*(\d+),\s*(\d+),\s*'((?:\\.|[^'\\])*)'\.split\('\|'\)""",
+                Pattern.DOTALL
+            )
             val matcher = pattern.matcher(packedJs)
-            if (matcher.find()) {
-                val p = matcher.group(1) ?: return packedJs
-                val a = matcher.group(2)?.toIntOrNull() ?: 10
+            val unpackedBlocks = StringBuilder()
+            var foundAny = false
+            while (matcher.find()) {
+                foundAny = true
+                val rawP = matcher.group(1) ?: continue
+                val p = rawP.replace("\\'", "'").replace("\\\\", "\\")
+                val a = matcher.group(2)?.toIntOrNull()?.coerceIn(2, 62) ?: 10
                 val c = matcher.group(3)?.toIntOrNull() ?: 0
                 val k = matcher.group(4)?.split("|") ?: emptyList()
 
-                var result = p
-                for (i in c - 1 downTo 0) {
-                    val key = if (i < k.size && k[i].isNotEmpty()) k[i] else i.toString(a)
-                    val radixStr = i.toString(a)
-                    result = result.replace(Regex("\\b$radixStr\\b"), key)
+                val symtab = HashMap<String, String>(c.coerceAtLeast(16))
+                for (i in 0 until c) {
+                    val token = encodeBase(i, a)
+                    val replacement = if (i < k.size && k[i].isNotEmpty()) k[i] else token
+                    symtab[token] = replacement
                 }
-                return result
+
+                val wordRegex = Regex("""\b\w+\b""")
+                val unpacked = wordRegex.replace(p) { match ->
+                    symtab[match.value] ?: match.value
+                }
+                unpackedBlocks.append(unpacked).append('\n')
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+            if (foundAny) return unpackedBlocks.toString()
+        } catch (_: Exception) {
+            // Fall back to original script on malformed packer payloads
         }
         return packedJs
     }

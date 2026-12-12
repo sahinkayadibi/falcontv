@@ -21,7 +21,9 @@ data class StreamSourceOption(
     val label: String,
     val languageLabel: String,
     val embedUrl: String,
-    val referer: String? = null
+    val referer: String? = null,
+    val providerName: String = "",
+    val isEpisodePage: Boolean = false
 )
 
 /**

@@ -12,6 +12,7 @@ import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.parser.JsonPlaylistParser
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
+import com.example.falcontv.data.scraper.SiteDomainHelper
 import com.example.falcontv.data.scraper.SiteProviderScraper
 import com.google.gson.Gson
 import com.google.gson.JsonParser
@@ -22,6 +23,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -96,9 +98,218 @@ class MediaRepository(
         }
     }
 
+    init {
+        siteScraper.onDomainRedirected = { requestedOrigin, finalOrigin ->
+            adoptRedirectedDomain(requestedOrigin, finalOrigin)
+        }
+    }
+
     fun resolveProviderUrl(provider: SiteProvider): String = siteScraper.resolveProviderDomain(provider)
 
-    fun getHdFilmCehennemiProvider(): SiteProvider = getDefaultSiteProviders().first()
+    fun getHdFilmCehennemiProvider(): SiteProvider =
+        getManagedSiteProviders().firstOrNull {
+            it.name.contains("hdfilmcehennemi", ignoreCase = true) ||
+                resolveProviderUrl(it).contains("hdfilmcehennemi", ignoreCase = true)
+        } ?: getDefaultSiteProviders().first()
+
+    fun getDiziboxProvider(): SiteProvider =
+        getManagedSiteProviders().firstOrNull {
+            it.name.contains("dizibox", ignoreCase = true) ||
+                resolveProviderUrl(it).contains("dizibox", ignoreCase = true)
+        } ?: getDefaultSiteProviders().firstOrNull { it.name.equals("Dizibox", ignoreCase = true) }
+            ?: SiteProvider(
+                name = "Dizibox",
+                mainUrl = "https://www.dizibox.live",
+                description = "Dizibox — yabancı diziler ve bölüm arşivi",
+                version = "v1",
+                language = "TR"
+            )
+
+    // --- DYNAMIC SITE DOMAINS & USER CUSTOM SITES ---
+
+    private fun providerKey(provider: SiteProvider): String {
+        val cleanName = provider.name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        if (cleanName.isNotBlank()) return cleanName
+        return SiteDomainHelper.extractHostDisplay(provider.mainUrl).lowercase(Locale.ROOT)
+    }
+
+    fun getDomainOverrides(): Map<String, String> {
+        val json = prefs.getString("provider_domain_overrides_map", null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            gson.fromJson<Map<String, String>>(json, type) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun saveDomainOverrides(map: Map<String, String>) {
+        prefs.edit().putString("provider_domain_overrides_map", gson.toJson(map)).apply()
+    }
+
+    private fun getDisabledProviderKeys(): Set<String> {
+        return prefs.getStringSet("provider_disabled_keys", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun getCustomSiteProviders(): List<SiteProvider> {
+        val json = prefs.getString("custom_site_providers_list", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<SiteProvider>>() {}.type
+            (gson.fromJson<List<SiteProvider>>(json, type) ?: emptyList()).map {
+                it.copy(isCustom = true)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveCustomSiteProviders(list: List<SiteProvider>) {
+        prefs.edit().putString("custom_site_providers_list", gson.toJson(list)).apply()
+    }
+
+    fun applyUserPreferencesToProvider(provider: SiteProvider): SiteProvider {
+        val key = providerKey(provider)
+        val overrides = getDomainOverrides()
+        val disabledKeys = getDisabledProviderKeys()
+        val effectiveUrl = overrides[key] ?: provider.mainUrl
+        return provider.copy(
+            mainUrl = effectiveUrl,
+            isEnabled = key !in disabledKeys
+        )
+    }
+
+    fun getManagedSiteProviders(extraProviders: List<SiteProvider> = emptyList()): List<SiteProvider> {
+        val seenKeys = linkedSetOf<String>()
+        val result = mutableListOf<SiteProvider>()
+
+        fun addIfNew(raw: SiteProvider) {
+            val configured = applyUserPreferencesToProvider(raw)
+            val key = providerKey(configured)
+            if (seenKeys.add(key)) {
+                result.add(configured)
+            }
+        }
+
+        getDefaultSiteProviders().forEach(::addIfNew)
+        getCustomSiteProviders().forEach(::addIfNew)
+        extraProviders.forEach(::addIfNew)
+        return result
+    }
+
+    fun updateProviderDomain(provider: SiteProvider, userInput: String): SiteProvider? {
+        val currentEffective = resolveProviderUrl(provider)
+        val updatedUrl = SiteDomainHelper.applyDomainOrTldUpdate(currentEffective, userInput)
+            ?: return null
+
+        if (provider.isCustom) {
+            val customList = getCustomSiteProviders().toMutableList()
+            val idx = customList.indexOfFirst { it.id == provider.id || providerKey(it) == providerKey(provider) }
+            if (idx != -1) {
+                customList[idx] = customList[idx].copy(mainUrl = updatedUrl)
+                saveCustomSiteProviders(customList)
+            }
+        }
+
+        val overrides = getDomainOverrides().toMutableMap()
+        overrides[providerKey(provider)] = updatedUrl
+        saveDomainOverrides(overrides)
+
+        return provider.copy(mainUrl = updatedUrl)
+    }
+
+    fun resetProviderDomain(provider: SiteProvider) {
+        val overrides = getDomainOverrides().toMutableMap()
+        if (overrides.remove(providerKey(provider)) != null) {
+            saveDomainOverrides(overrides)
+        }
+    }
+
+    fun hasDomainOverride(provider: SiteProvider): Boolean {
+        if (provider.isCustom) return false
+        return getDomainOverrides().containsKey(providerKey(provider))
+    }
+
+    fun setProviderEnabled(provider: SiteProvider, enabled: Boolean) {
+        val key = providerKey(provider)
+        val disabled = getDisabledProviderKeys().toMutableSet()
+        if (enabled) {
+            disabled.remove(key)
+        } else {
+            disabled.add(key)
+        }
+        prefs.edit().putStringSet("provider_disabled_keys", disabled).apply()
+
+        if (provider.isCustom) {
+            val customList = getCustomSiteProviders().toMutableList()
+            val idx = customList.indexOfFirst { it.id == provider.id || providerKey(it) == key }
+            if (idx != -1) {
+                customList[idx] = customList[idx].copy(isEnabled = enabled)
+                saveCustomSiteProviders(customList)
+            }
+        }
+    }
+
+    fun addCustomSiteProvider(name: String, rawUrl: String): SiteProvider? {
+        val normalizedUrl = SiteDomainHelper.normalizeSiteUrl(rawUrl) ?: return null
+        val finalName = name.trim().ifBlank { SiteDomainHelper.deriveSiteName(normalizedUrl) }
+        val newProvider = SiteProvider(
+            name = finalName,
+            mainUrl = normalizedUrl,
+            description = "${SiteDomainHelper.extractHostDisplay(normalizedUrl)} — Otomatik site kaynağı",
+            version = "Özel",
+            language = "TR",
+            isEnabled = true,
+            isCustom = true
+        )
+        val customList = getCustomSiteProviders().toMutableList()
+        val key = providerKey(newProvider)
+        val existingIdx = customList.indexOfFirst {
+            providerKey(it) == key ||
+                SiteDomainHelper.extractHostDisplay(it.mainUrl).equals(
+                    SiteDomainHelper.extractHostDisplay(normalizedUrl),
+                    ignoreCase = true
+                )
+        }
+        if (existingIdx != -1) {
+            customList[existingIdx] = newProvider.copy(id = customList[existingIdx].id)
+        } else {
+            customList.add(0, newProvider)
+        }
+        saveCustomSiteProviders(customList)
+
+        val disabled = getDisabledProviderKeys().toMutableSet()
+        if (disabled.remove(key)) {
+            prefs.edit().putStringSet("provider_disabled_keys", disabled).apply()
+        }
+        return newProvider
+    }
+
+    fun removeCustomSiteProvider(provider: SiteProvider) {
+        val key = providerKey(provider)
+        val customList = getCustomSiteProviders().filterNot {
+            it.id == provider.id || providerKey(it) == key
+        }
+        saveCustomSiteProviders(customList)
+
+        val overrides = getDomainOverrides().toMutableMap()
+        if (overrides.remove(key) != null) {
+            saveDomainOverrides(overrides)
+        }
+        val disabled = getDisabledProviderKeys().toMutableSet()
+        if (disabled.remove(key)) {
+            prefs.edit().putStringSet("provider_disabled_keys", disabled).apply()
+        }
+    }
+
+    private fun adoptRedirectedDomain(requestedOrigin: String, finalOrigin: String) {
+        val reqHost = SiteDomainHelper.extractHostDisplay(requestedOrigin)
+        val matching = getManagedSiteProviders().firstOrNull {
+            SiteDomainHelper.extractHostDisplay(resolveProviderUrl(it)).equals(reqHost, ignoreCase = true)
+        } ?: return
+        val newNormalized = SiteDomainHelper.normalizeSiteUrl(finalOrigin) ?: return
+        android.util.Log.d("FalconTV", "Auto-updating redirected domain for ${matching.name}: $requestedOrigin -> $newNormalized")
+        updateProviderDomain(matching, newNormalized)
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -518,10 +729,40 @@ class MediaRepository(
                         .take(2)
                     val embedReferer = extracted.referer ?: episodeUrl
                     var lastErr: Throwable? = null
-                    for (embedUrl in embedCandidates) {
+                    for ((idx, embedUrl) in embedCandidates.withIndex()) {
+                        // For fallback embeds (e.g. Rapidrame after Close), try fast static decode before WebView
+                        if (idx > 0) {
+                            val fallbackStatic = siteScraper.extractFromEmbedUrl(
+                                embedUrl = embedUrl,
+                                referer = embedReferer,
+                                ua = creds?.userAgent,
+                                cookie = creds?.cookie
+                            ).getOrNull()
+                            if (fallbackStatic != null && fallbackStatic.isDirectStream &&
+                                isDirectPlayableStreamUrl(fallbackStatic.streamUrl)
+                            ) {
+                                val matchedOptionId = extracted.sourceOptions
+                                    .firstOrNull { it.embedUrl == embedUrl }?.id
+                                    ?: extracted.activeSourceId
+                                return Result.success(
+                                    MediaItem(
+                                        title = "Video",
+                                        streamUrl = fallbackStatic.streamUrl,
+                                        headers = fallbackStatic.headers,
+                                        userAgent = fallbackStatic.userAgent,
+                                        referer = fallbackStatic.referer ?: embedReferer,
+                                        origin = fallbackStatic.headers["Origin"],
+                                        subtitles = (fallbackStatic.subtitles + extracted.subtitles).distinctBy { it.url },
+                                        sourceOptions = extracted.sourceOptions,
+                                        activeSourceId = matchedOptionId
+                                    )
+                                )
+                            }
+                        }
+
                         val sniffRes = streamSniffer.sniffStreamUrl(
                             pageUrl = embedUrl,
-                            timeoutMs = 15_000L,
+                            timeoutMs = 9_000L,
                             referer = embedReferer
                         )
                         if (sniffRes.isSuccess) {
@@ -529,17 +770,15 @@ class MediaRepository(
                             val matchedOptionId = extracted.sourceOptions
                                 .firstOrNull { it.embedUrl == embedUrl }?.id
                                 ?: extracted.activeSourceId
-                            val built = buildSniffedMediaItem(
-                                res = res,
-                                fallbackReferer = embedReferer,
-                                extraSubtitles = extracted.subtitles,
-                                sourceOptions = extracted.sourceOptions,
-                                activeSourceId = matchedOptionId
+                            return Result.success(
+                                buildSniffedMediaItem(
+                                    res = res,
+                                    fallbackReferer = embedReferer,
+                                    extraSubtitles = extracted.subtitles,
+                                    sourceOptions = extracted.sourceOptions,
+                                    activeSourceId = matchedOptionId
+                                )
                             )
-                            val hints = withContext(Dispatchers.IO) {
-                                siteScraper.inspectHlsAudioTracks(built.streamUrl, built.headers)
-                            }
-                            return Result.success(built.copy(audioTrackHints = hints))
                         }
                         lastErr = sniffRes.exceptionOrNull()
                     }
@@ -586,11 +825,7 @@ class MediaRepository(
             }
         }
         return sniffResult.map { res ->
-            val built = buildSniffedMediaItem(res, episodeUrl)
-            val hints = withContext(Dispatchers.IO) {
-                siteScraper.inspectHlsAudioTracks(built.streamUrl, built.headers)
-            }
-            built.copy(audioTrackHints = hints)
+            buildSniffedMediaItem(res, episodeUrl)
         }
     }
 
@@ -598,6 +833,41 @@ class MediaRepository(
         option: StreamSourceOption,
         allOptions: List<StreamSourceOption>
     ): Result<MediaItem> {
+        if (option.isEpisodePage) {
+            val epResult = extractEpisodeStream(option.embedUrl)
+            return epResult.map { resolved ->
+                val providerTag = option.providerName.ifBlank {
+                    when {
+                        option.embedUrl.contains("dizibox", ignoreCase = true) -> "Dizibox"
+                        option.embedUrl.contains("hdfilmcehennemi", ignoreCase = true) -> "HdFilmCehennemi"
+                        else -> SiteDomainHelper.deriveSiteName(option.embedUrl)
+                    }
+                }
+                val discovered = resolved.sourceOptions.map {
+                    if (it.providerName.isBlank() && providerTag.isNotBlank()) it.copy(providerName = providerTag) else it
+                }
+                val mergedOptions = if (discovered.isNotEmpty() && providerTag.isNotBlank()) {
+                    val others = allOptions.filterNot {
+                        it.providerName.equals(providerTag, ignoreCase = true) ||
+                            it.embedUrl.trimEnd('/').equals(option.embedUrl.trimEnd('/'), ignoreCase = true)
+                    }
+                    (others + discovered).distinctBy { "${it.providerName.lowercase()}|${it.embedUrl.trimEnd('/').lowercase()}" }
+                } else {
+                    allOptions
+                }
+                val matchedActiveId = resolved.activeSourceId
+                    ?.takeIf { id -> mergedOptions.any { it.id == id } }
+                    ?: mergedOptions.firstOrNull {
+                        it.embedUrl.trimEnd('/').equals(option.embedUrl.trimEnd('/'), ignoreCase = true)
+                    }?.id
+                    ?: option.id
+                resolved.copy(
+                    sourceOptions = mergedOptions,
+                    activeSourceId = matchedActiveId
+                )
+            }
+        }
+
         val referer = option.referer ?: option.embedUrl
         val creds = credentialsForUrl(referer) ?: credentialsForUrl(option.embedUrl)
         val staticRes = siteScraper.extractFromEmbedUrl(
@@ -625,21 +895,17 @@ class MediaRepository(
         }
         val sniffRes = streamSniffer.sniffStreamUrl(
             pageUrl = option.embedUrl,
-            timeoutMs = 15_000L,
+            timeoutMs = 9_000L,
             referer = referer
         )
         return sniffRes.map { res ->
-            val built = buildSniffedMediaItem(
+            buildSniffedMediaItem(
                 res = res,
                 fallbackReferer = referer,
                 extraSubtitles = extracted?.subtitles.orEmpty(),
                 sourceOptions = allOptions,
                 activeSourceId = option.id
             )
-            val hints = withContext(Dispatchers.IO) {
-                siteScraper.inspectHlsAudioTracks(built.streamUrl, built.headers)
-            }
-            built.copy(audioTrackHints = hints)
         }
     }
 

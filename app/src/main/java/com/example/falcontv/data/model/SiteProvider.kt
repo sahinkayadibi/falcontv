@@ -13,7 +13,8 @@ data class SiteProvider(
     val description: String = "",
     val version: String = "v1",
     val language: String = "TR",
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val isCustom: Boolean = false
 )
 
 /**

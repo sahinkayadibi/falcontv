@@ -167,7 +167,14 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             ProviderManagerSheet(
                 providers = providers,
                 activeProvider = activeProvider,
+                resolveDisplayHost = { provider -> viewModel.resolveProviderDisplayHost(provider) },
+                hasDomainOverride = { provider -> viewModel.hasProviderDomainOverride(provider) },
                 onSelectProvider = { provider -> viewModel.selectProvider(provider) },
+                onToggleEnabled = { provider, enabled -> viewModel.setProviderEnabled(provider, enabled) },
+                onUpdateDomain = { provider, input -> viewModel.updateProviderDomain(provider, input) },
+                onResetDomain = { provider -> viewModel.resetProviderDomain(provider) },
+                onAddCustomSite = { name, url -> viewModel.addCustomSiteProvider(name, url) },
+                onDeleteCustomSite = { provider -> viewModel.removeCustomSiteProvider(provider) },
                 onDismiss = { viewModel.showProviderManager(false) },
                 onOpenSourceSettings = { viewModel.showSourceDialog(true) }
             )

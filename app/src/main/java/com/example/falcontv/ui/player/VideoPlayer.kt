@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -65,6 +66,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -86,9 +88,32 @@ import com.example.falcontv.data.model.StreamSourceOption
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * Shared OkHttp connection pool for ExoPlayer playback so DNS, TCP, and TLS sessions
+ * are reused across streams and subtitle fetches never stall initial playback.
+ */
+private object PlayerNetworkPool {
+    val mediaClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    val subtitleClient: OkHttpClient by lazy {
+        mediaClient.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+}
 
 private enum class PlayerSettingsModal {
-    NONE, AUDIO_LANGUAGE, SUBTITLE, QUALITY, SPEED
+    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, QUALITY, SPEED
 }
 
 private data class AudioTrackUi(
@@ -311,26 +336,28 @@ fun VideoPlayerScreen(
             "FalconTV",
             "VideoPlayer starting stream: $resolvedStreamUrl (subs=${mediaItem.subtitles.size}, sources=${mediaItem.sourceOptions.size}, audioHints=${mediaItem.audioTrackHints})"
         )
-        val okHttpClient = OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+        val ua = mediaItem.userAgent
+            ?: mediaItem.headers["User-Agent"]
+            ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
-        val httpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient).apply {
-            val ua = mediaItem.userAgent
-                ?: mediaItem.headers["User-Agent"]
-                ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
-            setUserAgent(ua)
-
-            val reqHeaders = mutableMapOf<String, String>()
-            mediaItem.referer?.let { reqHeaders["Referer"] = it }
-            mediaItem.origin?.let { reqHeaders["Origin"] = it }
-
-            mediaItem.headers.forEach { (k, v) ->
-                if (k.lowercase() != "user-agent") {
-                    reqHeaders[k] = v
-                }
+        val reqHeaders = mutableMapOf<String, String>()
+        mediaItem.referer?.let { reqHeaders["Referer"] = it }
+        mediaItem.origin?.let { reqHeaders["Origin"] = it }
+        mediaItem.headers.forEach { (k, v) ->
+            if (k.lowercase() != "user-agent") {
+                reqHeaders[k] = v
             }
+        }
+
+        val httpDataSourceFactory = OkHttpDataSource.Factory(PlayerNetworkPool.mediaClient).apply {
+            setUserAgent(ua)
+            if (reqHeaders.isNotEmpty()) {
+                setDefaultRequestProperties(reqHeaders)
+            }
+        }
+
+        val subtitleHttpDataSourceFactory = OkHttpDataSource.Factory(PlayerNetworkPool.subtitleClient).apply {
+            setUserAgent(ua)
             if (reqHeaders.isNotEmpty()) {
                 setDefaultRequestProperties(reqHeaders)
             }
@@ -372,17 +399,17 @@ fun VideoPlayerScreen(
             ?.languageLabel
 
         // Build MediaSource:
-        // - For HLS, disable chunkless preparation so both #EXT-X-MEDIA:TYPE=AUDIO renditions AND
-        //   muxed multi-audio MPEG-TS PIDs are discovered cleanly.
-        // - Merge external VTT/SRT subtitles via Media3 1.5's SubtitleExtractor + suppressPrepareError
-        //   (exact pattern used by DefaultMediaSourceFactory) to avoid legacy TextRenderer crashes.
+        // - For HLS, use chunkless preparation so #EXT-X-MEDIA:TYPE=AUDIO renditions (Türkçe / Orijinal)
+        //   prepare immediately from the master playlist without downloading a full video TS chunk first.
+        // - Merge external VTT/SRT subtitles via Media3 1.5's SubtitleExtractor + GracefulSubtitleDataSource
+        //   with tight 3s/4s timeouts so slow subtitle hosts never stall video startup.
         val mediaSource: MediaSource = if (isHlsStream) {
             val hlsItem = ExoMediaItem.Builder()
                 .setUri(Uri.parse(resolvedStreamUrl))
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
                 .build()
             val primaryHlsSource = HlsMediaSource.Factory(dataSourceFactory)
-                .setAllowChunklessPreparation(false)
+                .setAllowChunklessPreparation(true)
                 .createMediaSource(hlsItem)
 
             if (subtitleConfigs.isEmpty()) {
@@ -390,7 +417,7 @@ fun VideoPlayerScreen(
             } else {
                 val subtitleParserFactory = DefaultSubtitleParserFactory()
                 val subtitleDataSourceFactory = DataSource.Factory {
-                    GracefulSubtitleDataSource(httpDataSourceFactory.createDataSource())
+                    GracefulSubtitleDataSource(subtitleHttpDataSourceFactory.createDataSource())
                 }
                 val sources = mutableListOf<MediaSource>(primaryHlsSource)
                 for (subConfig in subtitleConfigs) {
@@ -432,9 +459,18 @@ fun VideoPlayerScreen(
         }
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+            )
+            .build()
 
         ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
             .build().apply {
             setMediaSource(mediaSource)
             if (mediaItem.startPositionMs > 0L) {
@@ -688,15 +724,54 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (mediaItem.category.isNotBlank()) {
-                            Text(
-                                text = mediaItem.category,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        val activeSourceLabel = mediaItem.category.ifBlank {
+                            mediaItem.sourceOptions.firstOrNull { it.id == mediaItem.activeSourceId }
+                                ?.providerName
+                                .orEmpty()
+                                .ifBlank { "Kaynak Seç" }
+                        }
+                        val sourceCount = mediaItem.sourceOptions.size
+                        val providerCount = mediaItem.sourceOptions
+                            .map { it.providerName }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .size
+                        val countBadge = when {
+                            providerCount > 1 -> " • $providerCount site"
+                            sourceCount > 1 -> " • $sourceCount kaynak"
+                            else -> ""
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary.copy(
+                                alpha = if (sourceCount > 1) 0.26f else 0.16f
+                            ),
+                            modifier = Modifier.clickable {
+                                activeModal = PlayerSettingsModal.SOURCE
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "$activeSourceLabel$countBadge",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Kaynak Seç",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                     IconButton(
@@ -829,7 +904,7 @@ fun VideoPlayerScreen(
                         PlayerActionPill(
                             icon = Icons.Default.Audiotrack,
                             label = "Dil: $activeAudioSummary",
-                            highlighted = audioTracks.size > 1 || mediaItem.sourceOptions.size > 1,
+                            highlighted = audioTracks.size > 1,
                             onClick = { activeModal = PlayerSettingsModal.AUDIO_LANGUAGE }
                         )
                         PlayerActionPill(
@@ -874,7 +949,7 @@ fun VideoPlayerScreen(
                 if (isSwitchingSource) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Dil kaynağı yükleniyor...",
+                        text = "Kaynak yükleniyor...",
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
@@ -923,9 +998,56 @@ fun VideoPlayerScreen(
 
         // --- TRACK & SETTINGS MODALS ---
         when (activeModal) {
-            PlayerSettingsModal.AUDIO_LANGUAGE -> {
+            PlayerSettingsModal.SOURCE -> {
+                val providerGroups = mediaItem.sourceOptions.groupBy {
+                    it.providerName.ifBlank { mediaItem.category.substringBefore(" • ").ifBlank { "Kaynaklar" } }
+                }
                 PlayerSelectionDialog(
-                    title = "Ses & Dil Seçimi",
+                    title = "Kaynak Seçimi",
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                ) {
+                    if (mediaItem.sourceOptions.isNotEmpty()) {
+                        providerGroups.entries.forEachIndexed { groupIdx, (providerLabel, options) ->
+                            if (groupIdx > 0) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                            }
+                            SectionHeader(providerLabel)
+                            options.forEach { opt ->
+                                val isSelected = opt.id == mediaItem.activeSourceId
+                                SelectionRow(
+                                    label = opt.label,
+                                    selected = isSelected,
+                                    onClick = {
+                                        activeModal = PlayerSettingsModal.NONE
+                                        if (!isSelected) {
+                                            onSwitchSource(opt, exoPlayer.currentPosition)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        SelectionRow(
+                            label = mediaItem.category.ifBlank { "Varsayılan Kaynak" },
+                            selected = true,
+                            onClick = { activeModal = PlayerSettingsModal.NONE }
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Bu içerik için şu an başka alternatif kaynak bulunmuyor.",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            PlayerSettingsModal.AUDIO_LANGUAGE -> {
+                val providerGroups = mediaItem.sourceOptions.groupBy {
+                    it.providerName.ifBlank { "Kaynak / Oynatıcı" }
+                }
+                PlayerSelectionDialog(
+                    title = if (providerGroups.size > 1) "Ses & Kaynak Seçimi" else "Ses & Dil Seçimi",
                     onDismiss = { activeModal = PlayerSettingsModal.NONE }
                 ) {
                     if (audioTracks.isNotEmpty()) {
@@ -964,22 +1086,50 @@ fun VideoPlayerScreen(
                     }
 
                     if (mediaItem.sourceOptions.size > 1 || (audioTracks.isEmpty() && mediaItem.sourceOptions.isNotEmpty())) {
-                        if (audioTracks.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        SectionHeader("Kaynak / Oynatıcı Alternatifleri")
-                        mediaItem.sourceOptions.forEach { opt ->
-                            val isSelected = opt.id == mediaItem.activeSourceId
-                            SelectionRow(
-                                label = opt.label,
-                                selected = isSelected,
-                                onClick = {
-                                    activeModal = PlayerSettingsModal.NONE
-                                    if (!isSelected) {
-                                        onSwitchSource(opt, exoPlayer.currentPosition)
-                                    }
+                        if (providerGroups.size > 1) {
+                            providerGroups.entries.forEachIndexed { groupIdx, (providerLabel, options) ->
+                                if (audioTracks.isNotEmpty() || groupIdx > 0) {
+                                    Spacer(modifier = Modifier.height(12.dp))
                                 }
-                            )
+                                SectionHeader(providerLabel)
+                                options.forEach { opt ->
+                                    val isSelected = opt.id == mediaItem.activeSourceId
+                                    SelectionRow(
+                                        label = opt.label,
+                                        selected = isSelected,
+                                        onClick = {
+                                            activeModal = PlayerSettingsModal.NONE
+                                            if (!isSelected) {
+                                                onSwitchSource(opt, exoPlayer.currentPosition)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            if (audioTracks.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                            }
+                            val singleProvider = providerGroups.keys.firstOrNull()
+                            val headerTitle = if (!singleProvider.isNullOrBlank() && singleProvider != "Kaynak / Oynatıcı") {
+                                "Kaynaklar • $singleProvider"
+                            } else {
+                                "Kaynak / Oynatıcı Alternatifleri"
+                            }
+                            SectionHeader(headerTitle)
+                            mediaItem.sourceOptions.forEach { opt ->
+                                val isSelected = opt.id == mediaItem.activeSourceId
+                                SelectionRow(
+                                    label = opt.label,
+                                    selected = isSelected,
+                                    onClick = {
+                                        activeModal = PlayerSettingsModal.NONE
+                                        if (!isSelected) {
+                                            onSwitchSource(opt, exoPlayer.currentPosition)
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
 
