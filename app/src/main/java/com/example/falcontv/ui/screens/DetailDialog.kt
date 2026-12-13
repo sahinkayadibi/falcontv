@@ -27,9 +27,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
@@ -74,12 +77,17 @@ fun ContentDetailScreen(
     onPlayFromBeginning: (Episode) -> Unit = onPlayEpisode,
     watchProgressByEpisodeKey: Map<String, WatchProgress> = emptyMap(),
     onSelectSimilarContent: ((ContentItem) -> Unit)? = null,
+    isSaved: Boolean = false,
+    onToggleSaved: () -> Boolean = { false },
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Boolean = { false },
+    isDownloaded: Boolean = false,
+    onDownload: () -> Boolean = { false },
     isExtractingStream: Boolean = false,
     streamExtractError: String? = null,
     onClearStreamError: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var isAddedToList by remember { mutableStateOf(false) }
     var episodeSearchQuery by remember { mutableStateOf("") }
     var isTrailerDialogOpen by remember { mutableStateOf(false) }
     var isTrailerFullscreen by remember { mutableStateOf(false) }
@@ -388,36 +396,70 @@ fun ContentDetailScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // ACTION ICON BUTTONS (Favoriler, Fragman, İndir, Paylaş, Bir daha gösterme)
+                    // ACTION ICON BUTTONS (Kaydet, Favori, Fragman, İndir, Paylaş)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Favoriler / Listem
+                        // Kaydettiklerim
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (isAddedToList) Color(0xFF8B5CF6) else Color(0xFF1E1E2C),
+                                color = if (isSaved) Color(0xFF8B5CF6) else Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clickable {
-                                        isAddedToList = !isAddedToList
-                                        val msg = if (isAddedToList) "${detail.title} favorilere eklendi" else "${detail.title} favorilerden çıkarıldı"
+                                        val added = onToggleSaved()
+                                        val msg = if (added) "${detail.title} Kaydettiklerim'e eklendi" else "${detail.title} Kaydettiklerim'den çıkarıldı"
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
-                                        imageVector = if (isAddedToList) Icons.Default.Check else Icons.Default.Add,
-                                        contentDescription = "Favori",
+                                        imageVector = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                        contentDescription = if (isSaved) "Kaydedilenlerden Çıkar" else "Kaydet",
                                         tint = Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text("Listem", fontSize = 11.sp, color = Color.Gray)
+                            Text(
+                                text = if (isSaved) "Kaydedildi" else "Kaydet",
+                                fontSize = 11.sp,
+                                color = if (isSaved) Color(0xFFC4B5FD) else Color.Gray
+                            )
+                        }
+
+                        // Favorilerim
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isFavorite) Color(0xFFE11D48) else Color(0xFF1E1E2C),
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clickable {
+                                        val added = onToggleFavorite()
+                                        val msg = if (added) "${detail.title} Favorilerim'e eklendi" else "${detail.title} Favorilerim'den çıkarıldı"
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        contentDescription = if (isFavorite) "Favorilerden Çıkar" else "Favorilere Ekle",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (isFavorite) "Favori" else "Favorile",
+                                fontSize = 11.sp,
+                                color = if (isFavorite) Color(0xFFFDA4AF) else Color.Gray
+                            )
                         }
 
                         // Fragman İzle
@@ -442,20 +484,26 @@ fun ContentDetailScreen(
                             Text("Fragman", fontSize = 11.sp, color = Color.Gray)
                         }
 
-                        // İndir
+                        // İndir -> İndirdiklerim
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF1E1E2C),
+                                color = if (isDownloaded) Color(0xFF10B981) else Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clickable {
-                                        Toast.makeText(context, "${detail.title} indirme kuyruğuna alındı", Toast.LENGTH_SHORT).show()
+                                        val isNew = onDownload()
+                                        val msg = if (isNew) {
+                                            "${detail.title} İndirdiklerim listesine eklendi"
+                                        } else {
+                                            "${detail.title} zaten İndirdiklerim listesinde"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
-                                        Icons.Default.FileDownload,
+                                        imageVector = if (isDownloaded) Icons.Default.Check else Icons.Default.FileDownload,
                                         contentDescription = "İndir",
                                         tint = Color.White,
                                         modifier = Modifier.size(22.dp)
@@ -463,7 +511,11 @@ fun ContentDetailScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text("İndir", fontSize = 11.sp, color = Color.Gray)
+                            Text(
+                                text = if (isDownloaded) "İndirildi" else "İndir",
+                                fontSize = 11.sp,
+                                color = if (isDownloaded) Color(0xFF6EE7B7) else Color.Gray
+                            )
                         }
 
                         // Paylaş
@@ -1054,29 +1106,9 @@ fun ContentDetailScreen(
         }
 
         if (isExtractingStream) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF1E1E2C)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(32.dp),
-                            color = Color(0xFF8B5CF6)
-                        )
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Text("Video kaynağı aranıyor...", color = Color.White)
-                    }
-                }
-            }
+            FalconLoadingOverlay(
+                message = "Video kaynağı aranıyor..."
+            )
         }
 
         streamExtractError?.let { error ->

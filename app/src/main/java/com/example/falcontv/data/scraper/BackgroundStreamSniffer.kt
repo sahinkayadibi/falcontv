@@ -53,7 +53,9 @@ object CloudflarePageInspector {
         "checking your browser",
         "ddos-guard",
         "security check",
-        "güvenlik doğrulaması"
+        "güvenlik doğrulaması",
+        "erişim yok",
+        "erisim yok"
     )
 
     private val CHALLENGE_BODY_MARKERS = listOf(
@@ -63,12 +65,16 @@ object CloudflarePageInspector {
         "checking if the site connection is secure",
         "enable javascript and cookies to continue",
         "please wait while your request is being verified",
-        "performing security verification"
+        "performing security verification",
+        "bu isteğe izin veremiyoruz",
+        "siteye tarayıcınızdan girin",
+        "bir uygulama ya da araç üzerinden"
     )
 
     private val CHALLENGE_HTML_MARKERS = listOf(
         "window._cf_chl_opt",
         "/cdn-cgi/challenge-platform/h/",
+        "/cdn-cgi/challenge-platform/scripts/precursor/",
         "challenges.cloudflare.com/turnstile",
         "id=\"challenge-running\"",
         "id=\"challenge-form\"",
@@ -84,7 +90,12 @@ object CloudflarePageInspector {
         "video-area",
         "card-video",
         "search-result",
-        "section-title"
+        "section-title",
+        "film-list",
+        "after-player",
+        "item-relative",
+        "ozet-ic",
+        "izle-titles"
     )
 
     fun isChallengePage(title: String, bodyText: String, html: String): Boolean {
@@ -443,7 +454,15 @@ class BackgroundStreamSniffer(private val context: Context) {
                   } catch(e) {}
                   if (!result.stream) {
                     try {
-                      var btn = document.querySelector('.jw-icon-display, .jw-display-icon-container, .vjs-big-play-button, .play-button');
+                      var lazyFrames = document.querySelectorAll('iframe[data-src], iframe[data-litespeed-src]');
+                      for (var lf = 0; lf < lazyFrames.length; lf++) {
+                        var f = lazyFrames[lf];
+                        var dsrc = f.getAttribute('data-src') || f.getAttribute('data-litespeed-src');
+                        if (dsrc && (!f.getAttribute('src') || f.getAttribute('src') === 'about:blank')) {
+                          f.setAttribute('src', dsrc);
+                        }
+                      }
+                      var btn = document.querySelector('.jw-icon-display, .jw-display-icon-container, .vjs-big-play-button, .play-button, .after-player .play');
                       if (btn) btn.click();
                     } catch(e) {}
                   }
@@ -706,6 +725,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                 lower.contains("master.txt") ||
                 lower.contains("junior.txt") ||
                 lower.contains("/embed/sheila/") ||
+                lower.contains("/m8/") ||
                 ((lower.contains("/hls/") || lower.contains("/hls2/")) && (path.endsWith(".txt") || path.endsWith(".m3u8"))) ||
                 (path.endsWith(".mp4") && !lower.contains("favicon")) ||
                 lower.contains("video.sibnet.ru/v/") ||

@@ -1,7 +1,9 @@
 package com.example.falcontv.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,27 +12,56 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
+import com.example.falcontv.BuildConfig
+import com.example.falcontv.data.update.AppUpdateState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,6 +71,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,13 +81,26 @@ import coil.compose.AsyncImage
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import com.example.falcontv.R
+import com.example.falcontv.data.model.AccountAuthMethod
+import com.example.falcontv.data.model.AccountSheetTab
+import com.example.falcontv.data.model.AppLanguage
+import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.model.AppThemeMode
+import com.example.falcontv.data.model.AudioLanguagePreference
+import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DownloadedItem
+import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.SourceSelectionMode
+import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 import com.example.falcontv.ui.viewmodel.MainViewModel
 
@@ -81,10 +126,46 @@ fun HomeScreen(
     onRemoveContinueWatching: (WatchProgress) -> Unit = {},
     onClearError: () -> Unit
 ) {
+    val strings = LocalFalconStrings.current
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val activeMainTab by viewModel.activeMainTab.collectAsState()
     val isFolderViewMode by viewModel.isFolderViewMode.collectAsState()
     val activeFolder by viewModel.activeFolder.collectAsState()
+    val isRemoteSearchResult by viewModel.isRemoteSearchResult.collectAsState()
+    val savedItems by viewModel.savedItems.collectAsState()
+    val downloadedItems by viewModel.downloadedItems.collectAsState()
+    val activeMyListSection by viewModel.activeMyListSection.collectAsState()
+    val userAccount by viewModel.userAccount.collectAsState()
+    val pairedDevices by viewModel.pairedDevices.collectAsState()
+    val playbackSettings by viewModel.playbackSettings.collectAsState()
+    val appSettings by viewModel.appSettings.collectAsState()
+    val activeBottomTab by viewModel.activeBottomTab.collectAsState()
+    val selectedMovieGenreId by viewModel.selectedMovieGenreId.collectAsState()
+    val movieGenreState by viewModel.movieGenreState.collectAsState()
+    val selectedSeriesGenreId by viewModel.selectedSeriesGenreId.collectAsState()
+    val seriesGenreState by viewModel.seriesGenreState.collectAsState()
+    val selectedLiveTvCategory by viewModel.selectedLiveTvCategory.collectAsState()
+    val liveTvChannels by viewModel.liveTvChannels.collectAsState()
+    val selectedPlatformCategory by viewModel.selectedPlatformCategory.collectAsState()
+    val orderedPlatforms by viewModel.orderedPlatforms.collectAsState()
+    val selectedPlatform by viewModel.selectedPlatform.collectAsState()
+    val platformContentState by viewModel.platformContentState.collectAsState()
+    val heroBannerItems by viewModel.heroBannerItems.collectAsState()
+    val homeFeaturedMovies by viewModel.homeFeaturedMovies.collectAsState()
+    val homeFeaturedSeries by viewModel.homeFeaturedSeries.collectAsState()
+    val homeSelectedPlatform by viewModel.homeSelectedPlatform.collectAsState()
+    val homePlatformItems by viewModel.homePlatformItems.collectAsState()
+    val isHomePlatformLoading by viewModel.isHomePlatformLoading.collectAsState()
+
+    val isMyListView = activeMainTab == "Listem" || selectedCategory == "❤️ Listem"
+    val favoriteKeySet = remember(favoriteItems) {
+        favoriteItems.map { WatchProgressHelper.extractContentKey(it.detailUrl) }.toSet()
+    }
+    val savedKeySet = remember(savedItems) {
+        savedItems.map { WatchProgressHelper.extractContentKey(it.detailUrl) }.toSet()
+    }
+
+    var expandedDrawerSection by remember { mutableStateOf<String?>(null) }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -93,77 +174,444 @@ fun HomeScreen(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
-                drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
-                modifier = Modifier.width(260.dp)
+                drawerContainerColor = MaterialTheme.colorScheme.background,
+                modifier = Modifier.width(304.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .padding(vertical = 24.dp, horizontal = 12.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 20.dp, horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                        // App Logo / Title
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 32.dp, start = 8.dp)) {
+                    // App Logo / Brand Header Box
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
                             Image(
                                 painter = painterResource(id = R.drawable.ic_launcher_foreground),
                                 contentDescription = "Falcon TV Logo",
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .padding(end = 8.dp)
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                             )
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(end = 8.dp)
-                            ) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primary
+                                    ) {
+                                        Text(
+                                            text = "FALCON",
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            fontWeight = FontWeight.Black,
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            letterSpacing = 1.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "TV",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        fontSize = 16.sp
+                                    )
+                                }
                                 Text(
-                                    text = "FALCON",
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    fontWeight = FontWeight.Black,
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    letterSpacing = 1.sp
+                                    text = if (userAccount.isSignedIn) userAccount.displayName else strings.signedOut,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                    }
+
+                    // Ana Sayfa Kutucuğu
+                    val isHomeSelected = activeMainTab == "Tümü" && activeBottomTab == BottomNavTab.HOME
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isHomeSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isHomeSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                viewModel.selectBottomTab(BottomNavTab.HOME)
+                                scope.launch { drawerState.close() }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Home,
+                                    contentDescription = strings.home,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "TV",
+                                text = strings.home,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                fontSize = 16.sp
+                                color = if (isHomeSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         }
+                    }
 
-                    // Menu Items
-                    val menuItems = listOf(
-                        Triple("Tümü", Icons.Default.Home) { viewModel.setActiveMainTab("Tümü") },
-                        Triple("Canlı TV", Icons.Default.Tv) { viewModel.setActiveMainTab("Canlı TV") },
-                        Triple("Film", Icons.Default.Movie) { viewModel.setActiveMainTab("Film") },
-                        Triple("Dizi", Icons.Default.VideoLibrary) { viewModel.setActiveMainTab("Dizi") },
-                        Triple("Görünüm", if (isFolderViewMode) Icons.Default.GridView else Icons.Default.Folder) { viewModel.setFolderViewMode(!isFolderViewMode) },
-                        Triple("Eklentiler", Icons.Default.Extension) { onOpenProviderManager() },
-                        Triple("Yenile", Icons.Default.Refresh) { onRefresh() },
-                        Triple("Ayarlar", Icons.Default.Settings) { onOpenSourceDialog() }
-                    )
-
-                    menuItems.forEach { (title, icon, action) ->
-                        NavigationDrawerItem(
-                            selected = activeMainTab == title,
+                    // 1. HESAP KUTUCUĞU
+                    DrawerSectionCard(
+                        icon = Icons.Default.AccountCircle,
+                        title = strings.account,
+                        trailingText = if (userAccount.isSignedIn) userAccount.displayName.take(12) else strings.signedOut,
+                        expanded = expandedDrawerSection == "account",
+                        onToggle = {
+                            expandedDrawerSection = if (expandedDrawerSection == "account") null else "account"
+                        }
+                    ) {
+                        DrawerSubItem(
+                            icon = Icons.Default.Mail,
+                            title = strings.signInWithEmail,
+                            trailingText = if (userAccount.authMethod == AccountAuthMethod.EMAIL && userAccount.isSignedIn) "Bağlı" else null,
                             onClick = {
-                                action()
                                 scope.launch { drawerState.close() }
+                                viewModel.showAccountDialog(AccountSheetTab.EMAIL)
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.QrCode2,
+                            title = strings.signInWithPairingCode,
+                            trailingText = if (userAccount.authMethod == AccountAuthMethod.PAIRING_CODE && userAccount.isSignedIn) userAccount.pairingCode else null,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showAccountDialog(AccountSheetTab.PAIRING_CODE)
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.Devices,
+                            title = strings.pairedDevices,
+                            trailingText = "${pairedDevices.size}",
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showAccountDialog(AccountSheetTab.PAIRED_DEVICES)
+                            }
+                        )
+                        if (pairedDevices.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                pairedDevices.forEach { device ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                scope.launch { drawerState.close() }
+                                                viewModel.showAccountDialog(AccountSheetTab.PAIRED_DEVICES)
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = if (device.deviceType.contains("TV", ignoreCase = true)) {
+                                                    Icons.Default.Tv
+                                                } else {
+                                                    Icons.Default.PhoneAndroid
+                                                },
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = device.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (device.isCurrentDevice) {
+                                                Text(
+                                                    text = "Bu Cihaz",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. LİSTEM KUTUCUĞU
+                    DrawerSectionCard(
+                        icon = Icons.Default.Bookmark,
+                        title = strings.myList,
+                        trailingText = "${savedItems.size + favoriteItems.size + downloadedItems.size}",
+                        expanded = expandedDrawerSection == "my_list",
+                        onToggle = {
+                            expandedDrawerSection = if (expandedDrawerSection == "my_list") null else "my_list"
+                        }
+                    ) {
+                        DrawerSubItem(
+                            icon = Icons.Default.BookmarkBorder,
+                            title = strings.savedItems,
+                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.SAVED,
+                            trailingText = if (savedItems.isNotEmpty()) "${savedItems.size}" else null,
+                            onClick = {
+                                viewModel.openMyListSection(MyListSection.SAVED)
+                                scope.launch { drawerState.close() }
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.FavoriteBorder,
+                            title = strings.favorites,
+                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.FAVORITES,
+                            trailingText = if (favoriteItems.isNotEmpty()) "${favoriteItems.size}" else null,
+                            onClick = {
+                                viewModel.openMyListSection(MyListSection.FAVORITES)
+                                scope.launch { drawerState.close() }
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.FileDownload,
+                            title = strings.downloads,
+                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.DOWNLOADS,
+                            trailingText = if (downloadedItems.isNotEmpty()) "${downloadedItems.size}" else null,
+                            onClick = {
+                                viewModel.openMyListSection(MyListSection.DOWNLOADS)
+                                scope.launch { drawerState.close() }
+                            }
+                        )
+                    }
+
+                    // 3. OYNATMA KUTUCUĞU
+                    DrawerSectionCard(
+                        icon = Icons.Default.PlayCircle,
+                        title = strings.playback,
+                        expanded = expandedDrawerSection == "playback",
+                        onToggle = {
+                            expandedDrawerSection = if (expandedDrawerSection == "playback") null else "playback"
+                        }
+                    ) {
+                        DrawerSubItem(
+                            icon = Icons.Default.Link,
+                            title = strings.sourceSelection,
+                            trailingText = if (playbackSettings.sourceSelectionMode == SourceSelectionMode.AUTOMATIC) {
+                                strings.automatic
+                            } else {
+                                "Son bağlantı"
                             },
-                            icon = {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = title,
-                                    tint = if (activeMainTab == title) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showPlaybackSettingsDialog("source")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.SkipNext,
+                            title = strings.upNext,
+                            trailingText = if (playbackSettings.autoPlayNextEpisode) "Açık" else "Kapalı",
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showPlaybackSettingsDialog("next")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.FastForward,
+                            title = strings.skipIntrosCredits,
+                            trailingText = if (playbackSettings.skipIntrosAndCredits) "Açık" else "Kapalı",
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showPlaybackSettingsDialog("skip")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.HighQuality,
+                            title = strings.video,
+                            trailingText = when (playbackSettings.videoQuality) {
+                                VideoQualityPreference.AUTO -> strings.automatic
+                                VideoQualityPreference.HIGHEST -> "Yüksek"
+                                VideoQualityPreference.LOW -> strings.lowQuality
                             },
-                            label = { Text(text = title) },
-                            colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                                unselectedContainerColor = Color.Transparent,
-                            ),
-                            modifier = Modifier.padding(bottom = 8.dp)
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showPlaybackSettingsDialog("video")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.Audiotrack,
+                            title = strings.audio,
+                            trailingText = if (playbackSettings.preferredAudioLanguage == AudioLanguagePreference.TURKISH) {
+                                strings.turkish
+                            } else {
+                                strings.original
+                            },
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showPlaybackSettingsDialog("audio")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.Subtitles,
+                            title = strings.subtitle,
+                            trailingText = if (playbackSettings.preferredSubtitleLanguage == SubtitleLanguagePreference.TURKISH) {
+                                strings.turkish
+                            } else {
+                                strings.original
+                            },
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showPlaybackSettingsDialog("subtitle")
+                            }
+                        )
+                    }
+
+                    // 4. KAYNAK KUTUCUĞU
+                    DrawerSectionCard(
+                        icon = Icons.Default.Extension,
+                        title = strings.source,
+                        expanded = expandedDrawerSection == "source",
+                        onToggle = {
+                            expandedDrawerSection = if (expandedDrawerSection == "source") null else "source"
+                        }
+                    ) {
+                        DrawerSubItem(
+                            icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                            title = strings.contentEntry,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                onOpenSourceDialog()
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.Extension,
+                            title = strings.siteSources,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                onOpenProviderManager()
+                            }
+                        )
+                    }
+
+                    // 5. AYARLAR KUTUCUĞU
+                    DrawerSectionCard(
+                        icon = Icons.Default.Settings,
+                        title = strings.settings,
+                        expanded = expandedDrawerSection == "settings",
+                        onToggle = {
+                            expandedDrawerSection = if (expandedDrawerSection == "settings") null else "settings"
+                        }
+                    ) {
+                        DrawerSubItem(
+                            icon = Icons.Default.Palette,
+                            title = strings.theme,
+                            trailingText = when (appSettings.themeMode) {
+                                AppThemeMode.DARK -> "Koyu"
+                                AppThemeMode.AMOLED -> "AMOLED"
+                                AppThemeMode.LIGHT -> "Açık"
+                                AppThemeMode.SYSTEM -> "Sistem"
+                            },
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showAppSettingsDialog("theme")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.Language,
+                            title = strings.appLanguage,
+                            trailingText = when (appSettings.language) {
+                                AppLanguage.TURKISH -> "TR"
+                                AppLanguage.ENGLISH -> "EN"
+                                AppLanguage.SYSTEM -> "Sistem"
+                            },
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showAppSettingsDialog("language")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.ScreenRotation,
+                            title = strings.screenOrientation,
+                            trailingText = when (appSettings.orientationMode) {
+                                AppOrientationMode.PORTRAIT -> strings.orientationPortrait
+                                AppOrientationMode.LANDSCAPE -> strings.orientationLandscape
+                                AppOrientationMode.AUTO -> strings.orientationAuto
+                            },
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showAppSettingsDialog("orientation")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.AutoAwesome,
+                            title = strings.splashAnimation,
+                            trailingText = if (appSettings.showSplashAnimation) {
+                                strings.enabledLabel
+                            } else {
+                                strings.disabledLabel
+                            },
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showAppSettingsDialog("splash")
+                            }
+                        )
+                        val drawerUpdateState by viewModel.appUpdateState.collectAsState()
+                        DrawerSubItem(
+                            icon = Icons.Default.SystemUpdate,
+                            title = strings.appUpdate,
+                            trailingText = when (drawerUpdateState) {
+                                is AppUpdateState.Available,
+                                is AppUpdateState.ReadyToInstall -> "Yeni!"
+                                is AppUpdateState.Downloading -> "İniyor..."
+                                else -> "v${BuildConfig.VERSION_NAME}"
+                            },
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showAppSettingsDialog("update")
+                            }
                         )
                     }
                 }
@@ -173,20 +621,74 @@ fun HomeScreen(
         // Main Content Area
         Scaffold(
             topBar = {
-                TopAppBar(
-                    title = { Text(activeMainTab, fontWeight = FontWeight.Bold) },
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Menü")
+                val searchPlaceholder = when {
+                    isMyListView -> strings.searchInListPlaceholder
+                    activeBottomTab == BottomNavTab.MOVIES -> "Film ara..."
+                    activeBottomTab == BottomNavTab.SERIES -> "Dizi ara..."
+                    activeBottomTab == BottomNavTab.LIVE_TV -> "Canlı TV kanalı ara..."
+                    activeBottomTab == BottomNavTab.PLATFORMS -> {
+                        selectedPlatform?.let { "${it.name} içinde ara..." } ?: "Platform ara..."
+                    }
+                    else -> strings.searchPlaceholder
+                }
+                FalconTopHeaderBar(
+                    searchQuery = searchQuery,
+                    searchPlaceholder = searchPlaceholder,
+                    isMyListActive = isMyListView,
+                    savedCount = savedItems.size,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onSearchQueryChanged = onSearchQueryChanged,
+                    onToggleMyList = {
+                        if (isMyListView) {
+                            viewModel.selectBottomTab(BottomNavTab.HOME)
+                        } else {
+                            viewModel.openMyListSection(MyListSection.SAVED)
                         }
-                    },
-                    actions = {
-                        IconButton(onClick = { viewModel.setFolderViewMode(!isFolderViewMode) }) {
-                            Icon(if (isFolderViewMode) Icons.Default.GridView else Icons.Default.Folder, contentDescription = "Görünüm")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    }
                 )
+            },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp
+                ) {
+                    val navItems = listOf(
+                        Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
+                        Triple(BottomNavTab.MOVIES, strings.navMovies, Icons.Default.Movie),
+                        Triple(BottomNavTab.SERIES, strings.navSeries, Icons.Default.VideoLibrary),
+                        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
+                        Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps)
+                    )
+                    navItems.forEach { (tab, label, icon) ->
+                        val isSelected = !isMyListView && activeBottomTab == tab
+                        NavigationBarItem(
+                            selected = isSelected,
+                            onClick = { viewModel.selectBottomTab(tab) },
+                            icon = {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                    }
+                }
             },
             containerColor = MaterialTheme.colorScheme.background
         ) { innerPadding ->
@@ -196,81 +698,245 @@ fun HomeScreen(
                     .padding(innerPadding)
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Active Provider / Folder Banner
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clickable { onOpenProviderManager() },
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    // Active Provider / Folder Banner (only when searching or browsing a folder)
+                    if (!isMyListView && activeBottomTab == BottomNavTab.HOME && (searchQuery.isNotBlank() || activeFolder != null)) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clickable { onOpenProviderManager() },
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(8.dp)
-                                ) {}
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (activeFolder != null) "Klasör: $activeFolder" else "Kaynak: ${activeProvider?.name ?: "Tümü (Seçiniz)"}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            if (activeFolder != null) {
-                                TextButton(
-                                    onClick = { viewModel.setActiveFolder(null) },
-                                    contentPadding = PaddingValues(0.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Klasörden Çık",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.primary
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(8.dp)
+                                    ) {}
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (activeFolder != null) "Klasör: $activeFolder" else "Arama Kaynağı: ${activeProvider?.name ?: "TMDb"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        fontWeight = FontWeight.SemiBold
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Klasörden Çık", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                 }
-                            } else {
-                                Text(
-                                    text = if (isFolderViewMode) "Klasör Modu" else "Tüm Liste",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
+
+                                if (activeFolder != null) {
+                                    TextButton(
+                                        onClick = { viewModel.setActiveFolder(null) },
+                                        contentPadding = PaddingValues(0.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Klasörden Çık",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Klasörden Çık", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Kaynak Değiştir",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Search Bar
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChanged,
-                        placeholder = { Text("Kanal, film veya klasör ara...", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.surfaceVariant,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
+                    // My List 3-section switcher (Kaydettiklerim / Favorilerim / İndirdiklerim)
+                    if (isMyListView) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = activeMyListSection == MyListSection.SAVED,
+                                onClick = { viewModel.setActiveMyListSection(MyListSection.SAVED) },
+                                label = { Text("${strings.savedItems} (${savedItems.size})", fontSize = 11.sp, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = Color.White
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = activeMyListSection == MyListSection.FAVORITES,
+                                onClick = { viewModel.setActiveMyListSection(MyListSection.FAVORITES) },
+                                label = { Text("${strings.favorites} (${favoriteItems.size})", fontSize = 11.sp, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = Color.White
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = activeMyListSection == MyListSection.DOWNLOADS,
+                                onClick = { viewModel.setActiveMyListSection(MyListSection.DOWNLOADS) },
+                                label = { Text("${strings.downloads} (${downloadedItems.size})", fontSize = 11.sp, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = Color.White
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
 
+                    // Dedicated Downloads View (Listem -> İndirdiklerim)
+                    if (isMyListView && activeMyListSection == MyListSection.DOWNLOADS) {
+                        val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
+                        val filteredDownloads = remember(downloadedItems, normSearch) {
+                            if (normSearch.isBlank()) downloadedItems
+                            else downloadedItems.filter {
+                                ProviderContentMatcher.normalizeForFilter(it.title).contains(normSearch) ||
+                                    ProviderContentMatcher.normalizeForFilter(it.episodeTitle).contains(normSearch)
+                            }
+                        }
+                        if (filteredDownloads.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (searchQuery.isBlank()) {
+                                        "Henüz indirilmiş içerik yok.\nHerhangi bir film veya dizi detay ekranındaki \"İndir\" butonuna dokunarak ekleyebilirsiniz."
+                                    } else {
+                                        "\"${searchQuery.trim()}\" için indirilenlerde sonuç bulunamadı."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                itemsIndexed(
+                                    filteredDownloads,
+                                    key = { idx, dl -> "${idx}_${dl.id}" }
+                                ) { _, dlItem ->
+                                    DownloadedItemCard(
+                                        item = dlItem,
+                                        onClick = { viewModel.openDownloadedItem(dlItem) },
+                                        onDelete = { viewModel.removeDownloadedItem(dlItem.id) }
+                                    )
+                                }
+                            }
+                        }
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.MOVIES) {
+                        GenrePosterTabContent(
+                            genres = viewModel.movieGenres,
+                            selectedGenreId = selectedMovieGenreId,
+                            catalogState = movieGenreState,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            emptyLabel = "Bu türde film bulunamadı.",
+                            onSelectGenre = { viewModel.selectMovieGenre(it) },
+                            onRetry = { viewModel.loadMoviesForGenre(selectedMovieGenreId) },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.SERIES) {
+                        GenrePosterTabContent(
+                            genres = viewModel.seriesGenres,
+                            selectedGenreId = selectedSeriesGenreId,
+                            catalogState = seriesGenreState,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            emptyLabel = "Bu türde dizi bulunamadı.",
+                            onSelectGenre = { viewModel.selectSeriesGenre(it) },
+                            onRetry = { viewModel.loadSeriesForGenre(selectedSeriesGenreId) },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.LIVE_TV) {
+                        LiveTvTabContent(
+                            categories = viewModel.liveTvCategories,
+                            selectedCategory = selectedLiveTvCategory,
+                            channels = liveTvChannels,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            onSelectCategory = { viewModel.selectLiveTvCategory(it) },
+                            onPlayChannel = { viewModel.playLiveTvChannel(it) },
+                            onToggleFavorite = onToggleFavorite
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
+                        PlatformsTabContent(
+                            categories = viewModel.platformCategories,
+                            selectedCategory = selectedPlatformCategory,
+                            orderedPlatforms = orderedPlatforms,
+                            selectedPlatform = selectedPlatform,
+                            platformContentState = platformContentState,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            onSelectCategory = { viewModel.selectPlatformCategory(it) },
+                            onMovePlatform = { fromId, toId -> viewModel.movePlatformById(fromId, toId) },
+                            onSelectPlatform = { viewModel.selectPlatform(it) },
+                            onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.HOME && searchQuery.isBlank() && activeFolder == null && selectedCategory == "Tümü") {
+                        val providerItems = (catalogState as? CatalogUiState.Success)?.items.orEmpty()
+                        HomeShowcaseFeed(
+                            heroItems = heroBannerItems,
+                            continueWatchingItems = continueWatchingItems,
+                            featuredMovies = homeFeaturedMovies,
+                            featuredSeries = homeFeaturedSeries,
+                            liveTvChannels = liveTvChannels,
+                            orderedPlatforms = orderedPlatforms,
+                            selectedHomePlatform = homeSelectedPlatform,
+                            homePlatformItems = homePlatformItems,
+                            isHomePlatformLoading = isHomePlatformLoading,
+                            activeProvider = activeProvider,
+                            providerCatalogItems = providerItems,
+                            favoriteKeySet = favoriteKeySet,
+                            savedKeySet = savedKeySet,
+                            onPlayHeroNow = { viewModel.quickPlayHeroItem(it) },
+                            onOpenHeroDetails = { onContentItemSelected(it.toContentItem()) },
+                            onToggleSaveHero = { viewModel.toggleSavedItem(it.toContentItem()) },
+                            onResumeWatchProgress = onResumeWatchProgress,
+                            onRemoveContinueWatching = onRemoveContinueWatching,
+                            onOpenMoviesTab = { viewModel.selectBottomTab(BottomNavTab.MOVIES) },
+                            onOpenSeriesTab = { viewModel.selectBottomTab(BottomNavTab.SERIES) },
+                            onOpenLiveTvTab = { viewModel.selectBottomTab(BottomNavTab.LIVE_TV) },
+                            onOpenPlatformsTab = { viewModel.selectBottomTab(BottomNavTab.PLATFORMS) },
+                            onSelectHomePlatform = { viewModel.selectHomePlatform(it) },
+                            onPlayLiveTvChannel = { viewModel.playLiveTvChannel(it) },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite,
+                            onOpenProviderManager = onOpenProviderManager
+                        )
+                    } else {
                     // Catalog State Processing
-                    when (catalogState) {
+                    val myListSourceItems = when (activeMyListSection) {
+                        MyListSection.SAVED -> savedItems
+                        MyListSection.FAVORITES -> favoriteItems
+                        MyListSection.DOWNLOADS -> emptyList()
+                    }
+                    val effectiveCatalogState = if (isMyListView) {
+                        CatalogUiState.Success(myListSourceItems)
+                    } else {
+                        catalogState
+                    }
+                    when (effectiveCatalogState) {
                         is CatalogUiState.Loading -> {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
@@ -312,14 +978,20 @@ fun HomeScreen(
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
                                         Text(
-                                            text = catalogState.message,
+                                            text = effectiveCatalogState.message,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(modifier = Modifier.height(16.dp))
                                         Row {
                                             Button(
-                                                onClick = onRefresh,
+                                                onClick = {
+                                                    if (searchQuery.isNotBlank()) {
+                                                        onSearchQueryChanged(searchQuery)
+                                                    } else {
+                                                        onRefresh()
+                                                    }
+                                                },
                                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                                             ) {
                                                 Text("Yeniden Dene")
@@ -334,11 +1006,11 @@ fun HomeScreen(
                             }
                         }
                         is CatalogUiState.Success -> {
-                            val allItems = if (selectedCategory == "❤️ Favori") favoriteItems else catalogState.items
+                            val allItems = if (isMyListView) myListSourceItems else effectiveCatalogState.items
 
                             // FILTER BY MAIN TAB (Live TV vs Movie vs Series) using keywords/heuristics based on category names
-                            val mainTabItems = remember(allItems, activeMainTab) {
-                                if (activeMainTab == "Tümü" || selectedCategory == "❤️ Favori") {
+                            val mainTabItems = remember(allItems, activeMainTab, isMyListView) {
+                                if (activeMainTab == "Tümü" || isMyListView) {
                                     allItems
                                 } else {
                                     allItems.filter { item ->
@@ -354,58 +1026,97 @@ fun HomeScreen(
                             }
 
                             // DYNAMICALLY EXTRACT ALL UNIQUE CATEGORIES / FOLDERS FROM CURRENT TAB ITEMS
-                            val dynamicCategories = remember(mainTabItems) {
-                                val cats = mutableListOf("Tümü", "❤️ Favori")
+                            val dynamicCategories = remember(mainTabItems, activeMainTab) {
+                                val cats = if (activeMainTab == "Listem") {
+                                    mutableListOf("Tümü")
+                                } else {
+                                    mutableListOf("Tümü", "❤️ Listem")
+                                }
                                 val uniqueCats = mainTabItems.map { it.category.ifBlank { "Genel" } }.distinct()
                                 cats.addAll(uniqueCats)
                                 cats
                             }
 
+                            val effectiveSelectedCategory = if (selectedCategory in dynamicCategories) {
+                                selectedCategory
+                            } else {
+                                "Tümü"
+                            }
+
                             // Category Pills Row
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(dynamicCategories) { cat ->
-                                    val isSelected = (cat == selectedCategory && activeFolder == null)
-                                    FilterChip(
-                                        selected = isSelected,
-                                        onClick = {
-                                            viewModel.setSelectedCategory(cat)
-                                        },
-                                        label = { Text(cat, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                            selectedLabelColor = Color.White
-                                        ),
-                                        shape = RoundedCornerShape(20.dp)
-                                    )
+                            if (!isMyListView || dynamicCategories.size > 1) {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(dynamicCategories) { cat ->
+                                        val isSelected = (cat == effectiveSelectedCategory && activeFolder == null)
+                                        FilterChip(
+                                            selected = isSelected,
+                                            onClick = {
+                                                if (cat == "❤️ Listem") {
+                                                    val targetSection = if (savedItems.isNotEmpty() || favoriteItems.isEmpty()) {
+                                                        MyListSection.SAVED
+                                                    } else {
+                                                        MyListSection.FAVORITES
+                                                    }
+                                                    viewModel.openMyListSection(targetSection)
+                                                } else {
+                                                    viewModel.setSelectedCategory(cat)
+                                                }
+                                            },
+                                            label = { Text(cat, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                                selectedLabelColor = Color.White
+                                            ),
+                                            shape = RoundedCornerShape(20.dp)
+                                        )
+                                    }
                                 }
                             }
 
-                            // TURKISH CASE-INSENSITIVE SEARCH & FILTERING LOGIC
-                            val trLocale = Locale.forLanguageTag("tr-TR")
-                            val normSearch = searchQuery.trim().lowercase(trLocale)
+                            // LOCALE-SAFE SEARCH & FILTERING LOGIC
+                            val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
 
-                            val filteredItems = mainTabItems.filter { item ->
-                                val currentCat = item.category.ifBlank { "Genel" }
-                                val matchesFolder = if (activeFolder != null) currentCat.equals(activeFolder, ignoreCase = true)
-                                else if (selectedCategory == "Tümü" || selectedCategory == "❤️ Favori") true
-                                else currentCat.equals(selectedCategory, ignoreCase = true)
+                            val filteredItems = remember(
+                                mainTabItems,
+                                activeFolder,
+                                effectiveSelectedCategory,
+                                normSearch,
+                                isRemoteSearchResult,
+                                isMyListView
+                            ) {
+                                val matched = mainTabItems.filter { item ->
+                                    val currentCat = item.category.ifBlank { "Genel" }
+                                    val matchesFolder = if (activeFolder != null) currentCat.equals(activeFolder, ignoreCase = true)
+                                    else if (effectiveSelectedCategory == "Tümü" || effectiveSelectedCategory == "❤️ Listem") true
+                                    else currentCat.equals(effectiveSelectedCategory, ignoreCase = true)
 
-                                val matchesSearch = if (normSearch.isBlank()) true else {
-                                    item.title.lowercase(trLocale).contains(normSearch) ||
-                                    currentCat.lowercase(trLocale).contains(normSearch)
+                                    val matchesSearch = if (normSearch.isBlank() || (isRemoteSearchResult && !isMyListView)) true else {
+                                        ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
+                                        ProviderContentMatcher.normalizeForFilter(currentCat).contains(normSearch)
+                                    }
+
+                                    if (normSearch.isNotBlank() && (!isRemoteSearchResult || isMyListView)) matchesSearch else (matchesFolder && matchesSearch)
                                 }
-
-                                if (normSearch.isNotBlank()) matchesSearch else (matchesFolder && matchesSearch)
+                                // Arama veya düz ızgara görünümünde aynı içeriğin birden fazla kategoriden tekrar etmesini önle
+                                if (normSearch.isNotBlank() || activeFolder != null || effectiveSelectedCategory != "Tümü" || activeMainTab != "Tümü") {
+                                    matched.distinctBy { item ->
+                                        item.detailUrl.trim().lowercase().ifBlank {
+                                            "${item.title.trim().lowercase()}_${item.category.trim().lowercase()}"
+                                        }
+                                    }
+                                } else {
+                                    matched
+                                }
                             }
 
                             // FOLDER GRID VIEW MODE
-                            if (isFolderViewMode && activeFolder == null && searchQuery.isBlank() && selectedCategory != "❤️ Favori") {
+                            if (isFolderViewMode && activeFolder == null && searchQuery.isBlank() && !isMyListView) {
                                 val foldersList = remember(mainTabItems) {
                                     mainTabItems.groupBy { it.category.ifBlank { "Genel" } }
                                 }
@@ -439,12 +1150,24 @@ fun HomeScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (selectedCategory == "❤️ Favori") "Henüz favorilere eklenmiş kanal/film yok." else "Aramanıza uygun yayın bulunamadı.",
+                                            text = when {
+                                                isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.SAVED ->
+                                                    "Kaydettiklerim listeniz henüz boş.\nİçerik detay ekranındaki \"Kaydet\" butonuna dokunarak ekleyebilirsiniz."
+                                                isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.FAVORITES ->
+                                                    "Favorilerim listeniz henüz boş.\nPosterlerdeki veya detay ekranındaki kalp butonuna dokunarak ekleyebilirsiniz."
+                                                isMyListView ->
+                                                    "\"${searchQuery.trim()}\" için listenizde sonuç bulunamadı."
+                                                searchQuery.isNotBlank() -> {
+                                                    val scopeLabel = activeProvider?.name?.let { "$it üzerinde " } ?: ""
+                                                    "\"${searchQuery.trim()}\" için ${scopeLabel}sonuç bulunamadı."
+                                                }
+                                                else -> "Aramanıza uygun yayın bulunamadı."
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                } else if (activeMainTab == "Tümü" && searchQuery.isBlank() && selectedCategory == "Tümü") {
+                                } else if (activeMainTab == "Tümü" && searchQuery.isBlank() && effectiveSelectedCategory == "Tümü") {
                                     // NETFLIX STYLE HORIZONTAL ROWS
                                     val groupedItems = remember(filteredItems) {
                                         filteredItems.groupBy { it.category.ifBlank { "Genel" } }
@@ -480,10 +1203,10 @@ fun HomeScreen(
                                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
-                                                    items(
+                                                    itemsIndexed(
                                                         continueWatchingItems,
-                                                        key = { "cw_${it.contentKey}_${it.episodeKey}" }
-                                                    ) { progress ->
+                                                        key = { idx, it -> "cw_${idx}_${it.contentKey}_${it.episodeKey}" }
+                                                    ) { _, progress ->
                                                         ContinueWatchingCard(
                                                             progress = progress,
                                                             onClick = { onResumeWatchProgress(progress) },
@@ -528,8 +1251,11 @@ fun HomeScreen(
                                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                                 ) {
-                                                    items(catItems, key = { it.detailUrl + it.title }) { item ->
-                                                        val isFav = favoriteItems.any { it.detailUrl == item.detailUrl }
+                                                    itemsIndexed(
+                                                        catItems,
+                                                        key = { idx, item -> "cat_${idx}_${item.detailUrl}_${item.title}" }
+                                                    ) { _, item ->
+                                                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                                                         val isTv = item.category.lowercase().contains("tv") || item.category.lowercase().contains("canlı") || item.category.lowercase().contains("haber") || item.category.lowercase().contains("spor") || item.category.lowercase().contains("belgesel") || item.category.lowercase().contains("çocuk") || item.category.lowercase().contains("ulusal")
                                                         if (isTv) {
                                                             ChannelCard(
@@ -561,8 +1287,11 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(18.dp)
                                     ) {
-                                        items(filteredItems, key = { it.detailUrl + it.title }) { item ->
-                                            val isFav = favoriteItems.any { it.detailUrl == item.detailUrl }
+                                        itemsIndexed(
+                                            filteredItems,
+                                            key = { idx, item -> "grid_${idx}_${item.detailUrl}_${item.title}" }
+                                        ) { _, item ->
+                                            val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                                             val isTv = activeMainTab == "Canlı TV" || item.category.lowercase().contains("tv") || item.category.lowercase().contains("canlı") || item.category.lowercase().contains("haber") || item.category.lowercase().contains("spor") || item.category.lowercase().contains("belgesel") || item.category.lowercase().contains("çocuk") || item.category.lowercase().contains("ulusal")
                                             if (isTv) {
                                                 ChannelCard(
@@ -587,40 +1316,14 @@ fun HomeScreen(
                             }
                         }
                     }
+                    }
                 }
 
-                // Stream / Detail Loading Overlay
+                // Stream / Detail Loading Overlay (Hafif GPU Falcon animasyonu)
                 if (isLoadingDetail || isExtractingStream) {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = Color.Black.copy(alpha = 0.7f)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surface
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = CardDefaults.cardElevation(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(24.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(36.dp),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(modifier = Modifier.width(16.dp))
-                                    Text(
-                                        if (isLoadingDetail) "Kanal yükleniyor..." else "Video bağlantısı ayıklanıyor...",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    FalconLoadingOverlay(
+                        message = if (isLoadingDetail) "İçerik yükleniyor..." else "Video bağlantısı ayıklanıyor..."
+                    )
                 }
 
                 // Error Dialog
@@ -873,7 +1576,7 @@ fun FalconPosterCard(
             fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = Color.White
+            color = MaterialTheme.colorScheme.onBackground
         )
 
         Text(
@@ -1042,5 +1745,270 @@ fun ContinueWatchingCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun DrawerSectionCard(
+    icon: ImageVector,
+    title: String,
+    trailingText: String? = null,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (expanded) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (expanded) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onToggle() }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!trailingText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
+                        Text(
+                            text = trailingText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerSubItem(
+    icon: ImageVector,
+    title: String,
+    selected: Boolean = false,
+    trailingText: String? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!trailingText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = trailingText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadedItemCard(
+    item: DownloadedItem,
+    onClick: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(64.dp)
+                    .height(90.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                if (item.posterUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = item.posterUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.FileDownload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (item.episodeCode.isNotBlank() || item.episodeTitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = listOf(item.episodeCode, item.episodeTitle)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = "İndirildi",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = item.qualityLabel,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (item.year.isNotBlank()) {
+                        Text(
+                            text = item.year,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Sil",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
     }
 }

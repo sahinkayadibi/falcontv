@@ -35,7 +35,8 @@ data class TmdbMovie(
     @SerializedName("poster_path") val posterPath: String?,
     @SerializedName("backdrop_path") val backdropPath: String?,
     @SerializedName("release_date") val releaseDate: String?,
-    @SerializedName("vote_average") val voteAverage: Double
+    @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -55,7 +56,8 @@ data class TmdbTvShow(
     @SerializedName("poster_path") val posterPath: String?,
     @SerializedName("backdrop_path") val backdropPath: String?,
     @SerializedName("first_air_date") val firstAirDate: String?,
-    @SerializedName("vote_average") val voteAverage: Double
+    @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -177,4 +179,17 @@ data class TmdbSearchResult(
     @SerializedName("vote_average") val voteAverage: Double?,
     @SerializedName("release_date") val releaseDate: String?,
     @SerializedName("first_air_date") val firstAirDate: String?
+)
+
+data class TmdbWatchProvider(
+    @SerializedName("provider_id") val providerId: Int,
+    @SerializedName("provider_name") val providerName: String?,
+    @SerializedName("logo_path") val logoPath: String?
+) {
+    val fullLogoUrl: String
+        get() = if (!logoPath.isNullOrBlank()) "https://image.tmdb.org/t/p/original$logoPath" else ""
+}
+
+data class TmdbWatchProvidersResponse(
+    @SerializedName("results") val results: List<TmdbWatchProvider>?
 )

@@ -5,24 +5,23 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Falcon Wings -->
+    <!-- Upper Swept Wing & Head -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,21 L22,37 L30,64 L54,78 L78,64 L86,37 Z" />
+        android:pathData="M27,31 C43,27 60,31 73,41 C78,45 82,49 84,52 C79,53 74,52 69,49 C64,46 56,43 47,44 L59,49 C50,49 40,46 31,42 Z" />
 
-    <!-- Head Cutout -->
-    <path
-        android:fillColor="#000000"
-        android:pathData="M54,19 L44,32 L54,41 L64,32 Z" />
-
-    <!-- Center Screen Frame Cutout -->
-    <path
-        android:fillColor="#000000"
-        android:pathData="M54,42 L72,51 L72,69 L54,78 L36,69 L36,51 Z" />
-
-    <!-- Play Symbol Core -->
+    <!-- Crest & Beak -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M48,50 L66,59 L48,68 Z" />
+        android:pathData="M35,44 C49,42 63,46 75,53 L83,54 C79,57 73,59 67,58 C61,57 54,54 46,55 L34,52 Z" />
 
+    <!-- Middle Wing Blade -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M29,56 C41,54 55,56 69,60 C60,66 49,71 37,74 L44,64 Z" />
+
+    <!-- Tail Sweep -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,76 C48,74 60,69 72,62 C64,71 52,79 34,82 Z" />
 </vector>

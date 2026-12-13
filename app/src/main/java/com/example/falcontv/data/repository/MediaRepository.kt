@@ -3,13 +3,19 @@ package com.example.falcontv.data.repository
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebSettings
+import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.MediaItem
+import com.example.falcontv.data.model.PairedDevice
+import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
+import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
@@ -176,6 +182,34 @@ class MediaRepository(
         return prefs.getStringSet("provider_disabled_keys", emptySet())?.toSet() ?: emptySet()
     }
 
+    private fun getDeletedProviderKeys(): Set<String> {
+        return prefs.getStringSet("provider_deleted_keys_v1", emptySet())?.toSet() ?: emptySet()
+    }
+
+    private fun getNameOverrides(): Map<String, String> {
+        val json = prefs.getString("provider_name_overrides_v1", null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            gson.fromJson<Map<String, String>>(json, type) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun saveNameOverrides(map: Map<String, String>) {
+        prefs.edit().putString("provider_name_overrides_v1", gson.toJson(map)).apply()
+    }
+
+    private fun resolveCanonicalProviderKey(provider: SiteProvider): String {
+        val directKey = providerKey(provider)
+        val nameOverrides = getNameOverrides()
+        if (nameOverrides.containsKey(directKey)) return directKey
+        val matchedOriginal = nameOverrides.entries.firstOrNull { (_, renamed) ->
+            renamed.equals(provider.name, ignoreCase = true)
+        }?.key
+        return matchedOriginal ?: directKey
+    }
+
     fun getCustomSiteProviders(): List<SiteProvider> {
         val json = prefs.getString("custom_site_providers_list", null) ?: return emptyList()
         return try {
@@ -193,11 +227,14 @@ class MediaRepository(
     }
 
     fun applyUserPreferencesToProvider(provider: SiteProvider): SiteProvider {
-        val key = providerKey(provider)
+        val key = resolveCanonicalProviderKey(provider)
         val overrides = getDomainOverrides()
+        val nameOverrides = getNameOverrides()
         val disabledKeys = getDisabledProviderKeys()
         val effectiveUrl = overrides[key] ?: provider.mainUrl
+        val effectiveName = nameOverrides[key]?.takeIf { it.isNotBlank() } ?: provider.name
         return provider.copy(
+            name = effectiveName,
             mainUrl = effectiveUrl,
             isEnabled = key !in disabledKeys
         )
@@ -205,16 +242,18 @@ class MediaRepository(
 
     fun getManagedSiteProviders(extraProviders: List<SiteProvider> = emptyList()): List<SiteProvider> {
         val seenKeys = linkedSetOf<String>()
+        val deletedKeys = getDeletedProviderKeys()
         val result = mutableListOf<SiteProvider>()
 
         fun addIfNew(raw: SiteProvider) {
+            val rawKey = resolveCanonicalProviderKey(raw)
+            if (rawKey in deletedKeys) return
             val configured = applyUserPreferencesToProvider(raw)
             val resolvedUrl = resolveProviderUrl(configured)
             if (SiteDomainHelper.isUnresolvedPluginBinaryUrl(resolvedUrl)) {
                 return
             }
-            val key = providerKey(configured)
-            if (seenKeys.add(key)) {
+            if (seenKeys.add(rawKey)) {
                 result.add(configured)
             }
         }
@@ -225,41 +264,82 @@ class MediaRepository(
         return result
     }
 
-    fun updateProviderDomain(provider: SiteProvider, userInput: String): SiteProvider? {
+    fun updateProviderDomain(
+        provider: SiteProvider,
+        userInput: String,
+        newName: String? = null
+    ): SiteProvider? {
         val currentEffective = resolveProviderUrl(provider)
-        val updatedUrl = SiteDomainHelper.applyDomainOrTldUpdate(currentEffective, userInput)
-            ?: return null
+        val trimmedInput = userInput.trim()
+        val updatedUrl = if (SiteDomainHelper.isDirectPlaylistUrl(trimmedInput) ||
+            trimmedInput.startsWith("http://", ignoreCase = true) && trimmedInput.endsWith(".json", ignoreCase = true) ||
+            trimmedInput.startsWith("https://", ignoreCase = true) && trimmedInput.endsWith(".json", ignoreCase = true)
+        ) {
+            trimmedInput
+        } else {
+            SiteDomainHelper.applyDomainOrTldUpdate(currentEffective, trimmedInput) ?: return null
+        }
+
+        val canonicalKey = resolveCanonicalProviderKey(provider)
+        val cleanNewName = newName?.trim()?.takeIf { it.isNotBlank() }
 
         if (provider.isCustom) {
             val customList = getCustomSiteProviders().toMutableList()
-            val idx = customList.indexOfFirst { it.id == provider.id || providerKey(it) == providerKey(provider) }
+            val idx = customList.indexOfFirst {
+                it.id == provider.id || resolveCanonicalProviderKey(it) == canonicalKey
+            }
             if (idx != -1) {
-                customList[idx] = customList[idx].copy(mainUrl = updatedUrl)
+                val updatedCustom = customList[idx].copy(
+                    name = cleanNewName ?: customList[idx].name,
+                    mainUrl = updatedUrl
+                )
+                customList[idx] = updatedCustom
                 saveCustomSiteProviders(customList)
+                val newKey = providerKey(updatedCustom)
+                val overrides = getDomainOverrides().toMutableMap()
+                overrides.remove(canonicalKey)
+                overrides[newKey] = updatedUrl
+                saveDomainOverrides(overrides)
+                return updatedCustom
             }
         }
 
         val overrides = getDomainOverrides().toMutableMap()
-        overrides[providerKey(provider)] = updatedUrl
+        overrides[canonicalKey] = updatedUrl
         saveDomainOverrides(overrides)
 
-        return provider.copy(mainUrl = updatedUrl)
+        if (cleanNewName != null) {
+            val nameOverrides = getNameOverrides().toMutableMap()
+            nameOverrides[canonicalKey] = cleanNewName
+            saveNameOverrides(nameOverrides)
+        }
+
+        return provider.copy(
+            name = cleanNewName ?: provider.name,
+            mainUrl = updatedUrl
+        )
     }
 
     fun resetProviderDomain(provider: SiteProvider) {
+        val key = resolveCanonicalProviderKey(provider)
         val overrides = getDomainOverrides().toMutableMap()
-        if (overrides.remove(providerKey(provider)) != null) {
+        if (overrides.remove(key) != null) {
             saveDomainOverrides(overrides)
+        }
+        val nameOverrides = getNameOverrides().toMutableMap()
+        if (nameOverrides.remove(key) != null) {
+            saveNameOverrides(nameOverrides)
         }
     }
 
     fun hasDomainOverride(provider: SiteProvider): Boolean {
         if (provider.isCustom) return false
-        return getDomainOverrides().containsKey(providerKey(provider))
+        val key = resolveCanonicalProviderKey(provider)
+        return getDomainOverrides().containsKey(key) || getNameOverrides().containsKey(key)
     }
 
     fun setProviderEnabled(provider: SiteProvider, enabled: Boolean) {
-        val key = providerKey(provider)
+        val key = resolveCanonicalProviderKey(provider)
         val disabled = getDisabledProviderKeys().toMutableSet()
         if (enabled) {
             disabled.remove(key)
@@ -310,24 +390,48 @@ class MediaRepository(
         if (disabled.remove(key)) {
             prefs.edit().putStringSet("provider_disabled_keys", disabled).apply()
         }
+        val deleted = getDeletedProviderKeys().toMutableSet()
+        if (deleted.remove(key)) {
+            prefs.edit().putStringSet("provider_deleted_keys_v1", deleted).apply()
+        }
         return newProvider
     }
 
-    fun removeCustomSiteProvider(provider: SiteProvider) {
-        val key = providerKey(provider)
-        val customList = getCustomSiteProviders().filterNot {
-            it.id == provider.id || providerKey(it) == key
+    fun removeSiteProvider(provider: SiteProvider) {
+        val key = resolveCanonicalProviderKey(provider)
+        if (provider.isCustom) {
+            val customList = getCustomSiteProviders().filterNot {
+                it.id == provider.id || providerKey(it) == key
+            }
+            saveCustomSiteProviders(customList)
+        } else {
+            val deleted = getDeletedProviderKeys().toMutableSet()
+            deleted.add(key)
+            prefs.edit().putStringSet("provider_deleted_keys_v1", deleted).apply()
         }
-        saveCustomSiteProviders(customList)
 
         val overrides = getDomainOverrides().toMutableMap()
         if (overrides.remove(key) != null) {
             saveDomainOverrides(overrides)
         }
+        val nameOverrides = getNameOverrides().toMutableMap()
+        if (nameOverrides.remove(key) != null) {
+            saveNameOverrides(nameOverrides)
+        }
         val disabled = getDisabledProviderKeys().toMutableSet()
         if (disabled.remove(key)) {
             prefs.edit().putStringSet("provider_disabled_keys", disabled).apply()
         }
+    }
+
+    fun removeCustomSiteProvider(provider: SiteProvider) {
+        removeSiteProvider(provider)
+    }
+
+    fun getDeletedProvidersCount(): Int = getDeletedProviderKeys().size
+
+    fun restoreDeletedSiteProviders() {
+        prefs.edit().remove("provider_deleted_keys_v1").apply()
     }
 
     private fun adoptRedirectedDomain(requestedOrigin: String, finalOrigin: String) {
@@ -430,14 +534,18 @@ class MediaRepository(
 
     fun toggleFavorite(item: ContentItem): Boolean {
         val current = getFavoriteItems().toMutableList()
-        val existingIndex = current.indexOfFirst { it.detailUrl == item.detailUrl }
+        val targetKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+        val existingIndex = current.indexOfFirst {
+            it.detailUrl == item.detailUrl ||
+                (targetKey.isNotBlank() && WatchProgressHelper.extractContentKey(it.detailUrl) == targetKey)
+        }
         val isNowFavorite: Boolean
 
         if (existingIndex != -1) {
             current.removeAt(existingIndex)
             isNowFavorite = false
         } else {
-            current.add(item)
+            current.add(0, item)
             isNowFavorite = true
         }
 
@@ -446,7 +554,182 @@ class MediaRepository(
     }
 
     fun isFavorite(detailUrl: String): Boolean {
-        return getFavoriteItems().any { it.detailUrl == detailUrl }
+        val targetKey = WatchProgressHelper.extractContentKey(detailUrl)
+        return getFavoriteItems().any {
+            it.detailUrl == detailUrl ||
+                (targetKey.isNotBlank() && WatchProgressHelper.extractContentKey(it.detailUrl) == targetKey)
+        }
+    }
+
+    // --- SAVED ITEMS (KAYDETTİKLERİM) ---
+
+    fun getSavedItems(): List<ContentItem> {
+        val json = prefs.getString("saved_items_list_v1", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<ContentItem>>() {}.type
+            gson.fromJson<List<ContentItem>>(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun toggleSavedItem(item: ContentItem): Boolean {
+        val current = getSavedItems().toMutableList()
+        val targetKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+        val existingIndex = current.indexOfFirst {
+            it.detailUrl == item.detailUrl ||
+                (targetKey.isNotBlank() && WatchProgressHelper.extractContentKey(it.detailUrl) == targetKey)
+        }
+        val isNowSaved: Boolean
+        if (existingIndex != -1) {
+            current.removeAt(existingIndex)
+            isNowSaved = false
+        } else {
+            current.add(0, item)
+            isNowSaved = true
+        }
+        prefs.edit().putString("saved_items_list_v1", gson.toJson(current)).apply()
+        return isNowSaved
+    }
+
+    // --- DOWNLOADED ITEMS (İNDİRDİKLERİM) ---
+
+    fun getDownloadedItems(): List<DownloadedItem> {
+        val json = prefs.getString("downloaded_items_list_v1", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<DownloadedItem>>() {}.type
+            (gson.fromJson<List<DownloadedItem>>(json, type) ?: emptyList())
+                .sortedByDescending { it.downloadedAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addOrUpdateDownload(item: DownloadedItem): Boolean {
+        val current = getDownloadedItems().toMutableList()
+        val targetKey = WatchProgressHelper.extractContentKey(item.episodeUrl, item.detailUrl)
+        val existingIndex = current.indexOfFirst {
+            it.id == item.id ||
+                (targetKey.isNotBlank() && WatchProgressHelper.extractContentKey(it.episodeUrl, it.detailUrl) == targetKey)
+        }
+        val isNew = existingIndex == -1
+        if (existingIndex != -1) {
+            current[existingIndex] = item
+        } else {
+            current.add(0, item)
+        }
+        prefs.edit().putString("downloaded_items_list_v1", gson.toJson(current)).apply()
+        return isNew
+    }
+
+    fun removeDownloadedItem(id: String) {
+        val updated = getDownloadedItems().filterNot { it.id == id }
+        prefs.edit().putString("downloaded_items_list_v1", gson.toJson(updated)).apply()
+    }
+
+    // --- ACCOUNT (HESAP) ---
+
+    fun getUserAccount(): UserAccount {
+        val json = prefs.getString("user_account_v1", null) ?: return UserAccount()
+        return try {
+            gson.fromJson(json, UserAccount::class.java) ?: UserAccount()
+        } catch (_: Exception) {
+            UserAccount()
+        }
+    }
+
+    fun saveUserAccount(account: UserAccount) {
+        prefs.edit().putString("user_account_v1", gson.toJson(account)).apply()
+    }
+
+    fun clearUserAccount() {
+        prefs.edit().remove("user_account_v1").apply()
+    }
+
+    // --- PAIRED DEVICES (EŞLEŞTİRİLMİŞ CİHAZLAR) ---
+
+    fun getPairedDevices(): List<PairedDevice> {
+        val json = prefs.getString("paired_devices_list_v1", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<PairedDevice>>() {}.type
+            gson.fromJson(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addOrUpdatePairedDevice(device: PairedDevice) {
+        val current = getPairedDevices().toMutableList()
+        val idx = current.indexOfFirst {
+            it.id == device.id ||
+                (device.pairingCode.isNotBlank() && it.pairingCode.equals(device.pairingCode, ignoreCase = true))
+        }
+        if (idx >= 0) {
+            current[idx] = device
+        } else {
+            current.add(0, device)
+        }
+        prefs.edit().putString("paired_devices_list_v1", gson.toJson(current)).apply()
+    }
+
+    fun removePairedDevice(deviceId: String) {
+        val updated = getPairedDevices().filterNot { it.id == deviceId }
+        prefs.edit().putString("paired_devices_list_v1", gson.toJson(updated)).apply()
+    }
+
+    // --- PLAYBACK SETTINGS (OYNATMA AYARLARI) ---
+
+    fun getPlaybackSettings(): PlaybackSettings {
+        val json = prefs.getString("playback_settings_v1", null) ?: return PlaybackSettings()
+        return try {
+            gson.fromJson(json, PlaybackSettings::class.java) ?: PlaybackSettings()
+        } catch (_: Exception) {
+            PlaybackSettings()
+        }
+    }
+
+    fun savePlaybackSettings(settings: PlaybackSettings) {
+        prefs.edit().putString("playback_settings_v1", gson.toJson(settings)).apply()
+    }
+
+    // --- APP SETTINGS (TEMA & UYGULAMA DİLİ) ---
+
+    fun getAppSettings(): AppSettings {
+        val json = prefs.getString("app_settings_v1", null) ?: return AppSettings()
+        return try {
+            val parsed = gson.fromJson(json, AppSettings::class.java) ?: return AppSettings()
+            var normalized = parsed
+            if (!json.contains("\"showSplashAnimation\"")) {
+                normalized = normalized.copy(showSplashAnimation = true)
+            }
+            @Suppress("USELESS_ELVIS")
+            if (normalized.orientationMode == null || !json.contains("\"orientationMode\"")) {
+                normalized = normalized.copy(orientationMode = AppOrientationMode.AUTO)
+            }
+            normalized
+        } catch (_: Exception) {
+            AppSettings()
+        }
+    }
+
+    fun saveAppSettings(settings: AppSettings) {
+        prefs.edit().putString("app_settings_v1", gson.toJson(settings)).apply()
+    }
+
+    // --- PLATFORM ORDER PREFERENCE (PLATFORMLAR SIRALAMASI) ---
+
+    fun getPlatformOrderIds(): List<String> {
+        val json = prefs.getString("platform_order_ids_v1", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson<List<String>>(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun savePlatformOrderIds(orderIds: List<String>) {
+        prefs.edit().putString("platform_order_ids_v1", gson.toJson(orderIds)).apply()
     }
 
     // --- WATCH PROGRESS / CONTINUE WATCHING SYSTEM ---
@@ -608,8 +891,14 @@ class MediaRepository(
         }
     }
 
+    fun isDirectPlaylistProvider(provider: SiteProvider): Boolean {
+        val url = provider.mainUrl
+        return (url.startsWith("http", ignoreCase = true) || url.startsWith("file://", ignoreCase = true)) &&
+            (url.contains(".json", ignoreCase = true) || url.contains(".m3u", ignoreCase = true))
+    }
+
     suspend fun fetchProviderCatalog(provider: SiteProvider): Result<List<ContentItem>> {
-        if ((provider.mainUrl.startsWith("http") || provider.mainUrl.startsWith("file://")) && (provider.mainUrl.contains(".json") || provider.mainUrl.contains(".m3u") || provider.mainUrl.contains(".m3u8"))) {
+        if (isDirectPlaylistProvider(provider)) {
             val playlistRes = fetchDirectPlaylist(provider.mainUrl)
             if (playlistRes.isSuccess) {
                 val items = playlistRes.getOrNull()?.items?.map { m ->
@@ -633,12 +922,29 @@ class MediaRepository(
         val creds = credentialsForUrl(resolvedDomain)
         val cachedHtml = consumeCachedHtml(resolvedDomain)
 
-        // Önce normal istek atmayı dener, Cloudflare 403 veya 503 verirse Bypass denemesi yapar
+        // Önce normal istek atmayı dener, Cloudflare 403 veya 503 verirse sessiz WebView doğrulaması dener
         val result = siteScraper.fetchCatalog(provider, creds?.userAgent, creds?.cookie, cachedHtml)
 
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
+                val silent = streamSniffer.fetchPageSilently(resolvedDomain, timeoutMs = 8_000L)
+                val silentPage = silent.getOrNull()
+                if (silentPage != null) {
+                    updateCloudflareCredentials(
+                        cookie = silentPage.cookie,
+                        userAgent = silentPage.userAgent,
+                        html = null,
+                        url = silentPage.finalUrl
+                    )
+                    val retry = siteScraper.fetchCatalog(
+                        provider = provider,
+                        ua = silentPage.userAgent.ifBlank { creds?.userAgent },
+                        cookie = silentPage.cookie.ifBlank { creds?.cookie },
+                        htmlFromWebView = silentPage.html
+                    )
+                    if (retry.isSuccess) return retry
+                }
                 return Result.failure(Exception("CLOUDFLARE_REQUIRED:$resolvedDomain"))
             }
         }
@@ -684,6 +990,24 @@ class MediaRepository(
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
+                val silent = streamSniffer.fetchPageSilently(resolvedDomain, timeoutMs = 8_000L)
+                val silentPage = silent.getOrNull()
+                if (silentPage != null) {
+                    updateCloudflareCredentials(
+                        cookie = silentPage.cookie,
+                        userAgent = silentPage.userAgent,
+                        html = null,
+                        url = silentPage.finalUrl
+                    )
+                    val retry = siteScraper.search(
+                        provider,
+                        query,
+                        silentPage.userAgent.ifBlank { creds?.userAgent },
+                        silentPage.cookie.ifBlank { creds?.cookie },
+                        null
+                    )
+                    if (retry.isSuccess) return retry
+                }
                 return Result.failure(Exception("CLOUDFLARE_REQUIRED:$resolvedDomain"))
             }
         }
@@ -817,17 +1141,19 @@ class MediaRepository(
             )
         }
 
-        val isProtectedProvider = episodeUrl.contains("dizibox", ignoreCase = true) ||
-            episodeUrl.contains("hdfilmcehennemi", ignoreCase = true)
+        val isKnownProtectedProvider = episodeUrl.contains("dizibox", ignoreCase = true) ||
+            episodeUrl.contains("hdfilmcehennemi", ignoreCase = true) ||
+            episodeUrl.contains("filmmakinesi", ignoreCase = true)
 
         var creds = credentialsForUrl(episodeUrl)
         val cachedHtml = consumeCachedHtml(episodeUrl)
         var staticResult = siteScraper.extractStreamFromEpisode(episodeUrl, creds?.userAgent, creds?.cookie, cachedHtml)
 
-        // If protected provider returned Cloudflare 403/503, try invisible background clearance first
+        // If ANY site (built-in or user-added) returned Cloudflare/WAF 403/503, try invisible background clearance first
         val initialError = staticResult.exceptionOrNull()?.message.orEmpty()
-        if (isProtectedProvider && (initialError.contains("HTTP 403") || initialError.contains("HTTP 503"))) {
-            val silent = streamSniffer.fetchPageSilently(episodeUrl, timeoutMs = 8_000L)
+        val hitCloudflareHttpBlock = initialError.contains("HTTP 403") || initialError.contains("HTTP 503")
+        if (hitCloudflareHttpBlock) {
+            val silent = streamSniffer.fetchPageSilently(episodeUrl, timeoutMs = 9_000L)
             val silentPage = silent.getOrNull()
             if (silentPage != null) {
                 updateCloudflareCredentials(
@@ -873,11 +1199,11 @@ class MediaRepository(
                         )
                     )
                 } else if (!extracted.isDirectStream && stream.startsWith("http")) {
-                    // Static decoder resolved player embed URL(s) (e.g. Close / Rapidrame); execute them invisibly
+                    // Static decoder resolved player embed URL(s) (e.g. CloseLoad / Rapidrame / RapidVid); execute them invisibly
                     val embedCandidates = (listOf(stream) + extracted.fallbackEmbedUrls)
                         .filter { it.startsWith("http") }
                         .distinct()
-                        .take(2)
+                        .take(3)
                     val embedReferer = extracted.referer ?: episodeUrl
                     var lastErr: Throwable? = null
                     for ((idx, embedUrl) in embedCandidates.withIndex()) {
@@ -913,7 +1239,7 @@ class MediaRepository(
 
                         val sniffRes = streamSniffer.sniffStreamUrl(
                             pageUrl = embedUrl,
-                            timeoutMs = 9_000L,
+                            timeoutMs = 10_000L,
                             referer = embedReferer
                         )
                         if (sniffRes.isSuccess) {
@@ -959,14 +1285,15 @@ class MediaRepository(
         val hasCloudflareClearance = creds?.cookie
             ?.split(";")
             ?.any { it.trim().startsWith("cf_clearance=") } == true
-        if (isProtectedProvider && !hasCloudflareClearance &&
+        val needsCloudflareFallback = isKnownProtectedProvider || hitCloudflareHttpBlock
+        if (needsCloudflareFallback && !hasCloudflareClearance &&
             (postError.contains("HTTP 403") || postError.contains("HTTP 503"))) {
             return Result.failure(Exception("CLOUDFLARE_REQUIRED:$episodeUrl"))
         }
 
-        val sniffTimeoutMs = if (isProtectedProvider) 20_000L else 15_000L
+        val sniffTimeoutMs = if (needsCloudflareFallback) 20_000L else 15_000L
         val sniffResult = streamSniffer.sniffStreamUrl(episodeUrl, timeoutMs = sniffTimeoutMs)
-        if (isProtectedProvider && !hasCloudflareClearance && sniffResult.isFailure) {
+        if (needsCloudflareFallback && !hasCloudflareClearance && sniffResult.isFailure) {
             val error = sniffResult.exceptionOrNull()?.message.orEmpty()
             if (error.contains("timeout", ignoreCase = true) ||
                 error.contains("zaman aşımı", ignoreCase = true) ||
@@ -1070,6 +1397,25 @@ class MediaRepository(
         }
     }
 
+    /**
+     * Quickly probes the maximum available video resolution `(width, height)` for an extracted stream
+     * by inspecting its HLS master playlist (`#EXT-X-STREAM-INF:RESOLUTION=WxH`) or URL hints.
+     */
+    suspend fun probeStreamMaxResolution(mediaItem: MediaItem): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val reqHeaders = mutableMapOf<String, String>()
+        mediaItem.referer?.let { reqHeaders["Referer"] = it }
+        mediaItem.origin?.let { reqHeaders["Origin"] = it }
+        mediaItem.userAgent?.let { reqHeaders["User-Agent"] = it }
+        mediaItem.headers.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) reqHeaders[k] = v
+        }
+        val fromManifest = siteScraper.inspectHlsMaxResolution(mediaItem.streamUrl, reqHeaders)
+        if (fromManifest.second > 0) return@withContext fromManifest
+        com.example.falcontv.ui.player.PlayerPlaybackHelper.inferResolutionHintFromText(
+            "${mediaItem.streamUrl} ${mediaItem.category}"
+        )
+    }
+
     private fun buildSniffedMediaItem(
         res: com.example.falcontv.data.scraper.StreamResult,
         fallbackReferer: String,
@@ -1098,6 +1444,8 @@ class MediaRepository(
 
     private fun isDirectPlayableStreamUrl(url: String): Boolean {
         return url.contains(".m3u8", ignoreCase = true) ||
+            url.contains("/m3u8", ignoreCase = true) ||
+            url.contains("/m8/", ignoreCase = true) ||
             url.contains(".mp4", ignoreCase = true) ||
             url.contains("master.txt", ignoreCase = true) ||
             url.contains("junior.txt", ignoreCase = true) ||

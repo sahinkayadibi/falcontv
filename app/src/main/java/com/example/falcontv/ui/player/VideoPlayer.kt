@@ -10,6 +10,7 @@ import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.*
@@ -51,6 +54,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.falcontv.ui.screens.FalconLoadingBadge
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem as ExoMediaItem
@@ -83,12 +87,20 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.example.falcontv.R
+import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.MediaItem
+import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.StreamSourceOption
+import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.VideoQualityPreference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Shared OkHttp connection pool for ExoPlayer playback so DNS, TCP, and TLS sessions
@@ -299,7 +311,19 @@ fun VideoPlayerScreen(
     mediaItem: MediaItem,
     resolvedStreamUrl: String,
     isSwitchingSource: Boolean = false,
+    playbackSettings: PlaybackSettings = PlaybackSettings(),
+    appOrientationMode: AppOrientationMode = AppOrientationMode.AUTO,
+    isSeries: Boolean = false,
+    hasPreviousEpisode: Boolean = false,
+    hasNextEpisode: Boolean = false,
+    pendingQualityUpgrade: MediaItem? = null,
+    onPlayPreviousEpisode: () -> Unit = {},
+    onPlayNextEpisode: () -> Unit = {},
     onSwitchSource: (StreamSourceOption, Long) -> Unit = { _, _ -> },
+    onVideoQualityDetected: (width: Int, height: Int) -> Unit = { _, _ -> },
+    onManualQualitySelected: (isManual: Boolean) -> Unit = {},
+    onSeamlessQualityUpgradeApplied: (MediaItem) -> Unit = {},
+    onSeamlessQualityUpgradeFailed: () -> Unit = {},
     onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
@@ -307,13 +331,29 @@ fun VideoPlayerScreen(
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
+    val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
+    val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
+    val latestOnVideoQualityDetected by rememberUpdatedState(onVideoQualityDetected)
+    val latestOnManualQualitySelected by rememberUpdatedState(onManualQualitySelected)
+    val latestOnSeamlessQualityUpgradeApplied by rememberUpdatedState(onSeamlessQualityUpgradeApplied)
+    val latestOnSeamlessQualityUpgradeFailed by rememberUpdatedState(onSeamlessQualityUpgradeFailed)
+    val latestPlaybackSettings by rememberUpdatedState(playbackSettings)
+    val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode)
+    val latestAppOrientationMode by rememberUpdatedState(appOrientationMode)
+    val latestMediaItem by rememberUpdatedState(mediaItem)
 
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var hasReachedReady by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryTrigger by remember { mutableIntStateOf(0) }
-    var isLandscape by remember { mutableStateOf(false) }
+    var isLandscape by remember(appOrientationMode) {
+        mutableStateOf(appOrientationMode == AppOrientationMode.LANDSCAPE)
+    }
+
+    // Giriş/özet veya jenerik atlandığında aynı video içinde ikinci kez tekrar çıkmasını engeller
+    var hasSkippedIntro by remember(mediaItem.id) { mutableStateOf(false) }
+    var hasSkippedCredits by remember(mediaItem.id) { mutableStateOf(false) }
 
     var currentPositionMs by remember { mutableLongStateOf(mediaItem.startPositionMs) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
@@ -323,30 +363,194 @@ fun VideoPlayerScreen(
     var audioTracks by remember { mutableStateOf<List<AudioTrackUi>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<SubtitleTrackUi>>(emptyList()) }
     var videoQualities by remember { mutableStateOf<List<VideoQualityUi>>(emptyList()) }
-    var isAutoQuality by remember { mutableStateOf(true) }
+    var activeVideoWidth by remember(mediaItem.id) { mutableIntStateOf(0) }
+    var activeVideoHeight by remember(mediaItem.id) { mutableIntStateOf(0) }
+    var qualityPulseTrigger by remember { mutableIntStateOf(0) }
+    var showQualityPulse by remember { mutableStateOf(false) }
+    var qualityUpgradedHighlight by remember { mutableStateOf(false) }
+    var isAutoQuality by remember(playbackSettings.videoQuality) {
+        mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
+    }
     var areSubtitlesOff by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var didAutoTriggerNext by remember(mediaItem.id) { mutableStateOf(false) }
 
-    // Restore default orientation when leaving the player
+    // Restore user's configured app orientation when leaving the player
     DisposableEffect(Unit) {
         onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation = when (latestAppOrientationMode) {
+                AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                AppOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                AppOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
     }
 
-    val exoPlayer = remember(resolvedStreamUrl, mediaItem.subtitles, mediaItem.audioTrackHints, retryTrigger) {
+    fun attachPlayerListener(player: ExoPlayer, itemForMeta: MediaItem): Player.Listener {
+        val activeSourceLang = itemForMeta.sourceOptions
+            .firstOrNull { it.id == itemForMeta.activeSourceId }
+            ?.languageLabel
+
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = (playbackState == Player.STATE_BUFFERING)
+                if (playbackState == Player.STATE_READY) {
+                    hasReachedReady = true
+                    errorMessage = null
+                    totalDurationMs = player.duration.coerceAtLeast(0L)
+                } else if (playbackState == Player.STATE_ENDED && hasReachedReady) {
+                    val dur = player.duration.coerceAtLeast(0L)
+                    if (dur > 0L) {
+                        latestOnProgressUpdate(dur, dur)
+                    }
+                    if (!didAutoTriggerNext && latestPlaybackSettings.autoPlayNextEpisode && latestHasNextEpisode) {
+                        didAutoTriggerNext = true
+                        latestOnPlayNextEpisode()
+                    }
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val rawAudioEntries = mutableListOf<Triple<Tracks.Group, Int, Format>>()
+                val parsedSubs = mutableListOf<SubtitleTrackUi>()
+                val parsedVideos = mutableListOf<VideoQualityUi>()
+
+                for (group in tracks.groups) {
+                    when (group.type) {
+                        C.TRACK_TYPE_AUDIO -> {
+                            for (i in 0 until group.length) {
+                                val support = group.getTrackSupport(i)
+                                val format = group.getTrackFormat(i)
+                                Log.d(
+                                    "FalconTV",
+                                    "Audio candidate: lang=${format.language} label=${format.label} mime=${format.sampleMimeType} ch=${format.channelCount} selected=${group.isTrackSelected(i)} support=$support"
+                                )
+                                if (!group.isTrackSupported(i, true) && support == C.FORMAT_UNSUPPORTED_TYPE) continue
+                                rawAudioEntries.add(Triple(group, i, format))
+                            }
+                        }
+                        C.TRACK_TYPE_TEXT -> {
+                            for (i in 0 until group.length) {
+                                if (!group.isTrackSupported(i)) continue
+                                val format = group.getTrackFormat(i)
+                                parsedSubs.add(
+                                    SubtitleTrackUi(
+                                        group = group,
+                                        trackIndex = i,
+                                        label = formatSubtitleTrackLabel(format, parsedSubs.size + 1),
+                                        isSelected = group.isTrackSelected(i)
+                                    )
+                                )
+                            }
+                        }
+                        C.TRACK_TYPE_VIDEO -> {
+                            for (i in 0 until group.length) {
+                                if (!group.isTrackSupported(i)) continue
+                                val format = group.getTrackFormat(i)
+                                if (format.height > 0) {
+                                    val qualityLabel = if (format.bitrate > 0) {
+                                        "${format.height}p (${String.format(Locale.US, "%.1f", format.bitrate / 1_000_000f)} Mbps)"
+                                    } else {
+                                        "${format.height}p"
+                                    }
+                                    parsedVideos.add(
+                                        VideoQualityUi(
+                                            group = group,
+                                            trackIndex = i,
+                                            label = qualityLabel,
+                                            height = format.height,
+                                            bitrate = format.bitrate,
+                                            isSelected = group.isTrackSelected(i)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val parsedAudios = rawAudioEntries.mapIndexed { idx, (group, trackIndex, format) ->
+                    AudioTrackUi(
+                        group = group,
+                        trackIndex = trackIndex,
+                        label = formatAudioTrackLabel(
+                            format = format,
+                            trackIndex = idx,
+                            totalTracks = rawAudioEntries.size,
+                            audioTrackHints = itemForMeta.audioTrackHints,
+                            activeSourceLang = activeSourceLang
+                        ),
+                        isSelected = group.isTrackSelected(trackIndex)
+                    )
+                }
+
+                audioTracks = parsedAudios
+                subtitleTracks = parsedSubs
+                val sortedVideos = parsedVideos.sortedWith(
+                    compareByDescending<VideoQualityUi> { it.height }.thenByDescending { it.bitrate }
+                )
+                videoQualities = sortedVideos
+                areSubtitlesOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
+                    parsedSubs.none { it.isSelected }
+
+                // Fallback resolution report if videoSize hasn't fired yet
+                if (activeVideoHeight <= 0) {
+                    val selectedVideo = sortedVideos.firstOrNull { it.isSelected } ?: sortedVideos.firstOrNull()
+                    if (selectedVideo != null && selectedVideo.height > 0) {
+                        val fmt = selectedVideo.group.getTrackFormat(selectedVideo.trackIndex)
+                        activeVideoWidth = fmt.width.coerceAtLeast(0)
+                        activeVideoHeight = selectedVideo.height
+                        latestOnVideoQualityDetected(activeVideoWidth, activeVideoHeight)
+                    }
+                }
+
+                Log.d(
+                    "FalconTV",
+                    "Tracks updated: video=${parsedVideos.size} audio=${parsedAudios.size} (${parsedAudios.joinToString { it.label }}) subs=${parsedSubs.size}"
+                )
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                Log.d("FalconTV", "Player video size: ${videoSize.width}x${videoSize.height}")
+                if (videoSize.height > 0) {
+                    activeVideoWidth = videoSize.width
+                    activeVideoHeight = videoSize.height
+                    latestOnVideoQualityDetected(videoSize.width, videoSize.height)
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.e("FalconTV", "Player error: ${error.errorCodeName}", error)
+                errorMessage = "Oynatıcı Hatası: ${error.localizedMessage ?: "Yayın Oynatılamadı"}"
+                isBuffering = false
+            }
+        }
+        player.addListener(listener)
+        return listener
+    }
+
+    fun buildConfiguredExoPlayer(
+        item: MediaItem,
+        streamUrl: String,
+        startPositionMs: Long,
+        muted: Boolean = false
+    ): ExoPlayer {
         Log.d(
             "FalconTV",
-            "VideoPlayer starting stream: $resolvedStreamUrl (subs=${mediaItem.subtitles.size}, sources=${mediaItem.sourceOptions.size}, audioHints=${mediaItem.audioTrackHints})"
+            "VideoPlayer preparing stream: $streamUrl (muted=$muted, startMs=$startPositionMs, subs=${item.subtitles.size}, sources=${item.sourceOptions.size})"
         )
-        val ua = mediaItem.userAgent
-            ?: mediaItem.headers["User-Agent"]
+        val ua = item.userAgent
+            ?: item.headers["User-Agent"]
             ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
         val reqHeaders = mutableMapOf<String, String>()
-        mediaItem.referer?.let { reqHeaders["Referer"] = it }
-        mediaItem.origin?.let { reqHeaders["Origin"] = it }
-        mediaItem.headers.forEach { (k, v) ->
+        item.referer?.let { reqHeaders["Referer"] = it }
+        item.origin?.let { reqHeaders["Origin"] = it }
+        item.headers.forEach { (k, v) ->
             if (k.lowercase() != "user-agent") {
                 reqHeaders[k] = v
             }
@@ -370,45 +574,43 @@ fun VideoPlayerScreen(
             TsSyncStrippingDataSource(httpDataSourceFactory.createDataSource())
         }
 
-        val isHlsStream = resolvedStreamUrl.contains(".m3u8", ignoreCase = true) ||
-            resolvedStreamUrl.contains("master.txt", ignoreCase = true) ||
-            resolvedStreamUrl.contains("junior.txt", ignoreCase = true) ||
-            resolvedStreamUrl.contains("/embed/sheila/", ignoreCase = true) ||
-            resolvedStreamUrl.contains("/hls/", ignoreCase = true) ||
-            resolvedStreamUrl.contains("/hls2/", ignoreCase = true) ||
-            (resolvedStreamUrl.contains("vixolity", ignoreCase = true) &&
-                resolvedStreamUrl.contains("/vs/", ignoreCase = true))
+        val isHlsStream = streamUrl.contains(".m3u8", ignoreCase = true) ||
+            streamUrl.contains("/m3u8", ignoreCase = true) ||
+            streamUrl.contains("/m8/", ignoreCase = true) ||
+            streamUrl.contains("master.txt", ignoreCase = true) ||
+            streamUrl.contains("junior.txt", ignoreCase = true) ||
+            streamUrl.contains("/embed/sheila/", ignoreCase = true) ||
+            streamUrl.contains("/hls/", ignoreCase = true) ||
+            streamUrl.contains("/hls2/", ignoreCase = true) ||
+            (streamUrl.contains("vixolity", ignoreCase = true) &&
+                streamUrl.contains("/vs/", ignoreCase = true))
 
-        val subtitleConfigs = mediaItem.subtitles.mapNotNull { sub ->
+        val subtitleConfigs = item.subtitles.mapNotNull { sub ->
             try {
                 val path = sub.url.lowercase().substringBefore('?').substringBefore('#')
                 val mimeType = sub.mimeType ?: when {
                     path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
                     else -> MimeTypes.TEXT_VTT
                 }
+                val isPreferredSub = when (latestPlaybackSettings.preferredSubtitleLanguage) {
+                    SubtitleLanguagePreference.TURKISH -> sub.language.equals("tr", ignoreCase = true)
+                    SubtitleLanguagePreference.ORIGINAL -> sub.language.equals("en", ignoreCase = true) ||
+                        !sub.language.equals("tr", ignoreCase = true)
+                }
                 ExoMediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
                     .setMimeType(mimeType)
                     .setLanguage(sub.language)
                     .setLabel(sub.label)
-                    .setSelectionFlags(if (sub.language.equals("tr", ignoreCase = true)) C.SELECTION_FLAG_DEFAULT else 0)
+                    .setSelectionFlags(if (isPreferredSub) C.SELECTION_FLAG_DEFAULT else 0)
                     .build()
             } catch (_: Exception) {
                 null
             }
         }
 
-        val activeSourceLang = mediaItem.sourceOptions
-            .firstOrNull { it.id == mediaItem.activeSourceId }
-            ?.languageLabel
-
-        // Build MediaSource:
-        // - For HLS, use chunkless preparation so #EXT-X-MEDIA:TYPE=AUDIO renditions (Türkçe / Orijinal)
-        //   prepare immediately from the master playlist without downloading a full video TS chunk first.
-        // - Merge external VTT/SRT subtitles via Media3 1.5's SubtitleExtractor + GracefulSubtitleDataSource
-        //   with tight 3s/4s timeouts so slow subtitle hosts never stall video startup.
         val mediaSource: MediaSource = if (isHlsStream) {
             val hlsItem = ExoMediaItem.Builder()
-                .setUri(Uri.parse(resolvedStreamUrl))
+                .setUri(Uri.parse(streamUrl))
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
                 .build()
             val primaryHlsSource = HlsMediaSource.Factory(dataSourceFactory)
@@ -445,7 +647,7 @@ fun VideoPlayerScreen(
             }
         } else {
             val exoMediaItem = ExoMediaItem.Builder()
-                .setUri(Uri.parse(resolvedStreamUrl))
+                .setUri(Uri.parse(streamUrl))
                 .apply {
                     if (subtitleConfigs.isNotEmpty()) setSubtitleConfigurations(subtitleConfigs)
                 }
@@ -454,11 +656,29 @@ fun VideoPlayerScreen(
         }
 
         val trackSelector = DefaultTrackSelector(context).apply {
-            setParameters(
-                buildUponParameters()
-                    .setExceedAudioConstraintsIfNecessary(true)
-                    .setExceedRendererCapabilitiesIfNecessary(true)
-            )
+            val paramsBuilder = buildUponParameters()
+                .setExceedAudioConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(true)
+
+            when (latestPlaybackSettings.preferredAudioLanguage) {
+                AudioLanguagePreference.TURKISH -> paramsBuilder.setPreferredAudioLanguages("tr", "tur", "tr-TR")
+                AudioLanguagePreference.ORIGINAL -> paramsBuilder.setPreferredAudioLanguages("en", "eng", "und")
+            }
+
+            when (latestPlaybackSettings.preferredSubtitleLanguage) {
+                SubtitleLanguagePreference.TURKISH -> paramsBuilder.setPreferredTextLanguages("tr", "tur", "tr-TR")
+                SubtitleLanguagePreference.ORIGINAL -> paramsBuilder.setPreferredTextLanguages("en", "eng")
+            }
+
+            when (latestPlaybackSettings.videoQuality) {
+                VideoQualityPreference.HIGHEST -> paramsBuilder.setForceHighestSupportedBitrate(true)
+                VideoQualityPreference.LOW -> paramsBuilder
+                    .setMaxVideoSize(854, 480)
+                    .setMaxVideoBitrate(1_200_000)
+                VideoQualityPreference.AUTO -> Unit
+            }
+
+            setParameters(paramsBuilder)
         }
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
@@ -471,144 +691,188 @@ fun VideoPlayerScreen(
             )
             .build()
 
-        ExoPlayer.Builder(context, renderersFactory)
+        return ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build().apply {
-            hasReachedReady = false
-            if (mediaItem.startPositionMs > 0L) {
-                setMediaSource(mediaSource, mediaItem.startPositionMs)
-            } else {
-                setMediaSource(mediaSource)
+                if (muted) volume = 0f
+                if (startPositionMs > 0L) {
+                    setMediaSource(mediaSource, startPositionMs)
+                } else {
+                    setMediaSource(mediaSource)
+                }
+                prepare()
+                playWhenReady = true
             }
-            prepare()
-            playWhenReady = true
-            addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    isBuffering = (playbackState == Player.STATE_BUFFERING)
-                    if (playbackState == Player.STATE_READY) {
-                        hasReachedReady = true
-                        errorMessage = null
-                        totalDurationMs = duration.coerceAtLeast(0L)
-                    } else if (playbackState == Player.STATE_ENDED && hasReachedReady) {
-                        val dur = duration.coerceAtLeast(0L)
-                        if (dur > 0L) {
-                            latestOnProgressUpdate(dur, dur)
-                        }
-                    }
-                }
+    }
 
-                override fun onTracksChanged(tracks: Tracks) {
-                    val rawAudioEntries = mutableListOf<Triple<Tracks.Group, Int, Format>>()
-                    val parsedSubs = mutableListOf<SubtitleTrackUi>()
-                    val parsedVideos = mutableListOf<VideoQualityUi>()
+    // Active ExoPlayer state so seamless background quality upgrades can swap instances in 1 frame
+    var activeExoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var activeStreamUrl by remember { mutableStateOf("") }
+    var lastAppliedRetry by remember { mutableIntStateOf(-1) }
+    var activeListener by remember { mutableStateOf<Player.Listener?>(null) }
 
-                    for (group in tracks.groups) {
-                        when (group.type) {
-                            C.TRACK_TYPE_AUDIO -> {
-                                for (i in 0 until group.length) {
-                                    val support = group.getTrackSupport(i)
-                                    val format = group.getTrackFormat(i)
-                                    Log.d(
-                                        "FalconTV",
-                                        "Audio candidate: lang=${format.language} label=${format.label} mime=${format.sampleMimeType} ch=${format.channelCount} selected=${group.isTrackSelected(i)} support=$support"
-                                    )
-                                    if (!group.isTrackSupported(i, true) && support == C.FORMAT_UNSUPPORTED_TYPE) continue
-                                    rawAudioEntries.add(Triple(group, i, format))
-                                }
-                            }
-                            C.TRACK_TYPE_TEXT -> {
-                                for (i in 0 until group.length) {
-                                    if (!group.isTrackSupported(i)) continue
-                                    val format = group.getTrackFormat(i)
-                                    parsedSubs.add(
-                                        SubtitleTrackUi(
-                                            group = group,
-                                            trackIndex = i,
-                                            label = formatSubtitleTrackLabel(format, parsedSubs.size + 1),
-                                            isSelected = group.isTrackSelected(i)
-                                        )
-                                    )
-                                }
-                            }
-                            C.TRACK_TYPE_VIDEO -> {
-                                for (i in 0 until group.length) {
-                                    if (!group.isTrackSupported(i)) continue
-                                    val format = group.getTrackFormat(i)
-                                    if (format.height > 0) {
-                                        val qualityLabel = if (format.bitrate > 0) {
-                                            "${format.height}p (${String.format(Locale.US, "%.1f", format.bitrate / 1_000_000f)} Mbps)"
-                                        } else {
-                                            "${format.height}p"
-                                        }
-                                        parsedVideos.add(
-                                            VideoQualityUi(
-                                                group = group,
-                                                trackIndex = i,
-                                                label = qualityLabel,
-                                                height = format.height,
-                                                bitrate = format.bitrate,
-                                                isSelected = group.isTrackSelected(i)
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+    // Create/replace primary player on initial load, manual source switch, or explicit retry
+    LaunchedEffect(resolvedStreamUrl, mediaItem.subtitles, retryTrigger) {
+        if (activeExoPlayer != null && activeStreamUrl == resolvedStreamUrl && lastAppliedRetry == retryTrigger) {
+            return@LaunchedEffect
+        }
+        val previousPlayer = activeExoPlayer
+        val previousListener = activeListener
 
-                    val parsedAudios = rawAudioEntries.mapIndexed { idx, (group, trackIndex, format) ->
-                        AudioTrackUi(
-                            group = group,
-                            trackIndex = trackIndex,
-                            label = formatAudioTrackLabel(
-                                format = format,
-                                trackIndex = idx,
-                                totalTracks = rawAudioEntries.size,
-                                audioTrackHints = mediaItem.audioTrackHints,
-                                activeSourceLang = activeSourceLang
-                            ),
-                            isSelected = group.isTrackSelected(trackIndex)
-                        )
-                    }
+        hasReachedReady = false
+        isBuffering = true
+        errorMessage = null
+        activeVideoWidth = 0
+        activeVideoHeight = 0
 
-                    audioTracks = parsedAudios
-                    subtitleTracks = parsedSubs
-                    videoQualities = parsedVideos.sortedWith(
-                        compareByDescending<VideoQualityUi> { it.height }.thenByDescending { it.bitrate }
-                    )
-                    areSubtitlesOff = trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
-                        parsedSubs.none { it.isSelected }
+        val newPlayer = buildConfiguredExoPlayer(
+            item = latestMediaItem,
+            streamUrl = resolvedStreamUrl,
+            startPositionMs = latestMediaItem.startPositionMs
+        )
+        newPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+        val listener = attachPlayerListener(newPlayer, latestMediaItem)
 
-                    Log.d(
-                        "FalconTV",
-                        "Tracks updated: video=${parsedVideos.size} audio=${parsedAudios.size} (${parsedAudios.joinToString { it.label }}) subs=${parsedSubs.size}"
-                    )
-                }
+        activeStreamUrl = resolvedStreamUrl
+        lastAppliedRetry = retryTrigger
+        activeListener = listener
+        activeExoPlayer = newPlayer
 
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    Log.d("FalconTV", "Player video size: ${videoSize.width}x${videoSize.height}")
-                }
-
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    isPlaying = playing
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    Log.e("FalconTV", "Player error: ${error.errorCodeName}", error)
-                    errorMessage = "Oynatıcı Hatası: ${error.localizedMessage ?: "Yayın Oynatılamadı"}"
-                    isBuffering = false
-                }
-            })
+        if (previousPlayer != null) {
+            previousListener?.let { previousPlayer.removeListener(it) }
+            previousPlayer.release()
         }
     }
 
+    // Seamless background pre-buffer & hot-swap when a higher-quality source arrives from another site.
+    // The currently playing stream NEVER pauses or buffers while the candidate prepares muted in the background.
+    LaunchedEffect(pendingQualityUpgrade?.streamUrl) {
+        val upgradeItem = pendingQualityUpgrade ?: return@LaunchedEffect
+        if (upgradeItem.streamUrl.isBlank() || upgradeItem.streamUrl == activeStreamUrl) {
+            latestOnSeamlessQualityUpgradeFailed()
+            return@LaunchedEffect
+        }
+        val currentPlayer = activeExoPlayer ?: return@LaunchedEffect
+        if (!hasReachedReady) return@LaunchedEffect
+
+        val warmStartPos = (currentPlayer.currentPosition + 1_200L).coerceAtLeast(0L)
+        val warmPlayer = try {
+            buildConfiguredExoPlayer(
+                item = upgradeItem,
+                streamUrl = upgradeItem.streamUrl,
+                startPositionMs = warmStartPos,
+                muted = true
+            ).apply {
+                playbackParameters = currentPlayer.playbackParameters
+            }
+        } catch (e: Exception) {
+            Log.w("FalconTV", "Seamless quality upgrade init failed: ${e.message}")
+            latestOnSeamlessQualityUpgradeFailed()
+            return@LaunchedEffect
+        }
+
+        val readySignal = CompletableDeferred<Boolean>()
+        var warmWidth = 0
+        var warmHeight = 0
+        val warmListener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.height > 0) {
+                    warmWidth = videoSize.width
+                    warmHeight = videoSize.height
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && !readySignal.isCompleted) {
+                    readySignal.complete(true)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w("FalconTV", "Seamless warm-up stream error (${upgradeItem.category}): ${error.errorCodeName}")
+                if (!readySignal.isCompleted) readySignal.complete(false)
+            }
+        }
+        warmPlayer.addListener(warmListener)
+
+        val isReady = try {
+            withTimeoutOrNull(14_000L) { readySignal.await() } == true
+        } finally {
+            warmPlayer.removeListener(warmListener)
+        }
+
+        val livePlayer = activeExoPlayer
+        if (!isReady || livePlayer == null) {
+            warmPlayer.release()
+            latestOnSeamlessQualityUpgradeFailed()
+            return@LaunchedEffect
+        }
+
+        // Verify the warmed stream is actually higher quality if it reported video size
+        if (warmHeight > 0 && activeVideoHeight > 0) {
+            val shouldSwap = PlayerPlaybackHelper.shouldAutoUpgradeQuality(
+                preference = latestPlaybackSettings.videoQuality,
+                currentWidth = activeVideoWidth,
+                currentHeight = activeVideoHeight,
+                candidateWidth = warmWidth,
+                candidateHeight = warmHeight,
+                isManualQualityOverride = !isAutoQuality
+            )
+            if (!shouldSwap) {
+                Log.d(
+                    "FalconTV",
+                    "Skipping seamless swap: warmed=${warmWidth}x${warmHeight} vs current=${activeVideoWidth}x${activeVideoHeight}"
+                )
+                warmPlayer.release()
+                latestOnSeamlessQualityUpgradeFailed()
+                return@LaunchedEffect
+            }
+        }
+
+        // Synchronize exact timestamp, speed, and play state, then swap atomically with zero pause
+        val livePos = livePlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = livePlayer.playWhenReady
+        if (abs(warmPlayer.currentPosition - livePos) > 750L) {
+            warmPlayer.seekTo(livePos)
+        }
+        warmPlayer.playbackParameters = livePlayer.playbackParameters
+        warmPlayer.playWhenReady = wasPlaying
+        warmPlayer.volume = 1f
+
+        val newListener = attachPlayerListener(warmPlayer, upgradeItem)
+        val oldListener = activeListener
+
+        activeStreamUrl = upgradeItem.streamUrl
+        activeListener = newListener
+        activeExoPlayer = warmPlayer
+        isBuffering = false
+        hasReachedReady = true
+        if (warmHeight > 0) {
+            activeVideoWidth = warmWidth
+            activeVideoHeight = warmHeight
+            latestOnVideoQualityDetected(warmWidth, warmHeight)
+        }
+
+        oldListener?.let { livePlayer.removeListener(it) }
+        livePlayer.release()
+
+        qualityUpgradedHighlight = true
+        qualityPulseTrigger++
+        latestOnSeamlessQualityUpgradeApplied(upgradeItem)
+        Log.d(
+            "FalconTV",
+            "Seamless background quality upgrade applied: ${upgradeItem.category} (${warmWidth}x${warmHeight})"
+        )
+    }
+
     // Ticker to update progress position & persist watch progress every 5s
-    LaunchedEffect(exoPlayer) {
+    LaunchedEffect(activeExoPlayer) {
+        val player = activeExoPlayer ?: return@LaunchedEffect
         var lastSavedAtMs = 0L
         while (true) {
-            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            val dur = player.duration.coerceAtLeast(0L)
             currentPositionMs = pos
             totalDurationMs = dur
             if (hasReachedReady && dur > 0L && pos >= 5_000L) {
@@ -622,14 +886,28 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Also persist immediately whenever playback pauses
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying && hasReachedReady) {
-            val dur = exoPlayer.duration.coerceAtLeast(0L)
-            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            if (dur > 0L && pos >= 5_000L) {
-                latestOnProgressUpdate(pos, dur)
+    // Persist immediately on pause and trigger top-right quality badge visibility on play/pause
+    LaunchedEffect(isPlaying, hasReachedReady) {
+        if (hasReachedReady) {
+            qualityPulseTrigger++
+            if (!isPlaying) {
+                val player = activeExoPlayer
+                val dur = player?.duration?.coerceAtLeast(0L) ?: 0L
+                val pos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                if (dur > 0L && pos >= 5_000L) {
+                    latestOnProgressUpdate(pos, dur)
+                }
             }
+        }
+    }
+
+    // Show top-right quality badge briefly (3.5s) after play press / quality upgrade
+    LaunchedEffect(qualityPulseTrigger) {
+        if (qualityPulseTrigger > 0) {
+            showQualityPulse = true
+            delay(3_500L)
+            showQualityPulse = false
+            qualityUpgradedHighlight = false
         }
     }
 
@@ -641,11 +919,12 @@ fun VideoPlayerScreen(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(lifecycleOwner) {
         val saveSnapshot = {
-            if (hasReachedReady) {
-                val dur = exoPlayer.duration.coerceAtLeast(0L)
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val player = activeExoPlayer
+            if (player != null && hasReachedReady) {
+                val dur = player.duration.coerceAtLeast(0L)
+                val pos = player.currentPosition.coerceAtLeast(0L)
                 if (dur > 0L && pos >= 5_000L) {
                     latestOnProgressUpdate(pos, dur)
                 }
@@ -655,12 +934,13 @@ fun VideoPlayerScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     saveSnapshot()
-                    exoPlayer.pause()
+                    activeExoPlayer?.pause()
                 }
-                Lifecycle.Event.ON_RESUME -> exoPlayer.play()
+                Lifecycle.Event.ON_RESUME -> activeExoPlayer?.play()
                 Lifecycle.Event.ON_DESTROY -> {
                     saveSnapshot()
-                    exoPlayer.release()
+                    activeExoPlayer?.release()
+                    activeExoPlayer = null
                 }
                 else -> {}
             }
@@ -670,7 +950,8 @@ fun VideoPlayerScreen(
         onDispose {
             saveSnapshot()
             lifecycleOwner.lifecycle.removeObserver(observer)
-            exoPlayer.release()
+            activeExoPlayer?.release()
+            activeExoPlayer = null
         }
     }
 
@@ -685,9 +966,22 @@ fun VideoPlayerScreen(
         else subtitleTracks.firstOrNull { it.isSelected }?.label ?: "Kapalı"
     }
 
-    val activeQualitySummary = remember(videoQualities, isAutoQuality) {
-        if (isAutoQuality) "Oto"
-        else videoQualities.firstOrNull { it.isSelected }?.let { "${it.height}p" } ?: "Oto"
+    val topRightQualityBadgeText = remember(activeVideoWidth, activeVideoHeight, videoQualities) {
+        PlayerPlaybackHelper.formatQualityBadge(activeVideoWidth, activeVideoHeight)
+            ?: videoQualities.firstOrNull { it.isSelected }?.let {
+                PlayerPlaybackHelper.formatQualityBadge(0, it.height)
+            }
+            ?: videoQualities.firstOrNull()?.let {
+                PlayerPlaybackHelper.formatQualityBadge(0, it.height)
+            }
+    }
+
+    val activeQualitySummary = remember(videoQualities, isAutoQuality, activeVideoHeight) {
+        if (isAutoQuality) {
+            if (activeVideoHeight > 0) "Oto (${activeVideoHeight}p)" else "Oto"
+        } else {
+            videoQualities.firstOrNull { it.isSelected }?.let { "${it.height}p" } ?: "Oto"
+        }
     }
 
     Box(
@@ -707,7 +1001,7 @@ fun VideoPlayerScreen(
             factory = { ctx ->
                 val container = FrameLayout(ctx)
                 (LayoutInflater.from(ctx).inflate(R.layout.view_exo_player, container, false) as PlayerView).apply {
-                    player = exoPlayer
+                    player = activeExoPlayer
                     keepScreenOn = true
                     subtitleView?.apply {
                         setStyle(
@@ -726,8 +1020,8 @@ fun VideoPlayerScreen(
                 }
             },
             update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
+                if (view.player !== activeExoPlayer) {
+                    view.player = activeExoPlayer
                 }
             },
             onRelease = { view ->
@@ -828,7 +1122,7 @@ fun VideoPlayerScreen(
                             activity?.requestedOrientation = if (isLandscape) {
                                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                             } else {
-                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                             }
                         }
                     ) {
@@ -840,15 +1134,33 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Center Controls (Rewind, Play/Pause, Forward)
+                // Center Controls (Prev Episode [Series], Rewind, Play/Pause, Forward, Next Episode [Series])
+                val showEpisodeTransport = isSeries || hasPreviousEpisode || hasNextEpisode
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(24.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (showEpisodeTransport) 16.dp else 24.dp)
                 ) {
+                    if (showEpisodeTransport) {
+                        IconButton(
+                            onClick = { latestOnPlayPreviousEpisode() },
+                            enabled = hasPreviousEpisode && !isSwitchingSource,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipPrevious,
+                                contentDescription = "Önceki Bölüm",
+                                tint = if (hasPreviousEpisode) Color.White else Color.White.copy(alpha = 0.32f),
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = {
-                            exoPlayer.seekTo((exoPlayer.currentPosition - 10000).coerceAtLeast(0L))
+                            activeExoPlayer?.let { p ->
+                                p.seekTo((p.currentPosition - 10000).coerceAtLeast(0L))
+                            }
                         },
                         modifier = Modifier.size(48.dp)
                     ) {
@@ -866,10 +1178,13 @@ fun VideoPlayerScreen(
                         modifier = Modifier
                             .size(64.dp)
                             .clickable {
-                                if (exoPlayer.isPlaying) {
-                                    exoPlayer.pause()
-                                } else {
-                                    exoPlayer.play()
+                                activeExoPlayer?.let { p ->
+                                    qualityPulseTrigger++
+                                    if (p.isPlaying) {
+                                        p.pause()
+                                    } else {
+                                        p.play()
+                                    }
                                 }
                             }
                     ) {
@@ -885,7 +1200,9 @@ fun VideoPlayerScreen(
 
                     IconButton(
                         onClick = {
-                            exoPlayer.seekTo((exoPlayer.currentPosition + 10000).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
+                            activeExoPlayer?.let { p ->
+                                p.seekTo((p.currentPosition + 10000).coerceAtMost(p.duration.coerceAtLeast(0L)))
+                            }
                         },
                         modifier = Modifier.size(48.dp)
                     ) {
@@ -895,6 +1212,21 @@ fun VideoPlayerScreen(
                             tint = Color.White,
                             modifier = Modifier.fillMaxSize()
                         )
+                    }
+
+                    if (showEpisodeTransport) {
+                        IconButton(
+                            onClick = { latestOnPlayNextEpisode() },
+                            enabled = hasNextEpisode && !isSwitchingSource,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Sonraki Bölüm",
+                                tint = if (hasNextEpisode) Color.White else Color.White.copy(alpha = 0.32f),
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
                     }
                 }
 
@@ -928,7 +1260,7 @@ fun VideoPlayerScreen(
                         Slider(
                             value = currentPositionMs.toFloat(),
                             onValueChange = { newValue ->
-                                exoPlayer.seekTo(newValue.toLong())
+                                activeExoPlayer?.seekTo(newValue.toLong())
                             },
                             valueRange = 0f..totalDurationMs.toFloat().coerceAtLeast(1f),
                             colors = SliderDefaults.colors(
@@ -980,30 +1312,146 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Loading / Switching Source Indicator
-        if ((isBuffering || isSwitchingSource) && errorMessage == null) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+        // Top-right Video Quality Badge: shown when Play is pressed, when Paused, while HUD is open,
+        // or briefly when a higher-resolution source seamlessly upgrades in the background.
+        AnimatedVisibility(
+            visible = topRightQualityBadgeText != null &&
+                errorMessage == null &&
+                (!isPlaying || showQualityPulse || areControlsVisible),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 14.dp, end = if (areControlsVisible) 60.dp else 16.dp)
+        ) {
+            val badgeText = topRightQualityBadgeText.orEmpty()
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (qualityUpgradedHighlight) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                } else {
+                    Color(0xCC12141C)
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (qualityUpgradedHighlight) {
+                        Color.White.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    }
+                ),
+                modifier = Modifier.clickable {
+                    activeModal = if (videoQualities.isNotEmpty()) {
+                        PlayerSettingsModal.QUALITY
+                    } else {
+                        PlayerSettingsModal.SOURCE
+                    }
+                }
             ) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp)
-                )
-                if (isSwitchingSource) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.HighQuality,
+                        contentDescription = "Video Kalitesi",
+                        tint = if (qualityUpgradedHighlight) Color.White else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = "Kaynak yükleniyor...",
+                        text = if (qualityUpgradedHighlight) "↑ $badgeText" else badgeText,
                         color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }
+        }
+
+        // Skip Intro / Recap / Credits floating pill (Tek seferlik, ölçülü süre atlama)
+        val isSeriesContent = isSeries || hasPreviousEpisode || hasNextEpisode
+        val introSkipSpec = PlayerPlaybackHelper.resolveIntroSkipSpec(
+            skipEnabled = playbackSettings.skipIntrosAndCredits,
+            hasReachedReady = hasReachedReady,
+            hasAlreadySkippedIntro = hasSkippedIntro,
+            isSeries = isSeriesContent,
+            currentPositionMs = currentPositionMs,
+            totalDurationMs = totalDurationMs
+        )
+        val showSkipCreditsButton = PlayerPlaybackHelper.shouldShowCreditsSkip(
+            skipEnabled = playbackSettings.skipIntrosAndCredits,
+            hasReachedReady = hasReachedReady,
+            hasAlreadySkippedCredits = hasSkippedCredits,
+            hasNextEpisode = hasNextEpisode,
+            currentPositionMs = currentPositionMs,
+            totalDurationMs = totalDurationMs
+        )
+
+        if ((introSkipSpec != null || showSkipCreditsButton) && errorMessage == null && !isSwitchingSource) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = if (areControlsVisible) 118.dp else 28.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    Text(
+                        text = if (showSkipCreditsButton) {
+                            "Jeneriği Atla • Sonraki Bölüm"
+                        } else {
+                            introSkipSpec!!.label
+                        },
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable {
+                                if (showSkipCreditsButton) {
+                                    hasSkippedCredits = true
+                                    latestOnPlayNextEpisode()
+                                } else if (introSkipSpec != null) {
+                                    hasSkippedIntro = true
+                                    currentPositionMs = introSkipSpec.targetPositionMs
+                                    activeExoPlayer?.seekTo(introSkipSpec.targetPositionMs)
+                                }
+                            }
+                            .padding(vertical = 6.dp)
+                    )
+                    IconButton(
+                        onClick = {
+                            if (showSkipCreditsButton) {
+                                hasSkippedCredits = true
+                            } else {
+                                hasSkippedIntro = true
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Loading / Switching Source Indicator (Hafif GPU Falcon animasyonu)
+        if ((isBuffering || isSwitchingSource) && errorMessage == null) {
+            FalconLoadingBadge(
+                message = if (isSwitchingSource) "Kaynak yükleniyor..." else "Video yükleniyor...",
+                compact = true,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
 
         // Error Banner
@@ -1068,7 +1516,7 @@ fun VideoPlayerScreen(
                                     onClick = {
                                         activeModal = PlayerSettingsModal.NONE
                                         if (!isSelected) {
-                                            onSwitchSource(opt, exoPlayer.currentPosition)
+                                            onSwitchSource(opt, activeExoPlayer?.currentPosition ?: currentPositionMs)
                                         }
                                     }
                                 )
@@ -1105,13 +1553,15 @@ fun VideoPlayerScreen(
                                 label = track.label,
                                 selected = track.isSelected,
                                 onClick = {
-                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                        .buildUpon()
-                                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                        .setOverrideForType(
-                                            TrackSelectionOverride(track.group.mediaTrackGroup, track.trackIndex)
-                                        )
-                                        .build()
+                                    activeExoPlayer?.let { p ->
+                                        p.trackSelectionParameters = p.trackSelectionParameters
+                                            .buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(track.group.mediaTrackGroup, track.trackIndex)
+                                            )
+                                            .build()
+                                    }
                                     activeModal = PlayerSettingsModal.NONE
                                 }
                             )
@@ -1148,7 +1598,7 @@ fun VideoPlayerScreen(
                                         onClick = {
                                             activeModal = PlayerSettingsModal.NONE
                                             if (!isSelected) {
-                                                onSwitchSource(opt, exoPlayer.currentPosition)
+                                                onSwitchSource(opt, activeExoPlayer?.currentPosition ?: currentPositionMs)
                                             }
                                         }
                                     )
@@ -1173,7 +1623,7 @@ fun VideoPlayerScreen(
                                     onClick = {
                                         activeModal = PlayerSettingsModal.NONE
                                         if (!isSelected) {
-                                            onSwitchSource(opt, exoPlayer.currentPosition)
+                                            onSwitchSource(opt, activeExoPlayer?.currentPosition ?: currentPositionMs)
                                         }
                                     }
                                 )
@@ -1202,11 +1652,13 @@ fun VideoPlayerScreen(
                         selected = areSubtitlesOff,
                         onClick = {
                             areSubtitlesOff = true
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                .build()
+                            activeExoPlayer?.let { p ->
+                                p.trackSelectionParameters = p.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .build()
+                            }
                             activeModal = PlayerSettingsModal.NONE
                         }
                     )
@@ -1218,13 +1670,15 @@ fun VideoPlayerScreen(
                                 selected = !areSubtitlesOff && sub.isSelected,
                                 onClick = {
                                     areSubtitlesOff = false
-                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                        .buildUpon()
-                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                        .setOverrideForType(
-                                            TrackSelectionOverride(sub.group.mediaTrackGroup, sub.trackIndex)
-                                        )
-                                        .build()
+                                    activeExoPlayer?.let { p ->
+                                        p.trackSelectionParameters = p.trackSelectionParameters
+                                            .buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(sub.group.mediaTrackGroup, sub.trackIndex)
+                                            )
+                                            .build()
+                                    }
                                     activeModal = PlayerSettingsModal.NONE
                                 }
                             )
@@ -1250,10 +1704,13 @@ fun VideoPlayerScreen(
                         selected = isAutoQuality,
                         onClick = {
                             isAutoQuality = true
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                .buildUpon()
-                                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                .build()
+                            latestOnManualQualitySelected(false)
+                            activeExoPlayer?.let { p ->
+                                p.trackSelectionParameters = p.trackSelectionParameters
+                                    .buildUpon()
+                                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                    .build()
+                            }
                             activeModal = PlayerSettingsModal.NONE
                         }
                     )
@@ -1263,12 +1720,15 @@ fun VideoPlayerScreen(
                             selected = !isAutoQuality && quality.isSelected,
                             onClick = {
                                 isAutoQuality = false
-                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                    .buildUpon()
-                                    .setOverrideForType(
-                                        TrackSelectionOverride(quality.group.mediaTrackGroup, quality.trackIndex)
-                                    )
-                                    .build()
+                                latestOnManualQualitySelected(true)
+                                activeExoPlayer?.let { p ->
+                                    p.trackSelectionParameters = p.trackSelectionParameters
+                                        .buildUpon()
+                                        .setOverrideForType(
+                                            TrackSelectionOverride(quality.group.mediaTrackGroup, quality.trackIndex)
+                                        )
+                                        .build()
+                                }
                                 activeModal = PlayerSettingsModal.NONE
                             }
                         )
@@ -1288,7 +1748,7 @@ fun VideoPlayerScreen(
                             selected = playbackSpeed == speed,
                             onClick = {
                                 playbackSpeed = speed
-                                exoPlayer.playbackParameters = PlaybackParameters(speed)
+                                activeExoPlayer?.playbackParameters = PlaybackParameters(speed)
                                 activeModal = PlayerSettingsModal.NONE
                             }
                         )

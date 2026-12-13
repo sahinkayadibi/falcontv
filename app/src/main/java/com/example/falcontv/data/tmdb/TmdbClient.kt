@@ -6,12 +6,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URLEncoder
 
 class TmdbClient(private val apiKey: String) {
     private val client = OkHttpClient()
     private val gson = Gson()
     private val baseUrl = "https://api.themoviedb.org/3"
     private val defaultLanguage = "tr-TR"
+
+    private fun encodeQuery(query: String): String =
+        URLEncoder.encode(query.trim(), "UTF-8")
 
     suspend fun getTrendingMovies(): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
         fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/trending/movie/week?api_key=$apiKey&language=$defaultLanguage")
@@ -29,7 +33,8 @@ class TmdbClient(private val apiKey: String) {
     }
 
     suspend fun searchMovies(query: String): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
-        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/search/movie?api_key=$apiKey&language=$defaultLanguage&query=$query")
+        val encoded = encodeQuery(query)
+        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/search/movie?api_key=$apiKey&language=$defaultLanguage&query=$encoded")
             .map { it.results }
     }
 
@@ -49,8 +54,63 @@ class TmdbClient(private val apiKey: String) {
         }
 
     suspend fun searchMulti(query: String): Result<List<TmdbSearchResult>> = withContext(Dispatchers.IO) {
-        fetchData<TmdbResponse<TmdbSearchResult>>("$baseUrl/search/multi?api_key=$apiKey&language=$defaultLanguage&query=$query")
+        val encoded = encodeQuery(query)
+        fetchData<TmdbResponse<TmdbSearchResult>>("$baseUrl/search/multi?api_key=$apiKey&language=$defaultLanguage&query=$encoded")
             .map { it.results }
+    }
+
+    suspend fun discoverMovies(
+        genreId: Int? = null,
+        watchProviderId: Int? = null,
+        watchRegion: String = "TR",
+        page: Int = 1
+    ): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
+        val url = buildString {
+            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=popularity.desc&page=$page")
+            if (genreId != null && genreId > 0) append("&with_genres=$genreId")
+            if (watchProviderId != null && watchProviderId > 0) {
+                append("&with_watch_providers=$watchProviderId&watch_region=$watchRegion")
+            }
+        }
+        fetchData<TmdbResponse<TmdbMovie>>(url).map { it.results }
+    }
+
+    suspend fun discoverTvShows(
+        genreId: Int? = null,
+        watchProviderId: Int? = null,
+        networkId: Int? = null,
+        watchRegion: String = "TR",
+        page: Int = 1
+    ): Result<List<TmdbTvShow>> = withContext(Dispatchers.IO) {
+        val url = buildString {
+            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=popularity.desc&page=$page")
+            if (genreId != null && genreId > 0) append("&with_genres=$genreId")
+            if (watchProviderId != null && watchProviderId > 0) {
+                append("&with_watch_providers=$watchProviderId&watch_region=$watchRegion")
+            }
+            if (networkId != null && networkId > 0) {
+                append("&with_networks=$networkId")
+            }
+        }
+        fetchData<TmdbResponse<TmdbTvShow>>(url).map { it.results }
+    }
+
+    suspend fun getWatchProviderLogos(region: String = "TR"): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
+        val tvRes = fetchData<TmdbWatchProvidersResponse>(
+            "$baseUrl/watch/providers/tv?api_key=$apiKey&language=$defaultLanguage&watch_region=$region"
+        )
+        val movieRes = fetchData<TmdbWatchProvidersResponse>(
+            "$baseUrl/watch/providers/movie?api_key=$apiKey&language=$defaultLanguage&watch_region=$region"
+        )
+        val merged = mutableMapOf<Int, String>()
+        movieRes.getOrNull()?.results.orEmpty().forEach { p ->
+            if (p.fullLogoUrl.isNotBlank()) merged[p.providerId] = p.fullLogoUrl
+        }
+        tvRes.getOrNull()?.results.orEmpty().forEach { p ->
+            if (p.fullLogoUrl.isNotBlank()) merged[p.providerId] = p.fullLogoUrl
+        }
+        if (merged.isNotEmpty()) Result.success(merged)
+        else Result.failure(tvRes.exceptionOrNull() ?: movieRes.exceptionOrNull() ?: Exception("Provider logos unavailable"))
     }
 
     private inline fun <reified T> fetchData(url: String): Result<T> {

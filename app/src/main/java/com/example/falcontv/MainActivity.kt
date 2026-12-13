@@ -1,31 +1,42 @@
 package com.example.falcontv
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.player.WebPlayerScreen
 import com.example.falcontv.ui.screens.AttachedSnifferWebView
 import com.example.falcontv.ui.screens.CloudflareDialog
 import com.example.falcontv.ui.screens.ContentDetailScreen
 import com.example.falcontv.data.model.Episode
+import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.ui.screens.AccountSheet
+import com.example.falcontv.ui.screens.AppSettingsSheet
+import com.example.falcontv.ui.screens.AppUpdateDialog
 import com.example.falcontv.ui.screens.HomeScreen
+import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
+import com.example.falcontv.ui.screens.SplashAnimationOverlay
 import com.example.falcontv.ui.theme.FalcontvTheme
+import com.example.falcontv.ui.theme.ProvideFalconStrings
 import com.example.falcontv.ui.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
@@ -34,14 +45,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         setContent {
-            FalcontvTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    FalconTvApp()
-                }
-            }
+            FalconTvApp()
         }
     }
 }
@@ -54,6 +58,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val catalogState by viewModel.catalogState.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedContentDetail by viewModel.selectedContentDetail.collectAsState()
+    val selectedContentDetailUrl by viewModel.selectedContentDetailUrl.collectAsState()
     val isLoadingDetail by viewModel.isLoadingDetail.collectAsState()
     val isExtractingStream by viewModel.isExtractingStream.collectAsState()
     val sniffingPageUrl by viewModel.sniffingPageUrl.collectAsState()
@@ -63,19 +68,45 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val playingWebPage by viewModel.playingWebPage.collectAsState()
     val savedRepositories by viewModel.savedRepositories.collectAsState()
     val favoriteItems by viewModel.favoriteItems.collectAsState()
+    val savedItems by viewModel.savedItems.collectAsState()
+    val downloadedItems by viewModel.downloadedItems.collectAsState()
+    val userAccount by viewModel.userAccount.collectAsState()
+    val pairedDevices by viewModel.pairedDevices.collectAsState()
+    val playbackSettings by viewModel.playbackSettings.collectAsState()
+    val appSettings by viewModel.appSettings.collectAsState()
+    val accountDialogMode by viewModel.accountDialogMode.collectAsState()
+    val playbackSettingsSection by viewModel.playbackSettingsSection.collectAsState()
+    val appSettingsSection by viewModel.appSettingsSection.collectAsState()
     val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()
     val watchProgressByEpisodeKey by viewModel.watchProgressByEpisodeKey.collectAsState()
     val isProviderManagerVisible by viewModel.isProviderManagerVisible.collectAsState()
     val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
     val cloudflareUrlToResolve by viewModel.cloudflareUrlToResolve.collectAsState()
     val providerPlaybackOptions by viewModel.providerPlaybackOptions.collectAsState()
+    val pendingQualityUpgrade by viewModel.pendingQualityUpgrade.collectAsState()
+    val appUpdateState by viewModel.appUpdateState.collectAsState()
+    val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
+    var showSplashOverlay by rememberSaveable {
+        mutableStateOf(viewModel.appSettings.value.showSplashAnimation)
+    }
 
     val currentPlaying = playingMedia
     val isExtracting = isExtractingStream || sniffingPageUrl != null || cloudflareUrlToResolve != null
 
-    val isAtHomeRoot = viewModel.isAtHomeRoot()
+    // Kullanıcının Ayarlar -> Ekran Yönü tercihini (Dikey / Yatay / Otomatik) gerçek zamanlı uygula
+    LaunchedEffect(appSettings.orientationMode, currentPlaying == null) {
+        val hostActivity = context as? Activity ?: return@LaunchedEffect
+        val targetOrientation = when (appSettings.orientationMode) {
+            AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            AppOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            AppOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (hostActivity.requestedOrientation != targetOrientation) {
+            hostActivity.requestedOrientation = targetOrientation
+        }
+    }
 
     // BackHandler for Exit Confirmation on Main Screen
     val isOverlayActive = currentPlaying != null ||
@@ -83,42 +114,81 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             selectedContentDetail != null ||
             isProviderManagerVisible ||
             isSourceDialogVisible ||
+            accountDialogMode != null ||
+            playbackSettingsSection != null ||
+            appSettingsSection != null ||
             isExtracting
 
-    BackHandler(enabled = !isOverlayActive) {
-        if (!isAtHomeRoot) {
-            viewModel.resetToHomeRoot()
-        } else {
-            showExitDialog = true
-        }
-    }
+    FalcontvTheme(themeMode = appSettings.themeMode) {
+        ProvideFalconStrings(language = appSettings.language) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                BackHandler(enabled = !isOverlayActive) {
+                    if (!viewModel.isAtHomeRoot()) {
+                        viewModel.resetToHomeRoot()
+                    } else {
+                        showExitDialog = true
+                    }
+                }
 
-    if (isExtracting) {
-        BackHandler(enabled = true) {
-            viewModel.cancelExtraction()
-            if (cloudflareUrlToResolve != null) viewModel.dismissCloudflareDialog()
-        }
-    }
+                if (isExtracting) {
+                    BackHandler(enabled = true) {
+                        viewModel.cancelExtraction()
+                        if (cloudflareUrlToResolve != null) viewModel.dismissCloudflareDialog()
+                    }
+                }
 
-    if (currentPlaying != null) {
-        // Intercept back button when player is active
-        BackHandler(enabled = true) {
-            viewModel.dismissPlayer()
-        }
+                if (currentPlaying != null) {
+                    // Intercept back button when player is active
+                    BackHandler(enabled = true) {
+                        viewModel.dismissPlayer()
+                    }
 
-        // Native Direct ExoPlayer Mode ONLY
-        VideoPlayerScreen(
-            mediaItem = currentPlaying,
-            resolvedStreamUrl = currentPlaying.streamUrl,
-            isSwitchingSource = isSwitchingSource,
-            onSwitchSource = { option, currentPosMs ->
-                viewModel.switchStreamSource(option, currentPosMs)
-            },
-            onProgressUpdate = { posMs, durMs ->
-                viewModel.onPlaybackProgress(posMs, durMs)
-            },
-            onBack = { viewModel.dismissPlayer() }
-        )
+                    val adjacentEpisodes = remember(currentPlaying, selectedContentDetail) {
+                        viewModel.findAdjacentEpisodesForCurrentPlayback()
+                    }
+                    val isSeriesPlayback = remember(currentPlaying, selectedContentDetail, adjacentEpisodes) {
+                        viewModel.isCurrentPlaybackSeries() ||
+                            adjacentEpisodes.previous != null ||
+                            adjacentEpisodes.next != null
+                    }
+
+                    // Native Direct ExoPlayer Mode ONLY
+                    VideoPlayerScreen(
+                        mediaItem = currentPlaying,
+                        resolvedStreamUrl = currentPlaying.streamUrl,
+                        isSwitchingSource = isSwitchingSource || isExtractingStream,
+                        playbackSettings = playbackSettings,
+                        appOrientationMode = appSettings.orientationMode,
+                        isSeries = isSeriesPlayback,
+                        hasPreviousEpisode = adjacentEpisodes.previous != null,
+                        hasNextEpisode = adjacentEpisodes.next != null,
+                        pendingQualityUpgrade = pendingQualityUpgrade,
+                        onPlayPreviousEpisode = { viewModel.playPreviousEpisodeIfAvailable() },
+                        onPlayNextEpisode = { viewModel.playNextEpisodeIfAvailable() },
+                        onSwitchSource = { option, currentPosMs ->
+                            viewModel.switchStreamSource(option, currentPosMs)
+                        },
+                        onVideoQualityDetected = { width, height ->
+                            viewModel.onPlayerVideoQualityDetected(width, height)
+                        },
+                        onManualQualitySelected = { isManual ->
+                            viewModel.onPlayerManualQualitySelected(isManual)
+                        },
+                        onSeamlessQualityUpgradeApplied = { upgraded ->
+                            viewModel.onSeamlessQualityUpgradeApplied(upgraded)
+                        },
+                        onSeamlessQualityUpgradeFailed = {
+                            viewModel.onSeamlessQualityUpgradeFailed()
+                        },
+                        onProgressUpdate = { posMs, durMs ->
+                            viewModel.onPlaybackProgress(posMs, durMs)
+                        },
+                        onBack = { viewModel.dismissPlayer() }
+                    )
     } else if (playingWebPage != null) {
         BackHandler(enabled = true) {
             viewModel.dismissWebPlayer()
@@ -170,19 +240,24 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             )
         }
 
-        // Provider / Extension Manager Sheet (Matching Cloudstream UI!)
+        // Provider / Extension Manager Sheet
         if (isProviderManagerVisible) {
             ProviderManagerSheet(
                 providers = providers,
                 activeProvider = activeProvider,
+                deletedCount = viewModel.getDeletedProvidersCount(),
                 resolveDisplayHost = { provider -> viewModel.resolveProviderDisplayHost(provider) },
+                resolveFullUrl = { provider -> viewModel.resolveProviderFullUrl(provider) },
                 hasDomainOverride = { provider -> viewModel.hasProviderDomainOverride(provider) },
                 onSelectProvider = { provider -> viewModel.selectProvider(provider) },
                 onToggleEnabled = { provider, enabled -> viewModel.setProviderEnabled(provider, enabled) },
-                onUpdateDomain = { provider, input -> viewModel.updateProviderDomain(provider, input) },
+                onUpdateDomain = { provider, input, newName ->
+                    viewModel.updateProviderDomain(provider, input, newName)
+                },
                 onResetDomain = { provider -> viewModel.resetProviderDomain(provider) },
                 onAddCustomSite = { name, url -> viewModel.addCustomSiteProvider(name, url) },
                 onDeleteCustomSite = { provider -> viewModel.removeCustomSiteProvider(provider) },
+                onRestoreDeletedSites = { viewModel.restoreDeletedSiteProviders() },
                 onDismiss = { viewModel.showProviderManager(false) },
                 onOpenSourceSettings = { viewModel.showSourceDialog(true) }
             )
@@ -193,6 +268,28 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             BackHandler(enabled = true) {
                 viewModel.dismissContentDetail()
             }
+            val selectedDetailKey = WatchProgressHelper.extractContentKey(selectedContentDetailUrl)
+            val isDetailSaved = remember(savedItems, selectedContentDetailUrl, selectedDetailKey) {
+                savedItems.any { item ->
+                    item.detailUrl == selectedContentDetailUrl ||
+                        (selectedDetailKey.isNotBlank() &&
+                            WatchProgressHelper.extractContentKey(item.detailUrl) == selectedDetailKey)
+                }
+            }
+            val isDetailFavorite = remember(favoriteItems, selectedContentDetailUrl, selectedDetailKey) {
+                favoriteItems.any { fav ->
+                    fav.detailUrl == selectedContentDetailUrl ||
+                        (selectedDetailKey.isNotBlank() &&
+                            WatchProgressHelper.extractContentKey(fav.detailUrl) == selectedDetailKey)
+                }
+            }
+            val isDetailDownloaded = remember(downloadedItems, selectedContentDetailUrl, selectedDetailKey) {
+                downloadedItems.any { dl ->
+                    dl.detailUrl == selectedContentDetailUrl ||
+                        (selectedDetailKey.isNotBlank() &&
+                            WatchProgressHelper.extractContentKey(dl.episodeUrl, dl.detailUrl) == selectedDetailKey)
+                }
+            }
             ContentDetailScreen(
                 detail = selectedContentDetail!!,
                 onPlayEpisode = { episode -> viewModel.playEpisode(episode, startFromBeginning = false) },
@@ -200,13 +297,19 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
                 watchProgressByEpisodeKey = watchProgressByEpisodeKey,
                 onDismiss = { viewModel.dismissContentDetail() },
                 onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
+                isSaved = isDetailSaved,
+                onToggleSaved = { viewModel.toggleSelectedContentSaved() },
+                isFavorite = isDetailFavorite,
+                onToggleFavorite = { viewModel.toggleSelectedContentFavorite() },
+                isDownloaded = isDetailDownloaded,
+                onDownload = { viewModel.downloadSelectedContent() },
                 isExtractingStream = isExtractingStream || sniffingPageUrl != null,
                 streamExtractError = streamExtractError,
                 onClearStreamError = { viewModel.clearStreamError() }
             )
         }
 
-        // Source Repository Configuration Dialog
+        // Source Repository Configuration Dialog (4.a İçerik Girme İşlemi)
         if (isSourceDialogVisible) {
             SourceDialog(
                 currentUrl = viewModel.getSavedSourceUrl(),
@@ -215,6 +318,73 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
                 onSelectRepo = { repo -> viewModel.loadRepo(repo.url) },
                 onAddRepo = { title, url -> viewModel.addRepository(title, url) },
                 onDeleteRepo = { repoId -> viewModel.deleteRepository(repoId) }
+            )
+        }
+
+        // Account Sheet (1. Hesap: Mail ile giriş / Eşleştirme kodu / Eşleştirilmiş Cihazlar)
+        accountDialogMode?.let { mode ->
+            AccountSheet(
+                account = userAccount,
+                pairedDevices = pairedDevices,
+                initialMode = mode,
+                onSignInWithEmail = { email, password, displayName ->
+                    viewModel.signInWithEmail(email, password, displayName)
+                },
+                onSignInWithPairingCode = { code, deviceName ->
+                    viewModel.signInWithPairingCode(code, deviceName)
+                },
+                onRemovePairedDevice = { deviceId ->
+                    viewModel.removePairedDevice(deviceId)
+                },
+                onSignOut = { viewModel.signOutAccount() },
+                onDismiss = { viewModel.showAccountDialog(null) }
+            )
+        }
+
+        // Playback Settings Sheet (3. Oynatma)
+        playbackSettingsSection?.let { focus ->
+            PlaybackSettingsSheet(
+                settings = playbackSettings,
+                focusSection = focus,
+                onSourceSelectionModeChange = { viewModel.setSourceSelectionMode(it) },
+                onAutoPlayNextChange = { viewModel.setAutoPlayNextEpisode(it) },
+                onSkipIntrosCreditsChange = { viewModel.setSkipIntrosAndCredits(it) },
+                onVideoQualityChange = { viewModel.setVideoQualityPreference(it) },
+                onAudioLanguageChange = { viewModel.setPreferredAudioLanguage(it) },
+                onSubtitleLanguageChange = { viewModel.setPreferredSubtitleLanguage(it) },
+                onDismiss = { viewModel.showPlaybackSettingsDialog(null) }
+            )
+        }
+
+        // App Settings Sheet (5. Ayarlar: Tema / Uygulama Dili / Ekran Yönü / Açılış Animasyonu / Güncelleme)
+        appSettingsSection?.let { focus ->
+            AppSettingsSheet(
+                settings = appSettings,
+                focusSection = focus,
+                updateState = appUpdateState,
+                onThemeModeChange = { viewModel.setAppThemeMode(it) },
+                onLanguageChange = { viewModel.setAppLanguage(it) },
+                onOrientationModeChange = { viewModel.setAppOrientationMode(it) },
+                onShowSplashAnimationChange = { viewModel.setShowSplashAnimation(it) },
+                onAutoCheckUpdatesChange = { viewModel.setAutoCheckUpdates(it) },
+                onUpdateFeedUrlSave = { viewModel.setUpdateFeedUrl(it) },
+                onResetUpdateFeedUrl = { viewModel.resetUpdateFeedUrl() },
+                onCheckForUpdates = { viewModel.checkForAppUpdates(manual = true) },
+                onOpenUpdateDialog = { viewModel.openUpdateDialog() },
+                onDismiss = { viewModel.showAppSettingsDialog(null) }
+            )
+        }
+
+        // In-App OTA Update Dialog (GitHub Releases / Custom JSON)
+        if (isUpdateDialogVisible) {
+            AppUpdateDialog(
+                updateState = appUpdateState,
+                onStartDownload = { viewModel.startAppUpdateDownload() },
+                onCancelDownload = { viewModel.cancelAppUpdateDownload() },
+                onInstallNow = { viewModel.installDownloadedUpdate() },
+                onOpenPermissionSettings = { viewModel.openInstallPermissionSettings() },
+                onRetryCheck = { viewModel.checkForAppUpdates(manual = true) },
+                onDismiss = { remindLater -> viewModel.dismissAppUpdateDialog(remindLater) }
             )
         }
 
@@ -270,6 +440,16 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
                 },
                 shape = RoundedCornerShape(16.dp)
             )
+        }
+    }
+
+                    if (showSplashOverlay) {
+                        SplashAnimationOverlay(
+                            onFinished = { showSplashOverlay = false }
+                        )
+                    }
+                }
+            }
         }
     }
 }

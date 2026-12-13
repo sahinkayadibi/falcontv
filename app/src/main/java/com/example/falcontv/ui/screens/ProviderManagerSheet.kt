@@ -5,7 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,13 +14,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,18 +37,22 @@ private val QUICK_TLDS = listOf(".nl", ".ws", ".pw", ".life", ".live", ".org", "
 fun ProviderManagerSheet(
     providers: List<SiteProvider>,
     activeProvider: SiteProvider?,
+    deletedCount: Int = 0,
     resolveDisplayHost: (SiteProvider) -> String,
+    resolveFullUrl: (SiteProvider) -> String = resolveDisplayHost,
     hasDomainOverride: (SiteProvider) -> Boolean,
     onSelectProvider: (SiteProvider) -> Unit,
     onToggleEnabled: (SiteProvider, Boolean) -> Unit,
-    onUpdateDomain: (SiteProvider, String) -> Boolean,
+    onUpdateDomain: (SiteProvider, String, String?) -> Boolean,
     onResetDomain: (SiteProvider) -> Unit,
     onAddCustomSite: (name: String, url: String) -> Boolean,
     onDeleteCustomSite: (SiteProvider) -> Unit,
+    onRestoreDeletedSites: () -> Unit = {},
     onDismiss: () -> Unit,
     onOpenSourceSettings: () -> Unit
 ) {
     var editingProvider by remember { mutableStateOf<SiteProvider?>(null) }
+    var deletingProvider by remember { mutableStateOf<SiteProvider?>(null) }
     var showAddSiteDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -80,7 +84,7 @@ fun ProviderManagerSheet(
                         text = "Site Kaynakları (${providers.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -113,12 +117,34 @@ fun ProviderManagerSheet(
                 }
             }
 
-            Text(
-                text = "Site uzantısı değiştiğinde kalem ikonundan (.ws, .pw, .life vb.) güncelleyebilir veya yeni site ekleyebilirsiniz.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Tüm kaynakları kalem ikonuyla düzenleyebilir veya çöp kutusuyla silebilirsiniz.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (deletedCount > 0) {
+                    TextButton(
+                        onClick = onRestoreDeletedSites,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Restore,
+                            contentDescription = "Geri Yükle",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Geri Yükle ($deletedCount)", fontSize = 11.sp)
+                    }
+                }
+            }
 
             if (providers.isEmpty()) {
                 Box(
@@ -136,7 +162,10 @@ fun ProviderManagerSheet(
                         .heightIn(max = 500.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(providers, key = { "${it.name}_${it.id}" }) { provider ->
+                    itemsIndexed(
+                        providers,
+                        key = { idx, provider -> "${idx}_${provider.id}_${provider.name}" }
+                    ) { _, provider ->
                         val isSelected = activeProvider != null &&
                             (provider.name.equals(activeProvider.name, ignoreCase = true) ||
                                 provider.mainUrl == activeProvider.mainUrl)
@@ -150,11 +179,7 @@ fun ProviderManagerSheet(
                             },
                             onEditDomain = { editingProvider = provider },
                             onToggleEnabled = { enabled -> onToggleEnabled(provider, enabled) },
-                            onDeleteCustom = if (provider.isCustom) {
-                                { onDeleteCustomSite(provider) }
-                            } else {
-                                null
-                            }
+                            onDelete = { deletingProvider = provider }
                         )
                     }
                 }
@@ -164,19 +189,46 @@ fun ProviderManagerSheet(
     }
 
     editingProvider?.let { target ->
+        val resolvedUrl = resolveFullUrl(target).ifBlank { target.mainUrl }
         EditProviderDomainDialog(
             provider = target,
-            currentUrl = SiteDomainHelper.normalizeSiteUrl(resolveDisplayHost(target)) ?: target.mainUrl,
+            currentUrl = resolvedUrl,
             hasOverride = hasDomainOverride(target),
             onDismiss = { editingProvider = null },
-            onSave = { input ->
-                val ok = onUpdateDomain(target, input)
+            onSave = { newName, inputUrl ->
+                val ok = onUpdateDomain(target, inputUrl, newName)
                 if (ok) editingProvider = null
                 ok
             },
             onReset = {
                 onResetDomain(target)
                 editingProvider = null
+            }
+        )
+    }
+
+    deletingProvider?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingProvider = null },
+            title = { Text("Kaynağı Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"${target.name}\" kaynağını listeden silmek istediğinize emin misiniz?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCustomSite(target)
+                        deletingProvider = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Sil")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingProvider = null }) {
+                    Text("İptal")
+                }
             }
         )
     }
@@ -201,12 +253,9 @@ fun ProviderItemRow(
     onSelect: () -> Unit,
     onEditDomain: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
-    onDeleteCustom: (() -> Unit)?
+    onDelete: () -> Unit
 ) {
-    val isEditableWebSite = !provider.mainUrl.startsWith("file://") &&
-        !provider.mainUrl.endsWith(".m3u", ignoreCase = true) &&
-        !provider.mainUrl.endsWith(".m3u8", ignoreCase = true) &&
-        !provider.mainUrl.endsWith(".json", ignoreCase = true)
+    val isWebSite = !provider.mainUrl.startsWith("file://")
 
     Surface(
         modifier = Modifier
@@ -255,7 +304,7 @@ fun ProviderItemRow(
                         text = provider.name,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -287,35 +336,35 @@ fun ProviderItemRow(
                 )
             }
 
-            if (isEditableWebSite) {
+            // Her kaynak düzenlenebilir
+            if (isWebSite) {
                 IconButton(
                     onClick = onEditDomain,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Edit,
-                        contentDescription = "Uzantı / Adres Düzenle",
-                        tint = Color.White.copy(alpha = 0.85f),
+                        contentDescription = "Kaynağı Düzenle",
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            if (onDeleteCustom != null) {
-                IconButton(
-                    onClick = onDeleteCustom,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Siteyi Sil",
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+            // Her kaynak silinebilir
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Kaynağı Sil",
+                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
 
-            if (isEditableWebSite) {
+            if (isWebSite) {
                 Switch(
                     checked = provider.isEnabled,
                     onCheckedChange = onToggleEnabled,
@@ -332,29 +381,45 @@ private fun EditProviderDomainDialog(
     currentUrl: String,
     hasOverride: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String) -> Boolean,
+    onSave: (newName: String, newUrlOrTld: String) -> Boolean,
     onReset: () -> Unit
 ) {
-    var input by remember(provider.mainUrl) { mutableStateOf(currentUrl) }
+    var nameInput by remember(provider.name) { mutableStateOf(provider.name) }
+    var input by remember(provider.mainUrl, currentUrl) { mutableStateOf(currentUrl) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val previewUrl = remember(input, currentUrl) {
-        SiteDomainHelper.applyDomainOrTldUpdate(currentUrl, input)
+        val trimmed = input.trim()
+        if (SiteDomainHelper.isDirectPlaylistUrl(trimmed) ||
+            trimmed.endsWith(".json", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            SiteDomainHelper.applyDomainOrTldUpdate(currentUrl, trimmed)
+        }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "${provider.name} — Adres / Uzantı",
+                text = "Kaynağı Düzenle",
                 fontWeight = FontWeight.Bold,
                 fontSize = 17.sp
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Kaynak Adı") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 Text(
-                    text = "Sadece yeni uzantıyı (ör. .ws, .pw, .life) veya tam adresi yazabilirsiniz:",
+                    text = "Yeni uzantıyı (ör. .ws, .pw, .life) veya tam adresi yazabilirsiniz:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -365,7 +430,7 @@ private fun EditProviderDomainDialog(
                         input = it
                         errorText = null
                     },
-                    label = { Text("Yeni uzantı veya tam adres") },
+                    label = { Text("Adres veya uzantı") },
                     placeholder = { Text(".ws veya https://...") },
                     singleLine = true,
                     isError = errorText != null,
@@ -411,7 +476,7 @@ private fun EditProviderDomainDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!onSave(input)) {
+                    if (!onSave(nameInput, input)) {
                         errorText = "Geçerli bir uzantı (.ws gibi) veya web adresi girin."
                     }
                 }
