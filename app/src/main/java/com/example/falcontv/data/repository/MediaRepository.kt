@@ -704,7 +704,8 @@ class MediaRepository(
                 language = parsed.language ?: defaults.language,
                 orientationMode = parsed.orientationMode ?: defaults.orientationMode,
                 updateFeedUrl = parsed.updateFeedUrl ?: defaults.updateFeedUrl,
-                dismissedUpdateVersion = parsed.dismissedUpdateVersion ?: defaults.dismissedUpdateVersion
+                dismissedUpdateVersion = parsed.dismissedUpdateVersion ?: defaults.dismissedUpdateVersion,
+                lastNotifiedUpdateVersion = parsed.lastNotifiedUpdateVersion ?: defaults.lastNotifiedUpdateVersion
             )
             if (!json.contains("\"showSplashAnimation\"")) {
                 normalized = normalized.copy(showSplashAnimation = defaults.showSplashAnimation)
@@ -999,25 +1000,41 @@ class MediaRepository(
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
-                val silent = streamSniffer.fetchPageSilently(resolvedDomain, timeoutMs = 8_000L)
-                val silentPage = silent.getOrNull()
-                if (silentPage != null) {
+                // Fetch the actual search URL invisibly in WebView so TLS/WAF-protected sites
+                // (e.g. FilmModu) return search results directly in the background without popping a visible dialog.
+                val primarySearchUrl = siteScraper.buildPrimarySearchUrl(provider, resolvedDomain, query)
+                val silentSearch = streamSniffer.fetchPageSilently(primarySearchUrl, timeoutMs = 9_000L).getOrNull()
+                if (silentSearch != null) {
                     updateCloudflareCredentials(
-                        cookie = silentPage.cookie,
-                        userAgent = silentPage.userAgent,
+                        cookie = silentSearch.cookie,
+                        userAgent = silentSearch.userAgent,
                         html = null,
-                        url = silentPage.finalUrl
+                        url = silentSearch.finalUrl
                     )
-                    val retry = siteScraper.search(
-                        provider,
-                        query,
-                        silentPage.userAgent.ifBlank { creds?.userAgent },
-                        silentPage.cookie.ifBlank { creds?.cookie },
-                        null
+                    val parsedFromWebView = siteScraper.search(
+                        provider = provider,
+                        query = query,
+                        ua = silentSearch.userAgent.ifBlank { creds?.userAgent },
+                        cookie = silentSearch.cookie.ifBlank { creds?.cookie },
+                        htmlFromWebView = silentSearch.html
                     )
-                    if (retry.isSuccess) return retry
+                    if (parsedFromWebView.isSuccess && !parsedFromWebView.getOrNull().isNullOrEmpty()) {
+                        return parsedFromWebView
+                    }
+                    // If the silent search page loaded cleanly (not a Cloudflare challenge), try one OkHttp search
+                    // with the fresh WebView cookies; if still blocked by OkHttp TLS fingerprint, return empty
+                    // cleanly instead of popping a visible website dialog in an infinite loop.
+                    val retryWithFreshCookies = siteScraper.search(
+                        provider = provider,
+                        query = query,
+                        ua = silentSearch.userAgent.ifBlank { creds?.userAgent },
+                        cookie = silentSearch.cookie.ifBlank { creds?.cookie },
+                        htmlFromWebView = null
+                    )
+                    if (retryWithFreshCookies.isSuccess) return retryWithFreshCookies
+                    return parsedFromWebView.recover { emptyList() }
                 }
-                return Result.failure(Exception("CLOUDFLARE_REQUIRED:$resolvedDomain"))
+                return Result.failure(Exception("CLOUDFLARE_REQUIRED:$primarySearchUrl"))
             }
         }
         return result

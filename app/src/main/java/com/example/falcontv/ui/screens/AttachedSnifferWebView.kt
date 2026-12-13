@@ -12,13 +12,16 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.falcontv.data.scraper.BackgroundStreamSniffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Window-Attached Sniffer WebView.
@@ -33,6 +36,14 @@ fun AttachedSnifferWebView(
     val latestOnStreamDetected = rememberUpdatedState(onStreamDetected)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val detectedOnce = remember(pageUrl) { AtomicBoolean(false) }
+    val bestLowResRef = remember(pageUrl) { AtomicReference<Triple<String, String?, Int>?>(null) }
+    val lowResTimerRef = remember(pageUrl) { AtomicReference<Runnable?>(null) }
+
+    DisposableEffect(pageUrl) {
+        onDispose {
+            lowResTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -63,10 +74,28 @@ fun AttachedSnifferWebView(
                             val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
 
                             val lower = url.lowercase()
-                            if (isVideoStream(lower) && detectedOnce.compareAndSet(false, true)) {
+                            if (isVideoStream(lower) && !BackgroundStreamSniffer.AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(lower)) {
                                 val cookies = cookieManager.getCookie(url) ?: cookieManager.getCookie(pageUrl)
-                                mainHandler.post {
-                                    latestOnStreamDetected.value(url, cookies)
+                                if (BackgroundStreamSniffer.isLikelyLowOrChildStream(url)) {
+                                    val score = BackgroundStreamSniffer.scoreStreamCandidateUrl(url)
+                                    val prev = bestLowResRef.get()
+                                    if (prev == null || score > prev.third) {
+                                        bestLowResRef.set(Triple(url, cookies, score))
+                                    }
+                                    val fallback = Runnable {
+                                        val best = bestLowResRef.get() ?: return@Runnable
+                                        if (detectedOnce.compareAndSet(false, true)) {
+                                            latestOnStreamDetected.value(best.first, best.second)
+                                        }
+                                    }
+                                    if (lowResTimerRef.compareAndSet(null, fallback)) {
+                                        mainHandler.postDelayed(fallback, 1_200L)
+                                    }
+                                } else if (detectedOnce.compareAndSet(false, true)) {
+                                    lowResTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+                                    mainHandler.post {
+                                        latestOnStreamDetected.value(url, cookies)
+                                    }
                                 }
                             }
                             return super.shouldInterceptRequest(view, request)

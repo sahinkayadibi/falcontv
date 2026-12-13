@@ -1,13 +1,18 @@
 package com.example.falcontv
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,8 +23,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.player.WebPlayerScreen
 import com.example.falcontv.ui.screens.AttachedSnifferWebView
@@ -39,19 +49,40 @@ import com.example.falcontv.ui.theme.ProvideFalconStrings
 import com.example.falcontv.ui.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
+    private var notificationUpdateTapCount by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
+        UpdateNotificationHelper.ensureNotificationChannel(this)
+        handleUpdateLaunchIntent(intent)
         setContent {
-            FalconTvApp()
+            FalconTvApp(notificationUpdateTapCount = notificationUpdateTapCount)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateLaunchIntent(intent)
+    }
+
+    private fun handleUpdateLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_CHECK, false) == true) {
+            intent.removeExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_CHECK)
+            notificationUpdateTapCount++
         }
     }
 }
 
 @Composable
-fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
+fun FalconTvApp(
+    notificationUpdateTapCount: Int = 0,
+    viewModel: MainViewModel = viewModel()
+) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val providers by viewModel.providers.collectAsState()
     val activeProvider by viewModel.activeProvider.collectAsState()
     val catalogState by viewModel.catalogState.collectAsState()
@@ -89,6 +120,45 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     var showExitDialog by remember { mutableStateOf(false) }
     var showSplashOverlay by rememberSaveable {
         mutableStateOf(viewModel.appSettings.value.showSplashAnimation)
+    }
+    var hasNotificationPermission by remember {
+        mutableStateOf(UpdateNotificationHelper.hasNotificationPermission(context))
+    }
+    var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted && UpdateNotificationHelper.hasNotificationPermission(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = UpdateNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(notificationUpdateTapCount) {
+        if (notificationUpdateTapCount > 0) {
+            showSplashOverlay = false
+            viewModel.handleNotificationUpdateTap()
+        }
+    }
+
+    LaunchedEffect(showSplashOverlay, appSettings.autoCheckUpdates, hasNotificationPermission) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !showSplashOverlay &&
+            appSettings.autoCheckUpdates &&
+            !hasNotificationPermission &&
+            !hasPromptedNotificationPermission
+        ) {
+            hasPromptedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     val currentPlaying = playingMedia
@@ -368,11 +438,39 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
                 settings = appSettings,
                 focusSection = focus,
                 updateState = appUpdateState,
+                notificationsEnabled = hasNotificationPermission,
                 onThemeModeChange = { viewModel.setAppThemeMode(it) },
                 onLanguageChange = { viewModel.setAppLanguage(it) },
                 onOrientationModeChange = { viewModel.setAppOrientationMode(it) },
                 onShowSplashAnimationChange = { viewModel.setShowSplashAnimation(it) },
-                onAutoCheckUpdatesChange = { viewModel.setAutoCheckUpdates(it) },
+                onAutoCheckUpdatesChange = { enabled ->
+                    viewModel.setAutoCheckUpdates(enabled)
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onRequestNotificationPermission = {
+                    val hostActivity = context as? Activity
+                    val canShowRuntimePrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        hostActivity != null &&
+                        (
+                            !hasPromptedNotificationPermission ||
+                                ActivityCompat.shouldShowRequestPermissionRationale(
+                                    hostActivity,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                )
+                            )
+                    if (canShowRuntimePrompt) {
+                        hasPromptedNotificationPermission = true
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        runCatching {
+                            context.startActivity(
+                                UpdateNotificationHelper.buildAppNotificationSettingsIntent(context)
+                            )
+                        }
+                    }
+                },
                 onUpdateFeedUrlSave = { viewModel.setUpdateFeedUrl(it) },
                 onResetUpdateFeedUrl = { viewModel.resetUpdateFeedUrl() },
                 onCheckForUpdates = { viewModel.checkForAppUpdates(manual = true) },

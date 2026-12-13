@@ -482,6 +482,24 @@ class SiteProviderScraper(
         }.awaitAll().flatten()
     }
 
+    fun buildPrimarySearchUrl(provider: SiteProvider, domain: String, query: String): String {
+        val trimmedQuery = query.trim()
+        val encoded = URLEncoder.encode(trimmedQuery, "UTF-8")
+        val lowerDomain = domain.lowercase()
+        return when (providerKind(provider)) {
+            ProviderKind.HDFILM -> "$domain/search/?q=$encoded"
+            ProviderKind.DIZIBOX -> "$domain/search/${encoded.replace("%20", "+")}/"
+            ProviderKind.INATBOX, ProviderKind.OTHER -> when {
+                lowerDomain.contains("filmmodu") -> "$domain/ara?q=$encoded"
+                lowerDomain.contains("filmmakinesi") -> "$domain/arama/?s=$encoded"
+                lowerDomain.contains("fullhdfilmizlesene") -> "$domain/arama/${encoded.replace("+", "%20")}"
+                else -> "$domain/".toHttpUrlOrNull()?.newBuilder()
+                    ?.addQueryParameter("s", trimmedQuery)
+                    ?.build()?.toString() ?: "$domain/?s=$encoded"
+            }
+        }
+    }
+
     suspend fun search(
         provider: SiteProvider,
         query: String,
@@ -499,19 +517,7 @@ class SiteProviderScraper(
                 return@withContext searchGenericSite(provider, domain, trimmedQuery, ua, cookie)
             }
 
-            val searchUrl = when (kind) {
-                ProviderKind.HDFILM -> {
-                    val encoded = URLEncoder.encode(trimmedQuery, "UTF-8")
-                    "$domain/search/?q=$encoded"
-                }
-                ProviderKind.DIZIBOX -> {
-                    val encoded = URLEncoder.encode(trimmedQuery, "UTF-8").replace("%20", "+")
-                    "$domain/search/$encoded/"
-                }
-                ProviderKind.INATBOX, ProviderKind.OTHER -> "$domain/".toHttpUrlOrNull()?.newBuilder()
-                    ?.addQueryParameter("s", trimmedQuery)
-                    ?.build()?.toString() ?: "$domain/?s=${URLEncoder.encode(trimmedQuery, "UTF-8")}"
-            }
+            val searchUrl = buildPrimarySearchUrl(provider, domain, trimmedQuery)
 
             val html = if (htmlFromWebView != null) {
                 htmlFromWebView
@@ -572,6 +578,8 @@ class SiteProviderScraper(
 
             if (isHdFilm) {
                 items.addAll(parseHdFilmSearchResponse(html, domain, provider.name))
+            } else if (kind == ProviderKind.OTHER) {
+                items.addAll(parseGenericSearchHtml(html, searchUrl, domain, provider.name))
             }
 
             if (items.isEmpty()) {
@@ -1312,17 +1320,32 @@ class SiteProviderScraper(
                 }
             }
 
-            // 1. Direct <video> or <source> tags
-            val videoSrc = doc.select("video source[src], video source[data-src]").first()?.let {
-                it.absUrl("src").ifBlank { it.absUrl("data-src") }
-            }.orEmpty().ifEmpty {
-                doc.select("video").first()?.let { it.absUrl("src").ifBlank { it.absUrl("data-src") } }.orEmpty()
+            // 1. Direct <video> or <source> tags (score all candidates so 1080p/master wins over 480p)
+            val videoCandidates = mutableListOf<Pair<String, String>>()
+            for (srcEl in doc.select("video source[src], video source[data-src]")) {
+                val url = srcEl.absUrl("src").ifBlank { srcEl.absUrl("data-src") }
+                if (url.isNotBlank() && !isTrapStreamUrl(url)) {
+                    val hint = listOf(
+                        srcEl.attr("label"),
+                        srcEl.attr("size"),
+                        srcEl.attr("res"),
+                        srcEl.attr("data-res"),
+                        srcEl.attr("title")
+                    ).firstOrNull { it.isNotBlank() }.orEmpty()
+                    videoCandidates.add(buildAbsUrl(episodeUrl, url) to hint)
+                }
             }
-            if (videoSrc.isNotBlank() && !isTrapStreamUrl(videoSrc)) {
-                val absUrl = buildAbsUrl(episodeUrl, videoSrc)
+            for (vidEl in doc.select("video")) {
+                val url = vidEl.absUrl("src").ifBlank { vidEl.absUrl("data-src") }
+                if (url.isNotBlank() && !isTrapStreamUrl(url)) {
+                    videoCandidates.add(buildAbsUrl(episodeUrl, url) to "")
+                }
+            }
+            val bestVideoSrc = pickBestMediaUrl(videoCandidates)
+            if (!bestVideoSrc.isNullOrBlank()) {
                 return@withContext Result.success(
                     ExtractedStream(
-                        streamUrl = absUrl,
+                        streamUrl = bestVideoSrc,
                         headers = buildPlaybackHeaders(episodeUrl, effectiveUa, cookie),
                         referer = episodeUrl,
                         userAgent = effectiveUa
@@ -1932,41 +1955,51 @@ class SiteProviderScraper(
                 }
             }
 
-            // Vidmoly Direct Resolver
+            // Vidmoly Direct Resolver (pick master/highest quality among all file entries)
             if (lowerEmbed.contains("vidmoly")) {
                 val req = buildGetRequest(embedUrl, ua, null, referer = "https://vidmoly.me/")
                 val html = client.newCall(req).execute().use { it.body?.string() ?: "" }
-                val pattern = Pattern.compile("""file\s*:\s*["'](https?://[^\s"'<>]+\.m3u8[^\s"'<>]*)["']""")
-                val matcher = pattern.matcher(html)
-                if (matcher.find()) {
-                    val found = matcher.group(1)
-                    if (found != null) {
-                        return ExtractedStream(
-                            streamUrl = found,
-                            headers = mapOf("Referer" to embedUrl, "User-Agent" to ua),
-                            referer = embedUrl,
-                            userAgent = ua
-                        )
-                    }
+                val bestVidmoly = findDirectMediaUrl(html)
+                if (!bestVidmoly.isNullOrBlank()) {
+                    return ExtractedStream(
+                        streamUrl = bestVidmoly,
+                        headers = mapOf("Referer" to embedUrl, "User-Agent" to ua),
+                        referer = embedUrl,
+                        userAgent = ua
+                    )
                 }
             }
 
-            // OK.ru Direct Resolver
+            // OK.ru Direct Resolver (prefer HLS manifest or highest resolution variant: full 1080p > hd 720p > sd 480p)
             if (lowerEmbed.contains("ok.ru") || lowerEmbed.contains("odnoklassniki")) {
                 val req = buildGetRequest(embedUrl, ua, null, referer = parentReferer)
                 val html = client.newCall(req).execute().use { it.body?.string() ?: "" }
-                val pattern = Pattern.compile("""(https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*\?*[^"']*)""")
-                val matcher = pattern.matcher(html)
-                if (matcher.find()) {
-                    val found = matcher.group(1)
-                    if (found != null && !isTrapStreamUrl(found)) {
-                        return ExtractedStream(
-                            streamUrl = found,
-                            headers = mapOf("Referer" to embedUrl, "User-Agent" to ua),
-                            referer = embedUrl,
-                            userAgent = ua
-                        )
+                val unescaped = html
+                    .replace("&quot;", "\"")
+                    .replace("\\u0026", "&")
+                    .replace("\\/", "/")
+                val okCandidates = mutableListOf<Pair<String, String>>()
+                Regex("""(?:hlsManifestUrl|ondemandHls)\s*"\s*:\s*"(https?://[^"]+)""", RegexOption.IGNORE_CASE)
+                    .findAll(unescaped)
+                    .forEach { m ->
+                        val u = m.groupValues[1]
+                        if (!isTrapStreamUrl(u)) okCandidates.add(u to "master")
                     }
+                Regex("""\{\s*"name"\s*:\s*"([^"]+)"[^{}]*?"url"\s*:\s*"(https?://[^"]+)"""", RegexOption.IGNORE_CASE)
+                    .findAll(unescaped)
+                    .forEach { m ->
+                        val name = m.groupValues[1]
+                        val u = m.groupValues[2]
+                        if (!isTrapStreamUrl(u)) okCandidates.add(u to name)
+                    }
+                val bestOk = pickBestMediaUrl(okCandidates) ?: findDirectMediaUrl(unescaped)
+                if (!bestOk.isNullOrBlank()) {
+                    return ExtractedStream(
+                        streamUrl = bestOk,
+                        headers = mapOf("Referer" to embedUrl, "User-Agent" to ua),
+                        referer = embedUrl,
+                        userAgent = ua
+                    )
                 }
             }
 
@@ -2831,8 +2864,10 @@ class SiteProviderScraper(
             .findAll(combined)
             .map { it.value.replace("\\/", "/") }
             .filter { isPlausibleHdFilmStream(it) && !isTrapStreamUrl(it) }
+            .distinct()
+            .map { it to "" }
             .toList()
-        return candidates.firstOrNull()
+        return pickBestMediaUrl(candidates)
     }
 
     fun inspectHlsAudioTracks(streamUrl: String, headers: Map<String, String>): List<String> {
@@ -3182,29 +3217,76 @@ class SiteProviderScraper(
         }
     }
 
-    private fun findDirectMediaUrl(html: String): String? {
+    internal fun pickBestMediaUrl(candidates: List<Pair<String, String>>): String? {
+        if (candidates.isEmpty()) return null
+        return candidates
+            .filter { (url, _) ->
+                url.isNotBlank() &&
+                    (url.startsWith("http://") || url.startsWith("https://")) &&
+                    !isTrapStreamUrl(url) &&
+                    !BackgroundStreamSniffer.AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(url)
+            }
+            .maxByOrNull { (url, label) ->
+                BackgroundStreamSniffer.scoreStreamCandidateUrl(url, label)
+            }
+            ?.first
+    }
+
+    internal fun findDirectMediaUrl(html: String): String? {
         val cleaned = html.replace("\\/", "/")
-        val pattern = Pattern.compile("""(https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*\?*[^"'<>]*)""")
-        val matcher = pattern.matcher(cleaned)
-        while (matcher.find()) {
-            val candidate = matcher.group(1)
-            if (candidate != null && !isTrapStreamUrl(candidate)) {
-                return candidate
+        val candidates = mutableListOf<Pair<String, String>>()
+        val seen = HashSet<String>()
+
+        fun addCandidate(url: String?, label: String = "") {
+            if (url.isNullOrBlank() || isTrapStreamUrl(url)) return
+            val trimmed = url.trim()
+            val key = "$trimmed|${label.trim().lowercase()}"
+            if (seen.add(key)) {
+                candidates.add(trimmed to label.trim())
             }
         }
 
+        // 1. JSON / JS source objects with explicit quality label/res/size (e.g. {file:"...", label:"1080p"})
+        val objRegex = Regex("""\{[^{}]{10,450}\}""")
+        val objUrlRegex = Regex("""(?:["']?(?:file|src|source|url)["']?\s*:\s*["'](https?://[^"'<>]+)["'])""", RegexOption.IGNORE_CASE)
+        val objLabelRegex = Regex("""(?:["']?(?:label|res|size|quality|name)["']?\s*:\s*["']?([A-Za-z0-9\s]{2,20})["']?)""", RegexOption.IGNORE_CASE)
+        for (match in objRegex.findAll(cleaned)) {
+            val block = match.value
+            val url = objUrlRegex.find(block)?.groupValues?.getOrNull(1) ?: continue
+            if (url.contains(".m3u8", ignoreCase = true) ||
+                url.contains(".mp4", ignoreCase = true) ||
+                url.contains("master.txt", ignoreCase = true) ||
+                url.contains("junior.txt", ignoreCase = true) ||
+                url.contains("/m8/", ignoreCase = true) ||
+                url.contains("/hls/", ignoreCase = true) ||
+                url.contains("/hls2/", ignoreCase = true)
+            ) {
+                val label = objLabelRegex.find(block)?.groupValues?.getOrNull(1).orEmpty()
+                addCandidate(url, label)
+            }
+        }
+
+        // 2. Direct .m3u8 / .mp4 URLs anywhere in HTML/scripts
+        val pattern = Pattern.compile("""(https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*\?*[^"'<>]*)""")
+        val matcher = pattern.matcher(cleaned)
+        while (matcher.find()) {
+            addCandidate(matcher.group(1))
+        }
+
+        // 3. Generic file/src/source properties pointing to HLS/video endpoints
         val filePattern = Pattern.compile("""(?:file|src|source)\s*:\s*["'](https?://[^"']+)["']""")
         val fileMatcher = filePattern.matcher(cleaned)
         while (fileMatcher.find()) {
             val url = fileMatcher.group(1)
-            if (url != null && !isTrapStreamUrl(url) &&
+            if (url != null &&
                 (url.contains(".m3u8") || url.contains(".mp4") || url.contains("master.txt") ||
                     url.contains("junior.txt") || url.contains("/m8/") || url.contains("/hls/") || url.contains("video"))
             ) {
-                return url
+                addCandidate(url)
             }
         }
-        return null
+
+        return pickBestMediaUrl(candidates)
     }
 
     private fun buildAbsUrl(base: String, rel: String): String {

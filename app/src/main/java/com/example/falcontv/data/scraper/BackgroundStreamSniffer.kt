@@ -317,6 +317,15 @@ class BackgroundStreamSniffer(private val context: Context) {
             lateinit var timeoutRunnable: Runnable
             lateinit var jsProbeRunnable: Runnable
             val pendingChildFallbackRef = AtomicReference<Runnable?>(null)
+            data class DeferredCandidate(
+                val url: String,
+                val score: Int,
+                val referer: String?,
+                val origin: String?,
+                val cookie: String?,
+                val extraSubtitles: List<SubtitleTrack> = emptyList()
+            )
+            val bestDeferredCandidateRef = AtomicReference<DeferredCandidate?>(null)
 
             val cleanup = {
                 mainHandler.removeCallbacks(timeoutRunnable)
@@ -390,7 +399,18 @@ class BackgroundStreamSniffer(private val context: Context) {
 
             val jsProbeScript = """
                 (function() {
-                  var result = { stream: '', tracks: [] };
+                  var result = { stream: '', candidates: [], tracks: [] };
+                  var seenUrls = {};
+                  function addCandidate(file, label) {
+                    if (!file) return;
+                    var u = String(file).trim();
+                    if (!u || u.indexOf('blob:') === 0 || u.indexOf('data:') === 0) return;
+                    var lbl = String(label || '').trim();
+                    if (!seenUrls[u]) {
+                      seenUrls[u] = true;
+                      result.candidates.push({ file: u, label: lbl });
+                    }
+                  }
                   function addTrack(file, label, kind) {
                     if (!file) return;
                     var k = (kind || '').toLowerCase();
@@ -403,12 +423,12 @@ class BackgroundStreamSniffer(private val context: Context) {
                       if (p && typeof p.getPlaylist === 'function') {
                         var pl = p.getPlaylist();
                         if (pl && pl.length > 0) {
-                          if (pl[0].file) result.stream = pl[0].file;
-                          if (!result.stream && pl[0].sources && pl[0].sources.length > 0) {
+                          if (pl[0].file) addCandidate(pl[0].file, pl[0].label || '');
+                          if (pl[0].sources && pl[0].sources.length > 0) {
                             for (var i = 0; i < pl[0].sources.length; i++) {
-                              if (pl[0].sources[i] && pl[0].sources[i].file) {
-                                result.stream = pl[0].sources[i].file;
-                                break;
+                              var srcObj = pl[0].sources[i];
+                              if (srcObj && (srcObj.file || srcObj.src)) {
+                                addCandidate(srcObj.file || srcObj.src, srcObj.label || srcObj.res || srcObj.size || '');
                               }
                             }
                           }
@@ -420,11 +440,16 @@ class BackgroundStreamSniffer(private val context: Context) {
                           }
                         }
                       }
-                      if (!result.stream && p && typeof p.getPlaylistItem === 'function') {
+                      if (p && typeof p.getPlaylistItem === 'function') {
                         var item = p.getPlaylistItem();
-                        if (item && item.file) result.stream = item.file;
-                        if (!result.stream && item && item.sources && item.sources.length > 0 && item.sources[0].file) {
-                          result.stream = item.sources[0].file;
+                        if (item && item.file) addCandidate(item.file, item.label || '');
+                        if (item && item.sources && item.sources.length > 0) {
+                          for (var j = 0; j < item.sources.length; j++) {
+                            var itemSrc = item.sources[j];
+                            if (itemSrc && (itemSrc.file || itemSrc.src)) {
+                              addCandidate(itemSrc.file || itemSrc.src, itemSrc.label || itemSrc.res || itemSrc.size || '');
+                            }
+                          }
                         }
                         if (item && item.tracks && item.tracks.length > 0) {
                           for (var t2 = 0; t2 < item.tracks.length; t2++) {
@@ -433,7 +458,32 @@ class BackgroundStreamSniffer(private val context: Context) {
                           }
                         }
                       }
-                      if (!result.stream && p && typeof p.play === 'function') { try { p.play(true); } catch(e) {} }
+                      if (result.candidates.length === 0 && p && typeof p.play === 'function') { try { p.play(true); } catch(e) {} }
+                    }
+                  } catch(e) {}
+                  try {
+                    if (typeof videojs === 'function' && typeof videojs.getAllPlayers === 'function') {
+                      var vjsPlayers = videojs.getAllPlayers();
+                      for (var vp = 0; vp < vjsPlayers.length; vp++) {
+                        var vpl = vjsPlayers[vp];
+                        if (!vpl) continue;
+                        if (typeof vpl.currentSources === 'function') {
+                          var vs = vpl.currentSources();
+                          if (vs && vs.length) {
+                            for (var vi = 0; vi < vs.length; vi++) {
+                              if (vs[vi] && vs[vi].src) addCandidate(vs[vi].src, vs[vi].label || vs[vi].res || vs[vi].size || '');
+                            }
+                          }
+                        }
+                        if (typeof vpl.currentSrc === 'function') {
+                          addCandidate(vpl.currentSrc(), '');
+                        }
+                      }
+                    }
+                  } catch(e) {}
+                  try {
+                    if (window.hls && window.hls.url) {
+                      addCandidate(window.hls.url, 'master');
                     }
                   } catch(e) {}
                   try {
@@ -443,18 +493,26 @@ class BackgroundStreamSniffer(private val context: Context) {
                     }
                   } catch(e) {}
                   try {
-                    var v = document.querySelector('video');
-                    if (v && !result.stream) {
-                      if (v.currentSrc && v.currentSrc.indexOf('blob:') !== 0) result.stream = v.currentSrc;
-                      else if (v.src && v.src.indexOf('blob:') !== 0) result.stream = v.src;
-                      else {
-                        var s = v.querySelector('source[src]');
-                        if (s && s.src && s.src.indexOf('blob:') !== 0) result.stream = s.src;
-                      }
-                      if (!result.stream) { try { v.muted = true; v.play(); } catch(e) {} }
+                    var sourceNodes = document.querySelectorAll('video source[src], video source[data-src]');
+                    for (var sn = 0; sn < sourceNodes.length; sn++) {
+                      var node = sourceNodes[sn];
+                      var sUrl = node.getAttribute('src') || node.getAttribute('data-src') || node.src;
+                      var sLbl = node.getAttribute('label') || node.getAttribute('size') || node.getAttribute('res') || node.getAttribute('data-res') || node.getAttribute('title') || '';
+                      addCandidate(sUrl, sLbl);
+                    }
+                    var videos = document.querySelectorAll('video');
+                    for (var vn = 0; vn < videos.length; vn++) {
+                      var v = videos[vn];
+                      if (v.currentSrc) addCandidate(v.currentSrc, '');
+                      if (v.src) addCandidate(v.src, '');
+                    }
+                    if (result.candidates.length === 0 && videos.length > 0) {
+                      try { videos[0].muted = true; videos[0].play(); } catch(e) {}
                     }
                   } catch(e) {}
-                  if (!result.stream) {
+                  if (result.candidates.length > 0) {
+                    result.stream = result.candidates[0].file;
+                  } else {
                     try {
                       var lazyFrames = document.querySelectorAll('iframe[data-src], iframe[data-litespeed-src]');
                       for (var lf = 0; lf < lazyFrames.length; lf++) {
@@ -493,17 +551,19 @@ class BackgroundStreamSniffer(private val context: Context) {
                 foundUrl: String,
                 reqReferer: String?,
                 reqOrigin: String?,
-                cookieHeader: String?
+                cookieHeader: String?,
+                extraSubtitles: List<SubtitleTrack> = emptyList()
             ) {
                 if (isResumed.get() || !isCapturingSubtitles.compareAndSet(false, true)) return
+                pendingChildFallbackRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
                 mainHandler.post {
                     val view = webView
                     if (isResumed.get() || view == null) {
-                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader)
+                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, extraSubtitles)
                         return@post
                     }
                     val fallbackTimer = Runnable {
-                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader)
+                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, extraSubtitles)
                     }
                     mainHandler.postDelayed(fallbackTimer, 150L)
                     view.evaluateJavascript(jsProbeScript) { value ->
@@ -515,8 +575,36 @@ class BackgroundStreamSniffer(private val context: Context) {
                         } catch (_: Exception) {
                             emptyList()
                         }
-                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, extraSubs)
+                        finishWithStream(
+                            foundUrl,
+                            reqReferer,
+                            reqOrigin,
+                            cookieHeader,
+                            extraSubtitles + extraSubs
+                        )
                     }
+                }
+            }
+
+            fun queueDeferredCandidate(candidate: DeferredCandidate, holdMs: Long = 1_400L) {
+                if (isResumed.get() || isCapturingSubtitles.get()) return
+                while (true) {
+                    val existing = bestDeferredCandidateRef.get()
+                    if (existing != null && existing.score >= candidate.score) break
+                    if (bestDeferredCandidateRef.compareAndSet(existing, candidate)) break
+                }
+                val fallbackTask = Runnable {
+                    val best = bestDeferredCandidateRef.get() ?: return@Runnable
+                    resolveStreamWithSubtitles(
+                        foundUrl = best.url,
+                        reqReferer = best.referer,
+                        reqOrigin = best.origin,
+                        cookieHeader = best.cookie,
+                        extraSubtitles = best.extraSubtitles
+                    )
+                }
+                if (pendingChildFallbackRef.compareAndSet(null, fallbackTask)) {
+                    mainHandler.postDelayed(fallbackTask, holdMs)
                 }
             }
 
@@ -540,16 +628,51 @@ class BackgroundStreamSniffer(private val context: Context) {
                                     }
                                 }
                             }
-                            val rawUrl = obj.optString("stream").trim()
-                            if (rawUrl.isNotBlank()) {
-                                val currentActivePage = activePageUrlRef.get()
-                                val absUrl = resolveAbsoluteUrl(currentActivePage, rawUrl)
-                                if (absUrl != null && isVideoStreamUrl(absUrl)) {
-                                    val cookieHeader = cookieManager.getCookie(absUrl)
-                                        ?: cookieManager.getCookie(currentActivePage)
-                                        ?: cookieManager.getCookie(pageUrl)
+                            val currentActivePage = activePageUrlRef.get()
+                            val parsedCandidates = mutableListOf<Pair<String, String>>()
+                            val candArr = obj.optJSONArray("candidates")
+                            if (candArr != null) {
+                                for (i in 0 until candArr.length()) {
+                                    val cObj = candArr.optJSONObject(i) ?: continue
+                                    val rawFile = cObj.optString("file").trim()
+                                    if (rawFile.isBlank()) continue
+                                    val abs = resolveAbsoluteUrl(currentActivePage, rawFile) ?: continue
+                                    if (isVideoStreamUrl(abs)) {
+                                        parsedCandidates.add(abs to cObj.optString("label").trim())
+                                    }
+                                }
+                            }
+                            if (parsedCandidates.isEmpty()) {
+                                val rawUrl = obj.optString("stream").trim()
+                                if (rawUrl.isNotBlank()) {
+                                    val absUrl = resolveAbsoluteUrl(currentActivePage, rawUrl)
+                                    if (absUrl != null && isVideoStreamUrl(absUrl)) {
+                                        parsedCandidates.add(absUrl to "")
+                                    }
+                                }
+                            }
+                            val bestMatch = parsedCandidates.maxByOrNull { (u, lbl) ->
+                                scoreStreamCandidateUrl(u, lbl)
+                            }
+                            if (bestMatch != null) {
+                                val (bestUrl, bestLabel) = bestMatch
+                                val cookieHeader = cookieManager.getCookie(bestUrl)
+                                    ?: cookieManager.getCookie(currentActivePage)
+                                    ?: cookieManager.getCookie(pageUrl)
+                                if (isLikelyLowOrChildStream(bestUrl, bestLabel)) {
+                                    queueDeferredCandidate(
+                                        DeferredCandidate(
+                                            url = bestUrl,
+                                            score = scoreStreamCandidateUrl(bestUrl, bestLabel),
+                                            referer = currentActivePage,
+                                            origin = extractOrigin(currentActivePage),
+                                            cookie = cookieHeader,
+                                            extraSubtitles = jsSubs
+                                        )
+                                    )
+                                } else {
                                     finishWithStream(
-                                        foundUrl = absUrl,
+                                        foundUrl = bestUrl,
                                         reqReferer = currentActivePage,
                                         reqOrigin = extractOrigin(currentActivePage),
                                         cookieHeader = cookieHeader,
@@ -626,21 +749,17 @@ class BackgroundStreamSniffer(private val context: Context) {
                                 val cookieHeader = cookieManager.getCookie(url)
                                     ?: cookieManager.getCookie(currentActivePage)
                                     ?: cookieManager.getCookie(pageUrl)
-                                if (isLikelyChildHlsPlaylist(url)) {
-                                    // Hold child variant playlists briefly so master.m3u8 / master.txt (with all audio tracks) wins
-                                    if (!isResumed.get() && !isCapturingSubtitles.get()) {
-                                        val fallbackTask = Runnable {
-                                            resolveStreamWithSubtitles(
-                                                foundUrl = url,
-                                                reqReferer = reqReferer,
-                                                reqOrigin = reqOrigin,
-                                                cookieHeader = cookieHeader
-                                            )
-                                        }
-                                        if (pendingChildFallbackRef.compareAndSet(null, fallbackTask)) {
-                                            mainHandler.postDelayed(fallbackTask, 650L)
-                                        }
-                                    }
+                                if (isLikelyLowOrChildStream(url)) {
+                                    // Hold child / low-res variants briefly so master.m3u8 / 1080p (with all audio tracks & resolutions) wins
+                                    queueDeferredCandidate(
+                                        DeferredCandidate(
+                                            url = url,
+                                            score = scoreStreamCandidateUrl(url),
+                                            referer = reqReferer,
+                                            origin = reqOrigin,
+                                            cookie = cookieHeader
+                                        )
+                                    )
                                 } else {
                                     resolveStreamWithSubtitles(
                                         foundUrl = url,
@@ -782,7 +901,10 @@ class BackgroundStreamSniffer(private val context: Context) {
             """(?i)(?:/audio[_/-]|/aud[_/-]|[/_-]audio(?:[._/-]|$)|[/_-]a\d+\.(?:m3u8|txt)$|index-a\d+|audio\.(?:m3u8|txt)$)"""
         )
         val CHILD_HLS_PLAYLIST_REGEX = Regex(
-            """(?i)(?:index-v\d|chunklist|seglist|prog_index|media_\d+|level_\d+|/\d{3,4}p[/.]|video\d*\.(?:m3u8|txt)$|[/_-]v\d+(?:-a\d+)?\.(?:m3u8|txt)$)"""
+            """(?i)(?:index-v\d|chunklist|seglist|prog_index|media_\d+|level_\d+|/\d{3,4}p?[/.]|[/_-](?:144|240|360|480|720|1080|1440|2160)p(?:\.(?:m3u8|txt)|[/_-])|(?:^|[/_-])(?:sd|low|lq|mobile)\.(?:m3u8|txt)$|video\d*\.(?:m3u8|txt)$|[/_-]v\d+(?:-a\d+)?\.(?:m3u8|txt)$)"""
+        )
+        private val CHILD_HLS_QUERY_RES_REGEX = Regex(
+            """(?i)(?:^|[?&])(?:q|quality|res|resolution|height|label)=(?:144|240|360|480|sd|low|lq)p?(?:&|$)"""
         )
 
         private val BLOCKED_AD_TRACKER_HOSTS = listOf(
@@ -853,14 +975,68 @@ class BackgroundStreamSniffer(private val context: Context) {
         }
 
         fun isLikelyChildHlsPlaylist(url: String): Boolean {
-            val path = url.lowercase().substringBefore('?').substringBefore('#')
+            val lower = url.lowercase()
+            val path = lower.substringBefore('?').substringBefore('#')
             if (path.contains("master.m3u8") || path.contains("master.txt") ||
                 path.contains("junior.txt") || path.contains("playlist.m3u8") ||
                 path.contains("manifest.m3u8") || path.contains("/master/")
             ) {
                 return false
             }
+            val query = lower.substringAfter('?', "").substringBefore('#')
+            if (query.isNotEmpty() && CHILD_HLS_QUERY_RES_REGEX.containsMatchIn("?$query")) {
+                return true
+            }
             return CHILD_HLS_PLAYLIST_REGEX.containsMatchIn(path)
+        }
+
+        fun extractResolutionScoreHint(url: String, labelHint: String = ""): Int {
+            // Strip scheme + host so domains like "hdfilmcehennemi" or "fullhdfilmizlesene" never skew resolution scoring
+            val pathAndQuery = url.lowercase().replaceFirst(Regex("""^https?://[^/]+"""), "")
+            val sample = "${labelHint.lowercase()} $pathAndQuery"
+            return when {
+                Regex("""(?<![a-z0-9])(2160p?|4k|uhd)(?![a-z0-9])""").containsMatchIn(sample) -> 4_000
+                Regex("""(?<![a-z0-9])(1440p?|2k|qhd)(?![a-z0-9])""").containsMatchIn(sample) -> 3_000
+                Regex("""(?<![a-z0-9])(1080p?|fhd|full\s*hd|full)(?![a-z0-9])""").containsMatchIn(sample) -> 2_200
+                Regex("""(?<![a-z0-9])(720p?|hd)(?![a-z0-9])""").containsMatchIn(sample) -> 1_200
+                Regex("""(?<![a-z0-9])(480p?|sd)(?![a-z0-9])""").containsMatchIn(sample) -> 500
+                Regex("""(?<![a-z0-9])(360p?|low|lq)(?![a-z0-9])""").containsMatchIn(sample) -> 300
+                Regex("""(?<![a-z0-9])(240p?|144p?|mobile)(?![a-z0-9])""").containsMatchIn(sample) -> 150
+                else -> 0
+            }
+        }
+
+        fun isLikelyLowOrChildStream(url: String, labelHint: String = ""): Boolean {
+            if (isLikelyChildHlsPlaylist(url)) return true
+            val resScore = extractResolutionScoreHint(url, labelHint)
+            return resScore in 1..500
+        }
+
+        /**
+         * Scores candidate stream URLs so adaptive HLS master playlists (which expose all resolutions &
+         * audio tracks to ExoPlayer) win over single-resolution variants, and among single-resolution
+         * sources higher resolutions (2160p > 1440p > 1080p > 720p > 480p > 360p) always win.
+         */
+        fun scoreStreamCandidateUrl(url: String, labelHint: String = ""): Int {
+            val lower = url.lowercase()
+            val path = lower.substringBefore('?').substringBefore('#')
+            val isExplicitMaster = path.contains("master.m3u8") || path.contains("master.txt") ||
+                path.contains("junior.txt") || path.contains("playlist.m3u8") ||
+                path.contains("manifest.m3u8") || path.contains("/master/") ||
+                labelHint.equals("master", ignoreCase = true)
+            val isHls = path.endsWith(".m3u8") || lower.contains(".m3u8") ||
+                path.endsWith("master.txt") || path.endsWith("junior.txt") ||
+                lower.contains("/hls/") || lower.contains("/hls2/") || lower.contains("/m8/")
+            val isChild = isLikelyChildHlsPlaylist(url)
+            val resScore = extractResolutionScoreHint(url, labelHint)
+
+            return when {
+                isExplicitMaster -> 10_000 + resScore
+                isHls && !isChild && resScore == 0 -> 6_500
+                isHls && !isChild -> 5_000 + resScore
+                isHls && isChild -> 1_000 + resScore
+                else -> 1_000 + resScore
+            }
         }
     }
 }

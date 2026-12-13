@@ -45,6 +45,8 @@ import com.example.falcontv.data.tmdb.TmdbClient
 import com.example.falcontv.data.update.AppUpdateHelper
 import com.example.falcontv.data.update.AppUpdateManager
 import com.example.falcontv.data.update.AppUpdateState
+import com.example.falcontv.data.update.UpdateNotificationHelper
+import com.example.falcontv.data.update.UpdateWorkScheduler
 import com.example.falcontv.ui.player.AdjacentEpisodes
 import com.example.falcontv.ui.player.PlayerPlaybackHelper
 import java.io.File
@@ -62,6 +64,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface CatalogUiState {
     object Loading : CatalogUiState
@@ -200,6 +203,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val cloudflareUrlToResolve: StateFlow<String?> = _cloudflareUrlToResolve.asStateFlow()
 
     private var pendingRetryAction: (() -> Unit)? = null
+    private var lastCloudflareResolvedHost: String? = null
+    private var lastCloudflareResolvedAtMs: Long = 0L
     private val tmdbHdFilmMatchCache = ConcurrentHashMap<String, String>()
     private val inFlightHdFilmMatches = ConcurrentHashMap<String, Deferred<Pair<String?, String?>>>()
     private val tmdbDiziboxMatchCache = ConcurrentHashMap<String, String>()
@@ -301,6 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshWatchProgress()
         loadAllReposAndCatalogs()
         loadHomeShowcaseData()
+        UpdateWorkScheduler.syncSchedule(getApplication(), _appSettings.value.autoCheckUpdates)
         scheduleSilentStartupUpdateCheck()
     }
 
@@ -674,13 +680,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _appSettings.value.copy(autoCheckUpdates = enabled)
         repository.saveAppSettings(updated)
         _appSettings.value = updated
+        UpdateWorkScheduler.syncSchedule(getApplication(), enabled)
     }
 
     fun setUpdateFeedUrl(rawUrl: String): String {
         val normalized = AppUpdateHelper.normalizeFeedUrl(rawUrl)
         val updated = _appSettings.value.copy(
             updateFeedUrl = normalized,
-            dismissedUpdateVersion = ""
+            dismissedUpdateVersion = "",
+            lastNotifiedUpdateVersion = ""
         )
         repository.saveAppSettings(updated)
         _appSettings.value = updated
@@ -696,6 +704,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             delay(2_500L)
             checkForAppUpdates(manual = false)
+        }
+    }
+
+    fun handleNotificationUpdateTap() {
+        UpdateNotificationHelper.cancelUpdateNotification(getApplication())
+        when (_appUpdateState.value) {
+            is AppUpdateState.Available,
+            is AppUpdateState.Downloading,
+            is AppUpdateState.ReadyToInstall -> {
+                _isUpdateDialogVisible.value = true
+            }
+            else -> {
+                checkForAppUpdates(manual = true)
+            }
         }
     }
 
@@ -719,6 +741,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _appUpdateState.value = AppUpdateState.Available(info)
                     val dismissed = _appSettings.value.dismissedUpdateVersion
                     if (manual || info.mandatory || !dismissed.equals(info.versionName, ignoreCase = true)) {
+                        UpdateNotificationHelper.cancelUpdateNotification(getApplication())
                         _isUpdateDialogVisible.value = true
                     }
                 }
@@ -732,6 +755,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openUpdateDialog() {
+        UpdateNotificationHelper.cancelUpdateNotification(getApplication())
         _isUpdateDialogVisible.value = true
     }
 
@@ -743,6 +767,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.saveAppSettings(updated)
             _appSettings.value = updated
         }
+        UpdateNotificationHelper.cancelUpdateNotification(getApplication())
         _isUpdateDialogVisible.value = false
     }
 
@@ -752,6 +777,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is AppUpdateState.ReadyToInstall -> st.info
             else -> return
         }
+        UpdateNotificationHelper.cancelUpdateNotification(getApplication())
         updateDownloadJob?.cancel()
         _isUpdateDialogVisible.value = true
         updateDownloadJob = viewModelScope.launch {
@@ -1687,8 +1713,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _catalogState.value = CatalogUiState.Success(items)
             }.onFailure { err ->
                 if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
-                    pendingRetryAction = { fetchCatalogForActiveProvider() }
-                    _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                    val cfUrl = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                    if (!requestCloudflareDialog(cfUrl) { fetchCatalogForActiveProvider() }) {
+                        _catalogState.value = CatalogUiState.Error(
+                            "Site güvenlik doğrulaması otomatik geçilemedi. Lütfen başka bir kaynak seçin."
+                        )
+                    }
                 } else {
                     _catalogState.value = CatalogUiState.Error(err.localizedMessage ?: "Site kataloğu çekilemedi.")
                 }
@@ -1752,8 +1782,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }.onFailure { err ->
                         if (err is CancellationException) throw err
                         if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
-                            pendingRetryAction = { searchActiveProvider(query) }
-                            _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                            val cfUrl = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                            if (!requestCloudflareDialog(cfUrl) { searchActiveProvider(query) }) {
+                                _catalogState.value = CatalogUiState.Error(
+                                    "${activeProvider.name} araması güvenlik doğrulamasına takıldı."
+                                )
+                            }
                         } else {
                             _catalogState.value = CatalogUiState.Error(
                                 err.localizedMessage ?: "${activeProvider.name} araması başarısız oldu."
@@ -2141,8 +2175,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
                     _isLoadingDetail.value = false
-                    pendingRetryAction = { openContentDetail(contentItem) }
-                    _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                    val cfUrl = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
+                    if (!requestCloudflareDialog(cfUrl) { openContentDetail(contentItem) }) {
+                        _streamExtractError.value = "Site güvenlik doğrulaması otomatik geçilemedi."
+                    }
                 } else {
                     _streamExtractError.value = "Detaylar çekilemedi: ${err.localizedMessage}"
                     _isLoadingDetail.value = false
@@ -2662,9 +2698,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val msg = err.message.orEmpty()
         if (msg.startsWith("CLOUDFLARE_REQUIRED:")) {
-            pendingRetryAction = retryAction
-            _cloudflareUrlToResolve.value = msg.substringAfter("CLOUDFLARE_REQUIRED:")
+            val cfUrl = msg.substringAfter("CLOUDFLARE_REQUIRED:")
             _isExtractingStream.value = false
+            if (!requestCloudflareDialog(cfUrl, retryAction)) {
+                _playingWebPage.value = null
+                _streamExtractError.value = "Kaynak site güvenlik doğrulaması otomatik geçilemedi. Lütfen başka bir kaynak deneyin."
+            }
         } else if (allowWebFallback && !msg.startsWith("NO_VIDEO_AVAILABLE:")) {
             _isExtractingStream.value = false
             _playingWebPage.value = displayTitle to pageUrl
@@ -2907,15 +2946,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.name.equals(lastUsedProviderName, ignoreCase = true)
                         }
                         if (preferredProvider != null) {
-                            val (preferredOption, _) = findMatchForProvider(
-                                provider = preferredProvider,
-                                queries = if (repository.isInatBoxProvider(preferredProvider)) queries else queries.take(2),
-                                searchTitle = searchTitle,
-                                originalTitle = originalTitle,
-                                year = year,
-                                isTv = isTv,
-                                episodeCode = episodeCode
-                            )
+                            val (preferredOption, _) = withTimeoutOrNull(14_000L) {
+                                findMatchForProvider(
+                                    provider = preferredProvider,
+                                    queries = if (repository.isInatBoxProvider(preferredProvider)) queries else queries.take(2),
+                                    searchTitle = searchTitle,
+                                    originalTitle = originalTitle,
+                                    year = year,
+                                    isTv = isTv,
+                                    episodeCode = episodeCode
+                                )
+                            } ?: (null to null)
                             if (preferredOption != null) {
                                 val prefRes = extractAndPlayDirect(
                                     pageUrl = preferredOption.pageUrl,
@@ -3153,15 +3194,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val otherResults = otherProviders.map { provider ->
                     async {
                         val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
-                        findMatchForProvider(
-                            provider = provider,
-                            queries = providerQueries,
-                            searchTitle = searchTitle,
-                            originalTitle = originalTitle,
-                            year = year,
-                            isTv = isTv,
-                            episodeCode = episodeCode
-                        )
+                        withTimeoutOrNull(14_000L) {
+                            findMatchForProvider(
+                                provider = provider,
+                                queries = providerQueries,
+                                searchTitle = searchTitle,
+                                originalTitle = originalTitle,
+                                year = year,
+                                isTv = isTv,
+                                episodeCode = episodeCode
+                            )
+                        } ?: (null to null)
                     }
                 }.awaitAll()
 
@@ -3222,14 +3265,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                if (!firstCloudflareUrl.isNullOrBlank()) {
-                    pendingRetryAction = { playEpisode(episode) }
-                    _cloudflareUrlToResolve.value = firstCloudflareUrl
-                    _isExtractingStream.value = false
-                    return@launch
-                }
-
+                // Never pop open a visible third-party website (e.g. a site homepage/search page)
+                // during automatic background multi-provider search. Keep site searches strictly invisible
+                // and surface a clean error if no playable stream was resolved silently.
                 if (deferredFailure != null) {
+                    val deferredMsg = deferredFailure!!.first.message.orEmpty()
+                    if (deferredMsg.startsWith("CLOUDFLARE_REQUIRED:")) {
+                        _isExtractingStream.value = false
+                        _playingWebPage.value = null
+                        _streamExtractError.value = if (isTv) {
+                            "Bu bölüm için oynatılabilir kaynak bulunamadı."
+                        } else {
+                            "Video kaynağı bulunamadı."
+                        }
+                        return@launch
+                    }
                     handleDirectExtractionFailure(
                         deferredFailure!!.first,
                         deferredFailure!!.second,
@@ -3237,6 +3287,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         false
                     ) { playEpisode(episode) }
                     return@launch
+                }
+
+                if (!firstCloudflareUrl.isNullOrBlank()) {
+                    android.util.Log.d(
+                        "FalconTV",
+                        "Suppressing visible CloudflareDialog during background multi-provider search: $firstCloudflareUrl"
+                    )
                 }
 
                 _isExtractingStream.value = false
@@ -3308,8 +3365,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun requestCloudflareDialog(url: String?, retryAction: () -> Unit): Boolean {
+        val target = url?.trim().orEmpty()
+        if (!target.startsWith("http://") && !target.startsWith("https://")) return false
+        val host = SiteDomainHelper.extractHostDisplay(target).lowercase(Locale.ROOT)
+        val now = System.currentTimeMillis()
+        if (host.isNotBlank() && host == lastCloudflareResolvedHost && (now - lastCloudflareResolvedAtMs) < 20_000L) {
+            android.util.Log.w("FalconTV", "Skipping repeated CloudflareDialog loop for $host")
+            return false
+        }
+        pendingRetryAction = retryAction
+        _cloudflareUrlToResolve.value = target
+        return true
+    }
+
     fun onCloudflareResolved(cookie: String, userAgent: String, html: String? = null) {
         val resolvedUrl = _cloudflareUrlToResolve.value
+        if (!resolvedUrl.isNullOrBlank()) {
+            lastCloudflareResolvedHost = SiteDomainHelper.extractHostDisplay(resolvedUrl).lowercase(Locale.ROOT)
+            lastCloudflareResolvedAtMs = System.currentTimeMillis()
+        }
         repository.updateCloudflareCredentials(cookie, userAgent, html, resolvedUrl)
         _cloudflareUrlToResolve.value = null
         pendingRetryAction?.invoke()
