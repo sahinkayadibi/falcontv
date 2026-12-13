@@ -21,6 +21,8 @@ import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 data class StreamResult(
@@ -140,9 +142,9 @@ class BackgroundStreamSniffer(private val context: Context) {
         timeoutMs: Long = 8_000L
     ): Result<SilentPageResult> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
-            var isResumed = false
+            val isResumed = AtomicBoolean(false)
             var webView: WebView? = null
-            var activeUrl = pageUrl
+            val activeUrlRef = AtomicReference(pageUrl)
 
             lateinit var pollRunnable: Runnable
             lateinit var timeoutRunnable: Runnable
@@ -161,8 +163,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             fun fail(message: String) {
-                if (!isResumed) {
-                    isResumed = true
+                if (isResumed.compareAndSet(false, true)) {
                     cleanup()
                     if (continuation.isActive) {
                         continuation.resume(Result.failure(Exception(message)))
@@ -176,15 +177,15 @@ class BackgroundStreamSniffer(private val context: Context) {
 
             pollRunnable = Runnable {
                 val view = webView
-                if (isResumed || view == null) return@Runnable
+                if (isResumed.get() || view == null) return@Runnable
                 val nativeUa = view.settings.userAgentString
                 val cookieManager = CookieManager.getInstance()
 
                 view.evaluateJavascript(
                     "(function(){return JSON.stringify({title:document.title||'',text:document.body?document.body.innerText:'',html:document.documentElement?document.documentElement.outerHTML:''});})()"
                 ) { value ->
-                    if (isResumed || value == null || value == "null") {
-                        if (!isResumed) mainHandler.postDelayed(pollRunnable, 160L)
+                    if (isResumed.get() || value == null || value == "null") {
+                        if (!isResumed.get()) mainHandler.postDelayed(pollRunnable, 160L)
                         return@evaluateJavascript
                     }
                     try {
@@ -194,11 +195,13 @@ class BackgroundStreamSniffer(private val context: Context) {
                             val title = page.optString("title")
                             val body = page.optString("text")
                             val html = page.optString("html")
-                            if (CloudflarePageInspector.isReadyRealPage(title, body, html)) {
-                                isResumed = true
+                            if (CloudflarePageInspector.isReadyRealPage(title, body, html) &&
+                                isResumed.compareAndSet(false, true)
+                            ) {
                                 cookieManager.flush()
+                                val currentUrl = activeUrlRef.get()
                                 val cookieHeader = listOfNotNull(
-                                    cookieManager.getCookie(activeUrl),
+                                    cookieManager.getCookie(currentUrl),
                                     cookieManager.getCookie(pageUrl)
                                 ).firstOrNull { it.isNotBlank() }.orEmpty()
                                 cleanup()
@@ -209,7 +212,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                                                 html = html,
                                                 cookie = cookieHeader,
                                                 userAgent = nativeUa,
-                                                finalUrl = activeUrl
+                                                finalUrl = currentUrl
                                             )
                                         )
                                     )
@@ -219,7 +222,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                         }
                     } catch (_: Exception) {
                     }
-                    if (!isResumed) {
+                    if (!isResumed.get()) {
                         mainHandler.postDelayed(pollRunnable, 160L)
                     }
                 }
@@ -259,14 +262,14 @@ class BackgroundStreamSniffer(private val context: Context) {
 
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                            if (!url.isNullOrBlank()) activeUrl = url
+                            if (!url.isNullOrBlank()) activeUrlRef.set(url)
                             super.onPageStarted(view, url, favicon)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (!url.isNullOrBlank()) activeUrl = url
+                            if (!url.isNullOrBlank()) activeUrlRef.set(url)
                             super.onPageFinished(view, url)
-                            if (!isResumed) {
+                            if (!isResumed.get()) {
                                 mainHandler.removeCallbacks(pollRunnable)
                                 mainHandler.postDelayed(pollRunnable, 80L)
                             }
@@ -292,7 +295,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             continuation.invokeOnCancellation {
-                isResumed = true
+                isResumed.set(true)
                 cleanup()
             }
         }
@@ -304,22 +307,21 @@ class BackgroundStreamSniffer(private val context: Context) {
         referer: String? = null
     ): Result<StreamResult> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
-            var isResumed = false
-            var isCapturingSubtitles = false
+            val isResumed = AtomicBoolean(false)
+            val isCapturingSubtitles = AtomicBoolean(false)
             var webView: WebView? = null
-            var activePageUrl = pageUrl
-            var effectiveUa = ""
+            val activePageUrlRef = AtomicReference(pageUrl)
+            val effectiveUaRef = AtomicReference("")
             val collectedSubtitles = Collections.synchronizedList(mutableListOf<SubtitleTrack>())
 
             lateinit var timeoutRunnable: Runnable
             lateinit var jsProbeRunnable: Runnable
-            var pendingChildFallback: Runnable? = null
+            val pendingChildFallbackRef = AtomicReference<Runnable?>(null)
 
             val cleanup = {
                 mainHandler.removeCallbacks(timeoutRunnable)
                 mainHandler.removeCallbacks(jsProbeRunnable)
-                pendingChildFallback?.let { mainHandler.removeCallbacks(it) }
-                pendingChildFallback = null
+                pendingChildFallbackRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
                 mainHandler.post {
                     try {
                         webView?.stopLoading()
@@ -354,9 +356,10 @@ class BackgroundStreamSniffer(private val context: Context) {
                 cookieHeader: String?,
                 extraSubtitles: List<SubtitleTrack> = emptyList()
             ) {
-                if (isResumed) return
-                isResumed = true
+                if (!isResumed.compareAndSet(false, true)) return
                 val finalSubs = mergeSubtitles(extraSubtitles)
+                val currentActivePage = activePageUrlRef.get()
+                val currentUa = effectiveUaRef.get()
                 cleanup()
                 if (continuation.isActive) {
                     continuation.resume(
@@ -364,9 +367,9 @@ class BackgroundStreamSniffer(private val context: Context) {
                             StreamResult(
                                 url = foundUrl,
                                 cookie = cookieHeader,
-                                referer = reqReferer ?: activePageUrl,
-                                origin = reqOrigin ?: extractOrigin(reqReferer ?: activePageUrl),
-                                userAgent = effectiveUa.ifBlank { null },
+                                referer = reqReferer ?: currentActivePage,
+                                origin = reqOrigin ?: extractOrigin(reqReferer ?: currentActivePage),
+                                userAgent = currentUa.ifBlank { null },
                                 subtitles = finalSubs
                             )
                         )
@@ -375,8 +378,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             timeoutRunnable = Runnable {
-                if (!isResumed) {
-                    isResumed = true
+                if (isResumed.compareAndSet(false, true)) {
                     cleanup()
                     if (continuation.isActive) {
                         continuation.resume(
@@ -472,12 +474,13 @@ class BackgroundStreamSniffer(private val context: Context) {
 
             fun parseJsTracks(tracksArr: JSONArray?): List<SubtitleTrack> {
                 if (tracksArr == null) return emptyList()
+                val basePageUrl = activePageUrlRef.get()
                 val out = mutableListOf<SubtitleTrack>()
                 for (i in 0 until tracksArr.length()) {
                     val obj = tracksArr.optJSONObject(i) ?: continue
                     val rawFile = obj.optString("file").trim()
                     if (rawFile.isBlank()) continue
-                    val abs = resolveAbsoluteUrl(activePageUrl, rawFile) ?: continue
+                    val abs = resolveAbsoluteUrl(basePageUrl, rawFile) ?: continue
                     val rawLabel = obj.optString("label").trim()
                     if (isThumbnailVtt(abs, rawLabel)) continue
                     val (label, lang) = normalizeSubtitleLabelAndLang(rawLabel, abs)
@@ -492,11 +495,10 @@ class BackgroundStreamSniffer(private val context: Context) {
                 reqOrigin: String?,
                 cookieHeader: String?
             ) {
-                if (isResumed || isCapturingSubtitles) return
-                isCapturingSubtitles = true
+                if (isResumed.get() || !isCapturingSubtitles.compareAndSet(false, true)) return
                 mainHandler.post {
                     val view = webView
-                    if (isResumed || view == null) {
+                    if (isResumed.get() || view == null) {
                         finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader)
                         return@post
                     }
@@ -520,10 +522,10 @@ class BackgroundStreamSniffer(private val context: Context) {
 
             jsProbeRunnable = Runnable {
                 val view = webView
-                if (isResumed || isCapturingSubtitles || view == null) return@Runnable
+                if (isResumed.get() || isCapturingSubtitles.get() || view == null) return@Runnable
                 val cookieManager = CookieManager.getInstance()
                 view.evaluateJavascript(jsProbeScript) { value ->
-                    if (isResumed || isCapturingSubtitles) return@evaluateJavascript
+                    if (isResumed.get() || isCapturingSubtitles.get()) return@evaluateJavascript
                     try {
                         val jsonStr = JSONTokener(value ?: "null").nextValue() as? String
                         if (!jsonStr.isNullOrBlank()) {
@@ -540,15 +542,16 @@ class BackgroundStreamSniffer(private val context: Context) {
                             }
                             val rawUrl = obj.optString("stream").trim()
                             if (rawUrl.isNotBlank()) {
-                                val absUrl = resolveAbsoluteUrl(activePageUrl, rawUrl)
+                                val currentActivePage = activePageUrlRef.get()
+                                val absUrl = resolveAbsoluteUrl(currentActivePage, rawUrl)
                                 if (absUrl != null && isVideoStreamUrl(absUrl)) {
                                     val cookieHeader = cookieManager.getCookie(absUrl)
-                                        ?: cookieManager.getCookie(activePageUrl)
+                                        ?: cookieManager.getCookie(currentActivePage)
                                         ?: cookieManager.getCookie(pageUrl)
                                     finishWithStream(
                                         foundUrl = absUrl,
-                                        reqReferer = activePageUrl,
-                                        reqOrigin = extractOrigin(activePageUrl),
+                                        reqReferer = currentActivePage,
+                                        reqOrigin = extractOrigin(currentActivePage),
                                         cookieHeader = cookieHeader,
                                         extraSubtitles = jsSubs
                                     )
@@ -558,7 +561,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                         }
                     } catch (_: Exception) {
                     }
-                    if (!isResumed && !isCapturingSubtitles) {
+                    if (!isResumed.get() && !isCapturingSubtitles.get()) {
                         mainHandler.postDelayed(jsProbeRunnable, 200L)
                     }
                 }
@@ -579,21 +582,21 @@ class BackgroundStreamSniffer(private val context: Context) {
                         mediaPlaybackRequiresUserGesture = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         // Preserve native WebView User-Agent so Client Hints & cookies stay consistent
-                        effectiveUa = userAgentString
+                        effectiveUaRef.set(userAgentString)
                     }
 
                     cookieManager.setAcceptThirdPartyCookies(this, true)
 
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                            if (!url.isNullOrBlank()) activePageUrl = url
+                            if (!url.isNullOrBlank()) activePageUrlRef.set(url)
                             super.onPageStarted(view, url, favicon)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (!url.isNullOrBlank()) activePageUrl = url
+                            if (!url.isNullOrBlank()) activePageUrlRef.set(url)
                             super.onPageFinished(view, url)
-                            if (!isResumed && !isCapturingSubtitles) {
+                            if (!isResumed.get() && !isCapturingSubtitles.get()) {
                                 mainHandler.removeCallbacks(jsProbeRunnable)
                                 mainHandler.postDelayed(jsProbeRunnable, 120L)
                             }
@@ -613,18 +616,19 @@ class BackgroundStreamSniffer(private val context: Context) {
                                     }
                                 }
                             } else if (isVideoStreamUrl(url)) {
+                                val currentActivePage = activePageUrlRef.get()
                                 val reqReferer = request.requestHeaders?.get("Referer")
                                     ?: request.requestHeaders?.get("referer")
-                                    ?: activePageUrl
+                                    ?: currentActivePage
                                 val reqOrigin = request.requestHeaders?.get("Origin")
                                     ?: request.requestHeaders?.get("origin")
                                     ?: extractOrigin(reqReferer)
                                 val cookieHeader = cookieManager.getCookie(url)
-                                    ?: cookieManager.getCookie(activePageUrl)
+                                    ?: cookieManager.getCookie(currentActivePage)
                                     ?: cookieManager.getCookie(pageUrl)
                                 if (isLikelyChildHlsPlaylist(url)) {
                                     // Hold child variant playlists briefly so master.m3u8 / master.txt (with all audio tracks) wins
-                                    if (pendingChildFallback == null && !isResumed && !isCapturingSubtitles) {
+                                    if (!isResumed.get() && !isCapturingSubtitles.get()) {
                                         val fallbackTask = Runnable {
                                             resolveStreamWithSubtitles(
                                                 foundUrl = url,
@@ -633,8 +637,9 @@ class BackgroundStreamSniffer(private val context: Context) {
                                                 cookieHeader = cookieHeader
                                             )
                                         }
-                                        pendingChildFallback = fallbackTask
-                                        mainHandler.postDelayed(fallbackTask, 650L)
+                                        if (pendingChildFallbackRef.compareAndSet(null, fallbackTask)) {
+                                            mainHandler.postDelayed(fallbackTask, 650L)
+                                        }
                                     }
                                 } else {
                                     resolveStreamWithSubtitles(
@@ -661,8 +666,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     mainHandler.postDelayed(jsProbeRunnable, 400L)
                 }
             } catch (e: Exception) {
-                if (!isResumed) {
-                    isResumed = true
+                if (isResumed.compareAndSet(false, true)) {
                     cleanup()
                     if (continuation.isActive) {
                         continuation.resume(Result.failure(e))
@@ -671,7 +675,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             continuation.invokeOnCancellation {
-                isResumed = true
+                isResumed.set(true)
                 cleanup()
             }
         }

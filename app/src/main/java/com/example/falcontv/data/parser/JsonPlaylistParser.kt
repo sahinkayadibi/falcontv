@@ -18,9 +18,13 @@ class JsonPlaylistParser {
      * Parses Cloudstream repositories / plugin lists into a list of [SiteProvider] (Extensions).
      */
     fun parseSiteProviders(content: String): List<SiteProvider> {
+        val trimmed = content.trim()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+            return emptyList()
+        }
         val providers = mutableListOf<SiteProvider>()
         try {
-            val element = JsonParser.parseString(content.trim())
+            val element = JsonParser.parseString(trimmed)
             val itemsArray = when {
                 element.isJsonArray -> element.asJsonArray
                 element.isJsonObject -> {
@@ -76,6 +80,9 @@ class JsonPlaylistParser {
         val trimmed = content.trim()
         if (trimmed.startsWith("#EXTM3U") || trimmed.contains("#EXTINF:")) {
             return parseM3u(trimmed, defaultTitle)
+        }
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+            return parseFallbackText(trimmed, defaultTitle)
         }
 
         try {

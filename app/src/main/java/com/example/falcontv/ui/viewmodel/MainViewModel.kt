@@ -210,6 +210,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activePreExtractUrl: String? = null
     private var activePreExtractDeferred: Deferred<Result<MediaItem>>? = null
     private var activePlayJob: Job? = null
+    private var activeDetailJob: Job? = null
+    private var activeCatalogJob: Job? = null
+    private var activeSwitchSourceJob: Job? = null
     private var cachedRepoProviders: List<SiteProvider> = emptyList()
     private var currentContentDetailUrl: String = ""
     private var currentSelectedContentItem: ContentItem? = null
@@ -1133,6 +1136,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playLiveTvChannel(channel: LiveTvChannel) {
+        cancelExtraction()
+        activeSwitchSourceJob?.cancel()
+        activeSwitchSourceJob = null
+        resetBackgroundQualityUpgradeState(cancelEnrichment = true)
+        activeWatchProgressMeta = null
+        pendingResumePositionMs = 0L
+        _isSwitchingSource.value = false
         _streamExtractError.value = null
         _isExtractingStream.value = false
         _playingMedia.value = MediaItem(
@@ -1460,6 +1470,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun quickPlayHeroItem(hero: HeroBannerItem) {
+        activeDetailJob?.cancel()
+        _isLoadingDetail.value = false
         val episode = Episode(
             title = hero.title,
             url = hero.detailUrl,
@@ -1469,13 +1481,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         val ratingStr = if (hero.rating > 0) String.format(Locale.US, "%.1f", hero.rating) else "7.5"
         val tmdbPct = if (hero.rating > 0) "%${(hero.rating * 10).toInt()}" else "%75"
+        val categoryLabel = hero.primaryGenre.ifBlank { if (hero.isMovie) "Film" else "Dizi" }
+        currentContentDetailUrl = hero.detailUrl
+        _selectedContentDetailUrl.value = hero.detailUrl
+        currentSelectedContentItem = ContentItem(
+            id = hero.id,
+            title = hero.title,
+            posterUrl = hero.posterUrl,
+            detailUrl = hero.detailUrl,
+            category = categoryLabel,
+            providerName = "TMDb",
+            year = hero.year
+        )
         _selectedContentDetail.value = ContentDetail(
             title = hero.title,
             originalTitle = hero.originalTitle,
             posterUrl = hero.posterUrl,
             backdropUrl = hero.backdropUrl,
             description = hero.overview,
-            category = hero.primaryGenre.ifBlank { if (hero.isMovie) "Film" else "Dizi" },
+            category = categoryLabel,
             year = hero.year.ifBlank { "2026" },
             duration = hero.durationLabel.ifBlank { "2s 10dk" },
             isSeries = !hero.isMovie,
@@ -1538,8 +1562,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAllReposAndCatalogs() {
         searchJob?.cancel()
+        activeCatalogJob?.cancel()
         _isRemoteSearchResult.value = false
-        viewModelScope.launch {
+        activeCatalogJob = viewModelScope.launch {
             _catalogState.value = CatalogUiState.Loading
 
             // 1. Önce varsayılan + kullanıcı özel sitelerini hemen yükle, ardından depoları ekle
@@ -1617,13 +1642,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val distinctItems = tmdbItems.distinctBy { it.id }
-            if (distinctItems.isNotEmpty()) {
-                if (_activeProvider.value == null) {
+            if (_activeProvider.value == null) {
+                if (distinctItems.isNotEmpty()) {
                     cachedActiveCatalogItems = distinctItems
+                    _catalogState.value = CatalogUiState.Success(distinctItems)
+                } else {
+                    _catalogState.value = CatalogUiState.Error("TMDb vitrin verileri alınamadı.")
                 }
-                _catalogState.value = CatalogUiState.Success(distinctItems)
-            } else {
-                _catalogState.value = CatalogUiState.Error("TMDb vitrin verileri alınamadı.")
             }
         }
     }
@@ -1646,15 +1671,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun fetchCatalogForActiveProvider() {
         searchJob?.cancel()
+        activeCatalogJob?.cancel()
         _isRemoteSearchResult.value = false
         val provider = _activeProvider.value
         if (provider == null) {
             loadAllReposAndCatalogs()
             return
         }
-        viewModelScope.launch {
+        activeCatalogJob = viewModelScope.launch {
             _catalogState.value = CatalogUiState.Loading
             val result = repository.fetchProviderCatalog(provider)
+            if (_activeProvider.value?.mainUrl != provider.mainUrl) return@launch
             result.onSuccess { items ->
                 cachedActiveCatalogItems = items
                 _catalogState.value = CatalogUiState.Success(items)
@@ -1684,7 +1711,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        if (_activeBottomTab.value != BottomNavTab.HOME) {
+        if (_activeBottomTab.value == BottomNavTab.LIVE_TV || _activeBottomTab.value == BottomNavTab.PLATFORMS) {
             _isRemoteSearchResult.value = false
             return
         }
@@ -1823,8 +1850,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (isTvCategory && !isDirectUrl) {
             val episode = Episode(title = contentItem.title, url = contentItem.detailUrl)
             _currentPlayingEpisodeTitle.value = contentItem.title
+            cancelExtraction()
+            resetBackgroundQualityUpgradeState(cancelEnrichment = true)
+            activeWatchProgressMeta = null
+            pendingResumePositionMs = 0L
 
-            viewModelScope.launch {
+            activePlayJob = viewModelScope.launch {
                 _isExtractingStream.value = true
                 _streamExtractError.value = null
 
@@ -1837,13 +1868,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         category = _activeProvider.value?.name ?: "Video"
                     )
                 }.onFailure {
+                    _isExtractingStream.value = false
+                    _sniffingPageUrl.value = null
                     _playingWebPage.value = contentItem.title to episode.url
                 }
             }
             return
         }
 
-        viewModelScope.launch {
+        activeDetailJob?.cancel()
+        activeDetailJob = viewModelScope.launch {
             currentContentDetailUrl = contentItem.detailUrl
             _selectedContentDetailUrl.value = contentItem.detailUrl
             currentSelectedContentItem = contentItem
@@ -2106,6 +2140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                    _isLoadingDetail.value = false
                     pendingRetryAction = { openContentDetail(contentItem) }
                     _cloudflareUrlToResolve.value = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
                 } else {
@@ -2117,6 +2152,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissContentDetail() {
+        activeDetailJob?.cancel()
+        activeDetailJob = null
         _selectedContentDetail.value = null
         _selectedContentDetailUrl.value = ""
         currentSelectedContentItem = null
@@ -3337,27 +3374,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activePlaybackManualQuality = true
         }
         _pendingQualityUpgrade.value = null
+        activeSwitchSourceJob?.cancel()
 
-        viewModelScope.launch {
+        activeSwitchSourceJob = viewModelScope.launch {
             _isSwitchingSource.value = true
-            val result = repository.extractStreamForSourceOption(option, current.sourceOptions)
-            result.onSuccess { newMedia ->
-                val providerLabel = option.providerName.ifBlank { current.category.substringBefore(" • ") }
-                if (providerLabel.isNotBlank()) {
-                    updatePlaybackSettings { it.copy(lastUsedProviderName = providerLabel) }
+            try {
+                val result = repository.extractStreamForSourceOption(option, current.sourceOptions)
+                if (_playingMedia.value?.id != current.id) return@launch
+                result.onSuccess { newMedia ->
+                    val providerLabel = option.providerName.ifBlank { current.category.substringBefore(" • ") }
+                    if (providerLabel.isNotBlank()) {
+                        updatePlaybackSettings { it.copy(lastUsedProviderName = providerLabel) }
+                    }
+                    _playingMedia.value = newMedia.copy(
+                        id = current.id,
+                        title = current.title,
+                        category = "$providerLabel • ${option.languageLabel}",
+                        startPositionMs = resumePositionMs.coerceAtLeast(0L)
+                    )
+                }.onFailure { err ->
+                    _streamExtractError.value = err.localizedMessage ?: "Kaynak değiştirilemedi."
                 }
-                _playingMedia.value = newMedia.copy(
-                    id = current.id,
-                    title = current.title,
-                    category = "$providerLabel • ${option.languageLabel}",
-                    startPositionMs = resumePositionMs.coerceAtLeast(0L)
-                )
+            } finally {
+                _isSwitchingSource.value = false
             }
-            _isSwitchingSource.value = false
         }
     }
 
     fun dismissPlayer() {
+        activeSwitchSourceJob?.cancel()
+        activeSwitchSourceJob = null
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
         _playingMedia.value = null
         _playingWebPage.value = null

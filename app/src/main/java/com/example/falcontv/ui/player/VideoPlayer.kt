@@ -726,10 +726,15 @@ fun VideoPlayerScreen(
         activeVideoWidth = 0
         activeVideoHeight = 0
 
+        val resumePosOnRetry = if (activeStreamUrl == resolvedStreamUrl && retryTrigger > 0) {
+            currentPositionMs.coerceAtLeast(latestMediaItem.startPositionMs)
+        } else {
+            latestMediaItem.startPositionMs
+        }
         val newPlayer = buildConfiguredExoPlayer(
             item = latestMediaItem,
             streamUrl = resolvedStreamUrl,
-            startPositionMs = latestMediaItem.startPositionMs
+            startPositionMs = resumePosOnRetry
         )
         newPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
         val listener = attachPlayerListener(newPlayer, latestMediaItem)
@@ -775,6 +780,7 @@ fun VideoPlayerScreen(
         val readySignal = CompletableDeferred<Boolean>()
         var warmWidth = 0
         var warmHeight = 0
+        var swapped = false
         val warmListener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.height > 0) {
@@ -796,74 +802,77 @@ fun VideoPlayerScreen(
         }
         warmPlayer.addListener(warmListener)
 
-        val isReady = try {
-            withTimeoutOrNull(14_000L) { readySignal.await() } == true
-        } finally {
+        try {
+            val isReady = withTimeoutOrNull(14_000L) { readySignal.await() } == true
             warmPlayer.removeListener(warmListener)
-        }
 
-        val livePlayer = activeExoPlayer
-        if (!isReady || livePlayer == null) {
-            warmPlayer.release()
-            latestOnSeamlessQualityUpgradeFailed()
-            return@LaunchedEffect
-        }
-
-        // Verify the warmed stream is actually higher quality if it reported video size
-        if (warmHeight > 0 && activeVideoHeight > 0) {
-            val shouldSwap = PlayerPlaybackHelper.shouldAutoUpgradeQuality(
-                preference = latestPlaybackSettings.videoQuality,
-                currentWidth = activeVideoWidth,
-                currentHeight = activeVideoHeight,
-                candidateWidth = warmWidth,
-                candidateHeight = warmHeight,
-                isManualQualityOverride = !isAutoQuality
-            )
-            if (!shouldSwap) {
-                Log.d(
-                    "FalconTV",
-                    "Skipping seamless swap: warmed=${warmWidth}x${warmHeight} vs current=${activeVideoWidth}x${activeVideoHeight}"
-                )
-                warmPlayer.release()
+            val livePlayer = activeExoPlayer
+            if (!isReady || livePlayer == null) {
                 latestOnSeamlessQualityUpgradeFailed()
                 return@LaunchedEffect
             }
+
+            // Verify the warmed stream is actually higher quality if it reported video size
+            if (warmHeight > 0 && activeVideoHeight > 0) {
+                val shouldSwap = PlayerPlaybackHelper.shouldAutoUpgradeQuality(
+                    preference = latestPlaybackSettings.videoQuality,
+                    currentWidth = activeVideoWidth,
+                    currentHeight = activeVideoHeight,
+                    candidateWidth = warmWidth,
+                    candidateHeight = warmHeight,
+                    isManualQualityOverride = !isAutoQuality
+                )
+                if (!shouldSwap) {
+                    Log.d(
+                        "FalconTV",
+                        "Skipping seamless swap: warmed=${warmWidth}x$warmHeight vs current=${activeVideoWidth}x$activeVideoHeight"
+                    )
+                    latestOnSeamlessQualityUpgradeFailed()
+                    return@LaunchedEffect
+                }
+            }
+
+            // Synchronize exact timestamp, speed, and play state, then swap atomically with zero pause
+            val livePos = livePlayer.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = livePlayer.playWhenReady
+            if (abs(warmPlayer.currentPosition - livePos) > 750L) {
+                warmPlayer.seekTo(livePos)
+            }
+            warmPlayer.playbackParameters = livePlayer.playbackParameters
+            warmPlayer.playWhenReady = wasPlaying
+            warmPlayer.volume = 1f
+
+            val newListener = attachPlayerListener(warmPlayer, upgradeItem)
+            val oldListener = activeListener
+
+            activeStreamUrl = upgradeItem.streamUrl
+            activeListener = newListener
+            activeExoPlayer = warmPlayer
+            swapped = true
+            isBuffering = false
+            hasReachedReady = true
+            if (warmHeight > 0) {
+                activeVideoWidth = warmWidth
+                activeVideoHeight = warmHeight
+                latestOnVideoQualityDetected(warmWidth, warmHeight)
+            }
+
+            oldListener?.let { livePlayer.removeListener(it) }
+            livePlayer.release()
+
+            qualityUpgradedHighlight = true
+            qualityPulseTrigger++
+            latestOnSeamlessQualityUpgradeApplied(upgradeItem)
+            Log.d(
+                "FalconTV",
+                "Seamless background quality upgrade applied: ${upgradeItem.category} (${warmWidth}x$warmHeight)"
+            )
+        } finally {
+            if (!swapped) {
+                warmPlayer.removeListener(warmListener)
+                warmPlayer.release()
+            }
         }
-
-        // Synchronize exact timestamp, speed, and play state, then swap atomically with zero pause
-        val livePos = livePlayer.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = livePlayer.playWhenReady
-        if (abs(warmPlayer.currentPosition - livePos) > 750L) {
-            warmPlayer.seekTo(livePos)
-        }
-        warmPlayer.playbackParameters = livePlayer.playbackParameters
-        warmPlayer.playWhenReady = wasPlaying
-        warmPlayer.volume = 1f
-
-        val newListener = attachPlayerListener(warmPlayer, upgradeItem)
-        val oldListener = activeListener
-
-        activeStreamUrl = upgradeItem.streamUrl
-        activeListener = newListener
-        activeExoPlayer = warmPlayer
-        isBuffering = false
-        hasReachedReady = true
-        if (warmHeight > 0) {
-            activeVideoWidth = warmWidth
-            activeVideoHeight = warmHeight
-            latestOnVideoQualityDetected(warmWidth, warmHeight)
-        }
-
-        oldListener?.let { livePlayer.removeListener(it) }
-        livePlayer.release()
-
-        qualityUpgradedHighlight = true
-        qualityPulseTrigger++
-        latestOnSeamlessQualityUpgradeApplied(upgradeItem)
-        Log.d(
-            "FalconTV",
-            "Seamless background quality upgrade applied: ${upgradeItem.category} (${warmWidth}x${warmHeight})"
-        )
     }
 
     // Ticker to update progress position & persist watch progress every 5s
@@ -920,6 +929,7 @@ fun VideoPlayerScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
+        var wasPlayingBeforePause = false
         val saveSnapshot = {
             val player = activeExoPlayer
             if (player != null && hasReachedReady) {
@@ -934,9 +944,14 @@ fun VideoPlayerScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     saveSnapshot()
+                    wasPlayingBeforePause = activeExoPlayer?.playWhenReady == true
                     activeExoPlayer?.pause()
                 }
-                Lifecycle.Event.ON_RESUME -> activeExoPlayer?.play()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (wasPlayingBeforePause) {
+                        activeExoPlayer?.play()
+                    }
+                }
                 Lifecycle.Event.ON_DESTROY -> {
                     saveSnapshot()
                     activeExoPlayer?.release()
@@ -1238,12 +1253,15 @@ fun VideoPlayerScreen(
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
+                    var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
+                    val displayedPositionMs = scrubPositionMs ?: currentPositionMs
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = formatTime(currentPositionMs),
+                            text = formatTime(displayedPositionMs),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -1257,12 +1275,21 @@ fun VideoPlayerScreen(
                     }
 
                     if (totalDurationMs > 0) {
+                        val maxRange = totalDurationMs.toFloat().coerceAtLeast(1f)
                         Slider(
-                            value = currentPositionMs.toFloat(),
+                            value = displayedPositionMs.toFloat().coerceIn(0f, maxRange),
                             onValueChange = { newValue ->
-                                activeExoPlayer?.seekTo(newValue.toLong())
+                                scrubPositionMs = newValue.toLong().coerceIn(0L, totalDurationMs)
                             },
-                            valueRange = 0f..totalDurationMs.toFloat().coerceAtLeast(1f),
+                            onValueChangeFinished = {
+                                val target = scrubPositionMs
+                                scrubPositionMs = null
+                                if (target != null) {
+                                    currentPositionMs = target
+                                    activeExoPlayer?.seekTo(target)
+                                }
+                            },
+                            valueRange = 0f..maxRange,
                             colors = SliderDefaults.colors(
                                 thumbColor = MaterialTheme.colorScheme.primary,
                                 activeTrackColor = MaterialTheme.colorScheme.primary,

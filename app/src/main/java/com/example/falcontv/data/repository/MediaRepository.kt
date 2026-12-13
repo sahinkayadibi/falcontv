@@ -3,7 +3,6 @@ package com.example.falcontv.data.repository
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebSettings
-import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
@@ -468,23 +467,15 @@ class MediaRepository(
     }
 
     fun getSavedRepositories(): List<SavedRepo> {
-        val powerSeriesRepo = SavedRepo(title = "Power Yabancı Dizi M3U", url = "file://C:/Users/sahin/Downloads/Music/power-yabanci-dizi.m3u")
-        val powerRepo = SavedRepo(title = "Power Sinema M3U", url = "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u")
         val json = prefs.getString("saved_repositories_list", null) ?: return getDefaultSavedRepos()
         val list = try {
             val type = object : TypeToken<List<SavedRepo>>() {}.type
             gson.fromJson<List<SavedRepo>>(json, type) ?: getDefaultSavedRepos()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             getDefaultSavedRepos()
         }
-        val mutable = list.toMutableList()
-        if (!mutable.any { it.url == powerSeriesRepo.url }) {
-            mutable.add(0, powerSeriesRepo)
-        }
-        if (!mutable.any { it.url == powerRepo.url }) {
-            mutable.add(1, powerRepo)
-        }
-        return mutable
+        // Strip legacy non-Android desktop file paths if present from older installs
+        return list.filterNot { it.url.startsWith("file://C:/", ignoreCase = true) }
     }
 
     fun addSavedRepository(title: String, url: String) {
@@ -513,7 +504,6 @@ class MediaRepository(
 
     private fun getDefaultSavedRepos(): List<SavedRepo> {
         return listOf(
-            SavedRepo(title = "Power Yabancı Dizi M3U", url = "file://C:/Users/sahin/Downloads/Music/power-yabanci-dizi.m3u"),
             SavedRepo(title = "Power Sinema M3U", url = "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u"),
             SavedRepo(title = "Türk TV M3U Listesi", url = "https://antensiztv.com.tr/turktv.m3u"),
             SavedRepo(title = "Anizm Anime Deposu", url = "https://anizm.net")
@@ -682,7 +672,16 @@ class MediaRepository(
     fun getPlaybackSettings(): PlaybackSettings {
         val json = prefs.getString("playback_settings_v1", null) ?: return PlaybackSettings()
         return try {
-            gson.fromJson(json, PlaybackSettings::class.java) ?: PlaybackSettings()
+            val parsed = gson.fromJson(json, PlaybackSettings::class.java) ?: return PlaybackSettings()
+            val defaults = PlaybackSettings()
+            @Suppress("USELESS_ELVIS")
+            parsed.copy(
+                sourceSelectionMode = parsed.sourceSelectionMode ?: defaults.sourceSelectionMode,
+                lastUsedProviderName = parsed.lastUsedProviderName ?: defaults.lastUsedProviderName,
+                videoQuality = parsed.videoQuality ?: defaults.videoQuality,
+                preferredAudioLanguage = parsed.preferredAudioLanguage ?: defaults.preferredAudioLanguage,
+                preferredSubtitleLanguage = parsed.preferredSubtitleLanguage ?: defaults.preferredSubtitleLanguage
+            )
         } catch (_: Exception) {
             PlaybackSettings()
         }
@@ -698,13 +697,23 @@ class MediaRepository(
         val json = prefs.getString("app_settings_v1", null) ?: return AppSettings()
         return try {
             val parsed = gson.fromJson(json, AppSettings::class.java) ?: return AppSettings()
-            var normalized = parsed
-            if (!json.contains("\"showSplashAnimation\"")) {
-                normalized = normalized.copy(showSplashAnimation = true)
-            }
+            val defaults = AppSettings()
             @Suppress("USELESS_ELVIS")
-            if (normalized.orientationMode == null || !json.contains("\"orientationMode\"")) {
-                normalized = normalized.copy(orientationMode = AppOrientationMode.AUTO)
+            var normalized = parsed.copy(
+                themeMode = parsed.themeMode ?: defaults.themeMode,
+                language = parsed.language ?: defaults.language,
+                orientationMode = parsed.orientationMode ?: defaults.orientationMode,
+                updateFeedUrl = parsed.updateFeedUrl ?: defaults.updateFeedUrl,
+                dismissedUpdateVersion = parsed.dismissedUpdateVersion ?: defaults.dismissedUpdateVersion
+            )
+            if (!json.contains("\"showSplashAnimation\"")) {
+                normalized = normalized.copy(showSplashAnimation = defaults.showSplashAnimation)
+            }
+            if (!json.contains("\"orientationMode\"")) {
+                normalized = normalized.copy(orientationMode = defaults.orientationMode)
+            }
+            if (!json.contains("\"autoCheckUpdates\"")) {
+                normalized = normalized.copy(autoCheckUpdates = defaults.autoCheckUpdates)
             }
             normalized
         } catch (_: Exception) {
@@ -827,12 +836,12 @@ class MediaRepository(
                 .header("Accept", "application/json, text/plain, */*")
                 .build()
 
-            val response = client.newCall(req).execute()
-            if (!response.isSuccessful) {
-                return@withContext Result.failure(Exception("Depo Sunucu Hatası: HTTP ${response.code}"))
+            val jsonText = client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(Exception("Depo Sunucu Hatası: HTTP ${response.code}"))
+                }
+                response.body?.string() ?: ""
             }
-
-            val jsonText = response.body?.string() ?: ""
             var providers = jsonParser.parseSiteProviders(jsonText)
 
             if (jsonText.contains("pluginLists")) {
@@ -881,11 +890,12 @@ class MediaRepository(
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
                 .build()
-            val resp = client.newCall(req).execute()
-            if (resp.isSuccessful) {
-                val json = resp.body?.string() ?: ""
-                jsonParser.parseSiteProviders(json)
-            } else null
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val json = resp.body?.string() ?: ""
+                    jsonParser.parseSiteProviders(json)
+                } else null
+            }
         } catch (e: Exception) {
             null
         }
@@ -956,24 +966,23 @@ class MediaRepository(
         try {
             if (url.startsWith("file://")) {
                 val path = url.removePrefix("file://")
-                var file = File(path)
-                if (!file.exists()) {
-                    file = File("/sdcard/Download/power-yabanci-dizi.m3u")
+                val file = File(path)
+                if (file.exists() && file.canRead()) {
+                    return@withContext Result.success(jsonParser.parse(file.readText(), "Yerel M3U Listesi"))
                 }
-                if (file.exists()) {
-                    return@withContext Result.success(jsonParser.parse(file.readText(), "Yerel Dizi Listesi"))
-                }
+                return@withContext Result.failure(Exception("Yerel dosya bulunamadı: $path"))
             }
 
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
                 .build()
-            val resp = client.newCall(req).execute()
-            if (resp.isSuccessful) {
-                val body = resp.body?.string() ?: ""
-                Result.success(jsonParser.parse(body))
-            } else Result.failure(Exception("HTTP ${resp.code}"))
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string() ?: ""
+                    Result.success(jsonParser.parse(body))
+                } else Result.failure(Exception("HTTP ${resp.code}"))
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }

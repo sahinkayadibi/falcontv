@@ -61,14 +61,14 @@ fun SourceDialog(
     ) { uri: Uri? ->
         uri?.let {
             try {
-                val inputStream: InputStream? = context.contentResolver.openInputStream(it)
+                val inputStream: InputStream = context.contentResolver.openInputStream(it) ?: return@let
                 val fileName = "local_m3u_${System.currentTimeMillis()}.m3u"
                 val file = File(context.filesDir, fileName)
-                val outputStream = FileOutputStream(file)
-                inputStream?.copyTo(outputStream)
-                inputStream?.close()
-                outputStream.close()
-                
+                inputStream.use { input ->
+                    FileOutputStream(file).use { output ->
+                        input.copyTo(output)
+                    }
+                }
                 onAddRepo("Yerel M3U Listesi", "file://${file.absolutePath}")
                 onDismiss()
             } catch (e: Exception) {
@@ -118,7 +118,10 @@ fun SourceDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onSelectRepo(repo) }
+                                        .clickable {
+                                            onSelectRepo(repo)
+                                            onDismiss()
+                                        }
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -128,7 +131,7 @@ fun SourceDialog(
                                             text = repo.title,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color.White
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
                                             text = repo.url,

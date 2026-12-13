@@ -137,7 +137,10 @@ fun ContentDetailScreen(
             .background(Color(0xFF0A0A0F))
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             // 1. BACKDROP & HERO AREA (NUVIO-ONE STYLE)
             item {
@@ -302,8 +305,12 @@ fun ContentDetailScreen(
                             onClick = {
                                 if (primaryEpisode != null && primaryEpisode.url.isNotBlank()) {
                                     onPlayEpisode(primaryEpisode)
-                                } else if (detail.episodes.isEmpty() && !isSeries) {
-                                    onPlayEpisode(Episode(title = detail.title, url = detail.posterUrl))
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Bu içerik için oynatılabilir kaynak bulunamadı.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White),
@@ -1241,6 +1248,7 @@ fun ContentDetailScreen(
                             AndroidView(
                                 factory = { ctx ->
                                     FrameLayout(ctx).apply {
+                                        val container = this
                                         val playerView = WebView(ctx).apply {
                                             trailerWebView = this
                                             layoutParams = FrameLayout.LayoutParams(
@@ -1260,14 +1268,14 @@ fun ContentDetailScreen(
                                                 ) {
                                                     if (view == null) return
                                                     (view.parent as? ViewGroup)?.removeView(view)
-                                                    addView(
+                                                    container.addView(
                                                         view,
                                                         FrameLayout.LayoutParams(
                                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                                             ViewGroup.LayoutParams.MATCH_PARENT
                                                         )
                                                     )
-                                                    visibility = View.GONE
+                                                    trailerWebView?.visibility = View.GONE
                                                     fullscreenVideoView = view
                                                     fullscreenCallback = callback
                                                     isTrailerFullscreen = true
@@ -1285,7 +1293,7 @@ fun ContentDetailScreen(
                                             }
                                             webViewClient = WebViewClient()
                                         }
-                                        addView(
+                                        container.addView(
                                             playerView,
                                             FrameLayout.LayoutParams(
                                                 ViewGroup.LayoutParams.MATCH_PARENT,

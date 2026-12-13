@@ -7,9 +7,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 class TmdbClient(private val apiKey: String) {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .build()
     private val gson = Gson()
     private val baseUrl = "https://api.themoviedb.org/3"
     private val defaultLanguage = "tr-TR"
@@ -116,12 +121,13 @@ class TmdbClient(private val apiKey: String) {
     private inline fun <reified T> fetchData(url: String): Result<T> {
         return try {
             val request = Request.Builder().url(url).build()
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
 
-            val body = response.body?.string() ?: throw Exception("Empty body")
-            val data = gson.fromJson<T>(body, object : TypeToken<T>() {}.type)
-            Result.success(data)
+                val body = response.body?.string() ?: throw Exception("Empty body")
+                val data = gson.fromJson<T>(body, object : TypeToken<T>() {}.type)
+                Result.success(data)
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }

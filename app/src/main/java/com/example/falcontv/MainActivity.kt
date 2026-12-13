@@ -25,7 +25,6 @@ import com.example.falcontv.ui.player.WebPlayerScreen
 import com.example.falcontv.ui.screens.AttachedSnifferWebView
 import com.example.falcontv.ui.screens.CloudflareDialog
 import com.example.falcontv.ui.screens.ContentDetailScreen
-import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.ui.screens.AccountSheet
 import com.example.falcontv.ui.screens.AppSettingsSheet
@@ -96,7 +95,9 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val isExtracting = isExtractingStream || sniffingPageUrl != null || cloudflareUrlToResolve != null
 
     // Kullanıcının Ayarlar -> Ekran Yönü tercihini (Dikey / Yatay / Otomatik) gerçek zamanlı uygula
+    // Oynatıcı açıkken ekran yönü kontrolünü VideoPlayerScreen yönetir.
     LaunchedEffect(appSettings.orientationMode, currentPlaying == null) {
+        if (currentPlaying != null) return@LaunchedEffect
         val hostActivity = context as? Activity ?: return@LaunchedEffect
         val targetOrientation = when (appSettings.orientationMode) {
             AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -112,6 +113,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
     val isOverlayActive = currentPlaying != null ||
             playingWebPage != null ||
             selectedContentDetail != null ||
+            isLoadingDetail ||
             isProviderManagerVisible ||
             isSourceDialogVisible ||
             accountDialogMode != null ||
@@ -138,6 +140,10 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
                     BackHandler(enabled = true) {
                         viewModel.cancelExtraction()
                         if (cloudflareUrlToResolve != null) viewModel.dismissCloudflareDialog()
+                    }
+                } else if (isLoadingDetail && selectedContentDetail == null) {
+                    BackHandler(enabled = true) {
+                        viewModel.dismissContentDetail()
                     }
                 }
 
@@ -206,8 +212,8 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             favoriteItems = favoriteItems,
             continueWatchingItems = continueWatchingItems,
             isLoadingDetail = isLoadingDetail,
-            isExtractingStream = isExtractingStream || sniffingPageUrl != null,
-            streamExtractError = streamExtractError,
+            isExtractingStream = (selectedContentDetail == null) && (isExtractingStream || sniffingPageUrl != null),
+            streamExtractError = if (selectedContentDetail == null) streamExtractError else null,
             onOpenProviderManager = { viewModel.showProviderManager(true) },
             onOpenSourceDialog = { viewModel.showSourceDialog(true) },
             onRefresh = { viewModel.fetchCatalogForActiveProvider() },
@@ -216,7 +222,7 @@ fun FalconTvApp(viewModel: MainViewModel = viewModel()) {
             onToggleFavorite = { item -> viewModel.toggleFavorite(item) },
             onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
             onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
-            onClearError = { viewModel.dismissPlayer() },
+            onClearError = { viewModel.clearStreamError() },
             viewModel = viewModel
         )
     }

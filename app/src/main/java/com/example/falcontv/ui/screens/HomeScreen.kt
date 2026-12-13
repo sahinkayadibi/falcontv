@@ -44,8 +44,8 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Mail
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -169,6 +169,10 @@ fun HomeScreen(
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -699,7 +703,10 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Active Provider / Folder Banner (only when searching or browsing a folder)
-                    if (!isMyListView && activeBottomTab == BottomNavTab.HOME && (searchQuery.isNotBlank() || activeFolder != null)) {
+                    val isGlobalSearchTab = activeBottomTab == BottomNavTab.HOME ||
+                        activeBottomTab == BottomNavTab.MOVIES ||
+                        activeBottomTab == BottomNavTab.SERIES
+                    if (!isMyListView && isGlobalSearchTab && (searchQuery.isNotBlank() || activeFolder != null)) {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -840,7 +847,7 @@ fun HomeScreen(
                                 }
                             }
                         }
-                    } else if (!isMyListView && activeBottomTab == BottomNavTab.MOVIES) {
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.MOVIES && searchQuery.isBlank()) {
                         GenrePosterTabContent(
                             genres = viewModel.movieGenres,
                             selectedGenreId = selectedMovieGenreId,
@@ -853,7 +860,7 @@ fun HomeScreen(
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite
                         )
-                    } else if (!isMyListView && activeBottomTab == BottomNavTab.SERIES) {
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.SERIES && searchQuery.isBlank()) {
                         GenrePosterTabContent(
                             genres = viewModel.seriesGenres,
                             selectedGenreId = selectedSeriesGenreId,
@@ -1190,7 +1197,7 @@ fun HomeScreen(
                                                         style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 18.sp,
-                                                        color = Color.White
+                                                        color = MaterialTheme.colorScheme.onBackground
                                                     )
                                                     Text(
                                                         text = "${continueWatchingItems.size} içerik",
@@ -1230,7 +1237,7 @@ fun HomeScreen(
                                                         style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 18.sp,
-                                                        color = Color.White
+                                                        color = MaterialTheme.colorScheme.onBackground
                                                     )
                                                     Surface(
                                                         shape = CircleShape,
@@ -1726,7 +1733,7 @@ fun ContinueWatchingCard(
             text = progress.title,
             fontWeight = FontWeight.Bold,
             fontSize = 13.sp,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1741,7 +1748,7 @@ fun ContinueWatchingCard(
         Text(
             text = subtitleText,
             fontSize = 11.sp,
-            color = Color(0xFFB0B0C0),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

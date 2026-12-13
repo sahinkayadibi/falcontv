@@ -1,5 +1,7 @@
 package com.example.falcontv.ui.screens
 
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -10,11 +12,13 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Window-Attached Sniffer WebView.
@@ -26,6 +30,10 @@ fun AttachedSnifferWebView(
     pageUrl: String,
     onStreamDetected: (String, String?) -> Unit
 ) {
+    val latestOnStreamDetected = rememberUpdatedState(onStreamDetected)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val detectedOnce = remember(pageUrl) { AtomicBoolean(false) }
+
     Box(
         modifier = Modifier
             .size(1.dp)
@@ -55,9 +63,11 @@ fun AttachedSnifferWebView(
                             val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
 
                             val lower = url.lowercase()
-                            if (isVideoStream(lower)) {
+                            if (isVideoStream(lower) && detectedOnce.compareAndSet(false, true)) {
                                 val cookies = cookieManager.getCookie(url) ?: cookieManager.getCookie(pageUrl)
-                                onStreamDetected(url, cookies)
+                                mainHandler.post {
+                                    latestOnStreamDetected.value(url, cookies)
+                                }
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -74,11 +84,23 @@ fun AttachedSnifferWebView(
                         }
                     }
 
+                    tag = pageUrl
                     loadUrl(pageUrl)
                 }
             },
             update = { webView ->
-                webView.loadUrl(pageUrl)
+                if (webView.tag != pageUrl) {
+                    webView.tag = pageUrl
+                    webView.loadUrl(pageUrl)
+                }
+            },
+            onRelease = { webView ->
+                try {
+                    webView.stopLoading()
+                    webView.loadUrl("about:blank")
+                    webView.destroy()
+                } catch (_: Exception) {
+                }
             }
         )
     }
