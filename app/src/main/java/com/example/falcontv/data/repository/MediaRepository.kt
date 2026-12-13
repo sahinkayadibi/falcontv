@@ -20,8 +20,11 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
 import com.example.falcontv.data.scraper.InatBoxScraper
+import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.data.scraper.ResilientDns
 import com.example.falcontv.data.scraper.SiteDomainHelper
 import com.example.falcontv.data.scraper.SiteProviderScraper
+import com.example.falcontv.data.scraper.executeCancellable
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
@@ -30,6 +33,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -444,6 +448,7 @@ class MediaRepository(
     }
 
     private val client = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -1038,6 +1043,213 @@ class MediaRepository(
             }
         }
         return result
+    }
+
+    /**
+     * Direct slug fallback for user-added custom sites whose search endpoint is JS-only/modal-only
+     * or returns no results (e.g. DiziPal `/dizi/gassal`). Probes candidate URLs, verifies the page
+     * title matches via [ProviderContentMatcher], and caches the fetched HTML for instant detail parsing.
+     */
+    suspend fun probeCustomSiteDirectMatch(
+        provider: SiteProvider,
+        title: String,
+        originalTitle: String,
+        year: String,
+        expectSeries: Boolean
+    ): Pair<ContentItem?, String?> = withContext(Dispatchers.IO) {
+        val domain = siteScraper.resolveProviderDomain(provider)
+        val candidates = siteScraper.buildDirectSlugCandidates(domain, title, originalTitle, expectSeries)
+        if (candidates.isEmpty()) return@withContext null to null
+
+        val probeClient = client.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        var cloudflareUrl: String? = null
+        var triedSilentCf = false
+        var timeoutCount = 0
+
+        for (candidateUrl in candidates) {
+            if (timeoutCount >= 2) break
+            try {
+                val req = Request.Builder()
+                    .url(candidateUrl)
+                    .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8")
+                    .header("Referer", "$domain/")
+                    .build()
+
+                var fetchedHtml = ""
+                var finalUrl = candidateUrl
+                var usedCookie = credentialsForUrl(candidateUrl)?.cookie.orEmpty()
+                var usedUa = credentialsForUrl(candidateUrl)?.userAgent.orEmpty()
+
+                val code = probeClient.executeCancellable(req).use { resp ->
+                    finalUrl = resp.request.url.toString()
+                    if (resp.isSuccessful) {
+                        fetchedHtml = resp.body?.string().orEmpty()
+                    }
+                    resp.code
+                }
+
+                if ((code == 403 || code == 503) && !triedSilentCf) {
+                    triedSilentCf = true
+                    val silentPage = streamSniffer.fetchPageSilently(candidateUrl, timeoutMs = 8_000L).getOrNull()
+                    if (silentPage != null && silentPage.html.length > 200) {
+                        fetchedHtml = silentPage.html
+                        finalUrl = silentPage.finalUrl
+                        usedCookie = silentPage.cookie
+                        usedUa = silentPage.userAgent
+                        updateCloudflareCredentials(
+                            cookie = usedCookie,
+                            userAgent = usedUa,
+                            html = null,
+                            url = finalUrl
+                        )
+                    } else {
+                        cloudflareUrl = candidateUrl
+                        break
+                    }
+                } else if (code == 403 || code == 503) {
+                    cloudflareUrl = candidateUrl
+                    break
+                }
+
+                if (fetchedHtml.length < 200) continue
+                val doc = Jsoup.parse(fetchedHtml, finalUrl)
+                val rawDocTitle = doc.title().lowercase(Locale.ROOT)
+                if (rawDocTitle.contains("404") ||
+                    rawDocTitle.contains("sayfa bulunamad") ||
+                    rawDocTitle.contains("page not found") ||
+                    rawDocTitle.contains("bulunamadi")
+                ) continue
+
+                val extractedTitle = listOf(
+                    doc.selectFirst("h1")?.text(),
+                    doc.selectFirst("meta[property=og:title]")?.attr("content"),
+                    doc.title().substringBefore(" | ").substringBefore(" - ")
+                ).firstNotNullOfOrNull { raw ->
+                    raw?.trim()
+                        ?.substringBefore(" izle")
+                        ?.substringBefore(" İzle")
+                        ?.trim()
+                        ?.takeIf { it.length >= 2 }
+                }.orEmpty()
+                if (extractedTitle.isBlank()) continue
+
+                val item = ContentItem(
+                    title = extractedTitle,
+                    posterUrl = doc.selectFirst("meta[property=og:image]")?.attr("content").orEmpty(),
+                    detailUrl = finalUrl,
+                    category = if (expectSeries) "Dizi" else "Film",
+                    providerName = provider.name,
+                    year = Regex("""\b((?:19|20)\d{2})\b""").find(doc.title())?.groupValues?.getOrNull(1).orEmpty()
+                )
+                val matched = ProviderContentMatcher.findBestMatch(
+                    candidates = listOf(item),
+                    title = title,
+                    originalTitle = originalTitle,
+                    year = year,
+                    expectSeries = expectSeries
+                )
+                if (matched != null) {
+                    android.util.Log.d("FalconTV", "Custom site direct slug matched on ${provider.name}: $finalUrl")
+                    updateCloudflareCredentials(
+                        cookie = usedCookie,
+                        userAgent = usedUa.ifBlank { defaultWebViewUserAgent },
+                        html = fetchedHtml,
+                        url = finalUrl
+                    )
+                    return@withContext matched to null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: java.net.UnknownHostException) {
+                break
+            } catch (_: java.net.ConnectException) {
+                break
+            } catch (_: javax.net.ssl.SSLException) {
+                break
+            } catch (_: java.net.SocketTimeoutException) {
+                timeoutCount++
+            } catch (_: Exception) {
+                // Try next slug candidate
+            }
+        }
+        null to cloudflareUrl
+    }
+
+    /**
+     * Probes common Turkish series episode URL patterns under [seriesUrl] when a custom site's
+     * series detail page did not expose episode links statically (e.g. JS-rendered season tabs).
+     */
+    suspend fun probeCustomSiteEpisodeUrl(
+        seriesUrl: String,
+        season: Int,
+        episode: Int
+    ): String? = withContext(Dispatchers.IO) {
+        val base = seriesUrl.trimEnd('/')
+        if (!base.startsWith("http")) return@withContext null
+        val rootOrigin = base.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" } ?: return@withContext null
+        val slug = base.substringAfterLast('/').takeIf { it.isNotBlank() }
+
+        val candidates = linkedSetOf(
+            "$base/sezon-$season/bolum-$episode",
+            "$base/$season-sezon-$episode-bolum",
+            "$base/$season-sezon/$episode-bolum"
+        ).apply {
+            if (!slug.isNullOrBlank()) {
+                add("$rootOrigin/bolumler/$slug-s${season}b${episode}")
+                add("$rootOrigin/$slug-$season-sezon-$episode-bolum")
+                add("$rootOrigin/$slug-$season-sezon-$episode-bolum-izle")
+            }
+        }
+
+        val probeClient = client.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        var timeoutCount = 0
+        for (candidateUrl in candidates) {
+            if (timeoutCount >= 2) break
+            try {
+                val req = Request.Builder()
+                    .url(candidateUrl)
+                    .header("Accept-Language", "tr-TR,tr;q=0.9")
+                    .header("Referer", "$base/")
+                    .build()
+                val (code, html, finalUrl) = probeClient.executeCancellable(req).use { resp ->
+                    Triple(resp.code, if (resp.isSuccessful) resp.body?.string().orEmpty() else "", resp.request.url.toString())
+                }
+                if (code !in 200..299 || html.length < 200) continue
+                val titleLower = Jsoup.parse(html, finalUrl).title().lowercase(Locale.ROOT)
+                if (titleLower.contains("404") || titleLower.contains("bulunamad") || titleLower.contains("not found")) continue
+                if (finalUrl.trimEnd('/').equals(base, ignoreCase = true)) continue
+                val creds = credentialsForUrl(finalUrl)
+                updateCloudflareCredentials(
+                    cookie = creds?.cookie.orEmpty(),
+                    userAgent = creds?.userAgent ?: defaultWebViewUserAgent,
+                    html = html,
+                    url = finalUrl
+                )
+                android.util.Log.d("FalconTV", "Direct custom episode URL matched: $finalUrl")
+                return@withContext finalUrl
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: java.net.UnknownHostException) {
+                break
+            } catch (_: java.net.ConnectException) {
+                break
+            } catch (_: javax.net.ssl.SSLException) {
+                break
+            } catch (_: java.net.SocketTimeoutException) {
+                timeoutCount++
+            } catch (_: Exception) {
+                // Try next episode URL pattern
+            }
+        }
+        null
     }
 
     suspend fun searchMovieWatchPageHtml(title: String): String? = withContext(Dispatchers.IO) {

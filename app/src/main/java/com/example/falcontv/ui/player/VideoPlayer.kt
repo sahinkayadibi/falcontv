@@ -94,6 +94,7 @@ import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.VideoQualityPreference
+import com.example.falcontv.data.scraper.ResilientDns
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -109,6 +110,7 @@ import kotlin.math.abs
 private object PlayerNetworkPool {
     val mediaClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(ResilientDns)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)

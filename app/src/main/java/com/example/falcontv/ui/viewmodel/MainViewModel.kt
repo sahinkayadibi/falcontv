@@ -2382,7 +2382,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun resolveTvEpisodeFromSeries(
         seriesUrl: String,
-        episodeCode: String
+        episodeCode: String,
+        isCustomProvider: Boolean = false
     ): Pair<String?, String?> {
         val detailRes = getOrFetchSeriesDetail(seriesUrl)
         val detailCf = detailRes.exceptionOrNull()?.message
@@ -2391,10 +2392,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!detailCf.isNullOrBlank()) {
             return null to detailCf
         }
-        val matchedEp = detailRes.getOrNull()?.episodes?.firstOrNull {
-            it.episodeCode.replace(" ", "").equals(episodeCode.replace(" ", ""), ignoreCase = true)
+        val episodes = detailRes.getOrNull()?.episodes.orEmpty()
+        val normalizedTarget = episodeCode.replace(" ", "")
+        val exactMatch = episodes.firstOrNull {
+            it.episodeCode.replace(" ", "").equals(normalizedTarget, ignoreCase = true)
         }
-        return matchedEp?.url to null
+        if (exactMatch != null) {
+            return exactMatch.url to null
+        }
+
+        val parsedTarget = Regex("""(?i)S(\d+)\s*B(\d+)""").find(episodeCode)
+        val targetSeason = parsedTarget?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val targetEpisode = parsedTarget?.groupValues?.getOrNull(2)?.toIntOrNull()
+
+        if (targetSeason == 1 && targetEpisode != null) {
+            val epRegex = Regex("""(?i)(?:^|[^0-9])0*$targetEpisode\s*[.\-_/\s]+\s*(?:bölüm|bolum|episode|ep)\b|(?:bölüm|bolum|episode|ep)[\s.\-_/]+0*$targetEpisode\b""")
+            val otherSeasonRegex = Regex("""(?i)(?:^|[^0-9])([2-9]|[1-4]\d)\s*[.\-_/\s]+\s*sezon\b|(?:sezon|season)[\s.\-_/]+([2-9]|[1-4]\d)\b""")
+            val fallbackMatch = episodes.firstOrNull { ep ->
+                val sample = "${ep.title} ${ep.url}"
+                epRegex.containsMatchIn(sample) && !otherSeasonRegex.containsMatchIn(sample)
+            }
+            if (fallbackMatch != null) {
+                return fallbackMatch.url to null
+            }
+        }
+
+        if (isCustomProvider && targetSeason != null && targetEpisode != null) {
+            val probedUrl = repository.probeCustomSiteEpisodeUrl(seriesUrl, targetSeason, targetEpisode)
+            if (!probedUrl.isNullOrBlank()) {
+                return probedUrl to null
+            }
+        }
+
+        return null to null
     }
 
     private fun attachUnifiedSourceOption(
@@ -2677,11 +2707,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (matched != null) break
         }
+        if (matched == null && provider.isCustom) {
+            val (directMatched, directCf) = repository.probeCustomSiteDirectMatch(
+                provider = provider,
+                title = searchTitle,
+                originalTitle = originalTitle,
+                year = year,
+                expectSeries = isTv
+            )
+            if (directMatched != null) {
+                matched = directMatched
+            } else if (cfUrl == null && !directCf.isNullOrBlank()) {
+                cfUrl = directCf
+            }
+        }
         val best = matched ?: return null to cfUrl
         if (!isTv) {
             return ProviderPlaybackOption(provider.name, best.detailUrl) to null
         }
-        val (epUrl, epCf) = resolveTvEpisodeFromSeries(best.detailUrl, episodeCode)
+        val (epUrl, epCf) = resolveTvEpisodeFromSeries(
+            seriesUrl = best.detailUrl,
+            episodeCode = episodeCode,
+            isCustomProvider = provider.isCustom
+        )
         return if (!epUrl.isNullOrBlank()) {
             ProviderPlaybackOption(provider.name, epUrl) to null
         } else {
@@ -2946,7 +2994,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.name.equals(lastUsedProviderName, ignoreCase = true)
                         }
                         if (preferredProvider != null) {
-                            val (preferredOption, _) = withTimeoutOrNull(14_000L) {
+                            val preferredTimeoutMs = if (preferredProvider.isCustom) 24_000L else 14_000L
+                            val (preferredOption, _) = withTimeoutOrNull(preferredTimeoutMs) {
                                 findMatchForProvider(
                                     provider = preferredProvider,
                                     queries = if (repository.isInatBoxProvider(preferredProvider)) queries else queries.take(2),
@@ -3171,8 +3220,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // 2. SEAMLESS MULTI-PROVIDER FALLBACK: Search ALL remaining enabled sites
-                // (user-added custom sites like FilmMakinesi / FullHDFilmizlesene / HDFilmIzle + InatBox + built-in sites)
+                // 2. SEAMLESS MULTI-PROVIDER FALLBACK:
+                // Tier 1 (Priority): User-added custom sites + InatBox + domain-overridden sites run FIRST
+                // so custom sites NEVER stall waiting for unrelated built-in anime/Asian drama sites.
+                // Tier 2 (Secondary): Remaining built-in sites run only if Tier 1 yields no playable stream.
                 val otherProviders = allEnabledWebProviders
                     .filterNot {
                         val resolvedUrl = repository.resolveProviderUrl(it)
@@ -3191,79 +3242,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                val otherResults = otherProviders.map { provider ->
-                    async {
-                        val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
-                        withTimeoutOrNull(14_000L) {
-                            findMatchForProvider(
-                                provider = provider,
-                                queries = providerQueries,
-                                searchTitle = searchTitle,
-                                originalTitle = originalTitle,
-                                year = year,
-                                isTv = isTv,
-                                episodeCode = episodeCode
-                            )
-                        } ?: (null to null)
+                val priorityProviders = otherProviders.filter {
+                    it.isCustom || repository.isInatBoxProvider(it) || repository.hasDomainOverride(it)
+                }
+                val secondaryProviders = otherProviders.filterNot { prov ->
+                    priorityProviders.any { it === prov }
+                }
+
+                var firstCloudflareUrl = deferredCloudflareUrl
+
+                suspend fun tryProviderBatch(batch: List<SiteProvider>): Boolean {
+                    if (batch.isEmpty()) return false
+                    val batchResults = coroutineScope {
+                        batch.map { provider ->
+                            async {
+                                val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
+                                val providerTimeoutMs = if (provider.isCustom) 18_000L else 10_000L
+                                val result = withTimeoutOrNull(providerTimeoutMs) {
+                                    findMatchForProvider(
+                                        provider = provider,
+                                        queries = providerQueries,
+                                        searchTitle = searchTitle,
+                                        originalTitle = originalTitle,
+                                        year = year,
+                                        isTv = isTv,
+                                        episodeCode = episodeCode
+                                    )
+                                } ?: (null to null)
+                                android.util.Log.d(
+                                    "FalconTV",
+                                    "Fallback search [${provider.name}] (custom=${provider.isCustom}): match=${result.first?.pageUrl}"
+                                )
+                                result
+                            }
+                        }.awaitAll()
                     }
-                }.awaitAll()
 
-                val options = otherResults.mapNotNull { it.first }.distinctBy { it.pageUrl }
-                var firstCloudflareUrl = deferredCloudflareUrl ?: otherResults.firstNotNullOfOrNull { it.second }
+                    val options = batchResults.mapNotNull { it.first }.distinctBy { it.pageUrl }
+                    if (firstCloudflareUrl == null) {
+                        firstCloudflareUrl = batchResults.firstNotNullOfOrNull { it.second }
+                    }
 
-                // Try matched providers automatically in priority order (custom sites first!)
-                for (opt in options) {
-                    val res = extractAndPlayDirect(
-                        pageUrl = opt.pageUrl,
-                        providerName = opt.providerName,
-                        displayTitle = title,
-                        deferFailureHandling = true
-                    ) { playEpisode(episode) }
-                    if (res.isSuccess) {
-                        val altOptions = options.filterNot { it.pageUrl == opt.pageUrl }.map { alt ->
-                            val hostLabel = SiteDomainHelper.extractHostDisplay(alt.pageUrl)
-                            StreamSourceOption(
-                                id = "site_${alt.providerName.hashCode()}_${alt.pageUrl.hashCode()}",
-                                label = "${alt.providerName} • $hostLabel",
-                                languageLabel = alt.providerName,
-                                embedUrl = alt.pageUrl,
-                                referer = alt.pageUrl,
-                                providerName = alt.providerName,
-                                isEpisodePage = true
-                            )
-                        }
-                        altOptions.forEach { altOpt ->
-                            attachUnifiedSourceOption(
-                                option = altOpt,
-                                expectedTitle = title,
-                                currentProviderFallback = opt.providerName
-                            )
-                        }
-                        if (altOptions.isNotEmpty()) {
-                            backgroundEnrichmentJob?.cancel()
-                            backgroundEnrichmentJob = viewModelScope.launch {
-                                altOptions.forEach { altOpt ->
-                                    launch {
-                                        try {
-                                            probeOptionForSeamlessQualityUpgrade(altOpt, title)
-                                        } catch (_: Exception) {
+                    for (opt in options) {
+                        val res = extractAndPlayDirect(
+                            pageUrl = opt.pageUrl,
+                            providerName = opt.providerName,
+                            displayTitle = title,
+                            deferFailureHandling = true
+                        ) { playEpisode(episode) }
+                        if (res.isSuccess) {
+                            val altOptions = options.filterNot { it.pageUrl == opt.pageUrl }.map { alt ->
+                                val hostLabel = SiteDomainHelper.extractHostDisplay(alt.pageUrl)
+                                StreamSourceOption(
+                                    id = "site_${alt.providerName.hashCode()}_${alt.pageUrl.hashCode()}",
+                                    label = "${alt.providerName} • $hostLabel",
+                                    languageLabel = alt.providerName,
+                                    embedUrl = alt.pageUrl,
+                                    referer = alt.pageUrl,
+                                    providerName = alt.providerName,
+                                    isEpisodePage = true
+                                )
+                            }
+                            altOptions.forEach { altOpt ->
+                                attachUnifiedSourceOption(
+                                    option = altOpt,
+                                    expectedTitle = title,
+                                    currentProviderFallback = opt.providerName
+                                )
+                            }
+                            if (altOptions.isNotEmpty()) {
+                                backgroundEnrichmentJob?.cancel()
+                                backgroundEnrichmentJob = viewModelScope.launch {
+                                    altOptions.forEach { altOpt ->
+                                        launch {
+                                            try {
+                                                probeOptionForSeamlessQualityUpgrade(altOpt, title)
+                                            } catch (_: Exception) {
+                                            }
                                         }
                                     }
                                 }
                             }
+                            return true
                         }
-                        return@launch
+                        res.exceptionOrNull()?.let { err ->
+                            val msg = err.message.orEmpty()
+                            if (msg.startsWith("CLOUDFLARE_REQUIRED:") && firstCloudflareUrl == null) {
+                                firstCloudflareUrl = msg.substringAfter("CLOUDFLARE_REQUIRED:")
+                            }
+                            if (deferredFailure == null) {
+                                deferredFailure = err to opt.pageUrl
+                            }
+                        }
                     }
-                    res.exceptionOrNull()?.let { err ->
-                        val msg = err.message.orEmpty()
-                        if (msg.startsWith("CLOUDFLARE_REQUIRED:") && firstCloudflareUrl == null) {
-                            firstCloudflareUrl = msg.substringAfter("CLOUDFLARE_REQUIRED:")
-                        }
-                        if (deferredFailure == null) {
-                            deferredFailure = err to opt.pageUrl
-                        }
-                    }
+                    return false
                 }
+
+                if (tryProviderBatch(priorityProviders)) return@launch
+                if (tryProviderBatch(secondaryProviders)) return@launch
 
                 // Never pop open a visible third-party website (e.g. a site homepage/search page)
                 // during automatic background multi-provider search. Keep site searches strictly invisible
