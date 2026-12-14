@@ -1,11 +1,13 @@
 package com.example.falcontv
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -50,6 +52,8 @@ import com.example.falcontv.ui.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
     private var notificationUpdateTapCount by mutableIntStateOf(0)
+    private var menuKeyToggleCount by mutableIntStateOf(0)
+    private var isHomeMenuShortcutEnabled: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,8 +62,27 @@ class MainActivity : ComponentActivity() {
         UpdateNotificationHelper.ensureNotificationChannel(this)
         handleUpdateLaunchIntent(intent)
         setContent {
-            FalconTvApp(notificationUpdateTapCount = notificationUpdateTapCount)
+            FalconTvApp(
+                notificationUpdateTapCount = notificationUpdateTapCount,
+                menuKeyToggleCount = menuKeyToggleCount,
+                onHomeMenuShortcutEnabledChanged = { enabled ->
+                    isHomeMenuShortcutEnabled = enabled
+                }
+            )
         }
+    }
+
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 &&
+            event.keyCode == KeyEvent.KEYCODE_MENU &&
+            isHomeMenuShortcutEnabled
+        ) {
+            menuKeyToggleCount++
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -79,6 +102,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FalconTvApp(
     notificationUpdateTapCount: Int = 0,
+    menuKeyToggleCount: Int = 0,
+    onHomeMenuShortcutEnabledChanged: (Boolean) -> Unit = {},
     viewModel: MainViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -102,6 +127,9 @@ fun FalconTvApp(
     val downloadedItems by viewModel.downloadedItems.collectAsState()
     val userAccount by viewModel.userAccount.collectAsState()
     val pairedDevices by viewModel.pairedDevices.collectAsState()
+    val syncStatus by viewModel.syncStatus.collectAsState()
+    val localPairingCode by viewModel.localPairingCode.collectAsState()
+    val localSyncAddress by viewModel.localSyncAddress.collectAsState()
     val playbackSettings by viewModel.playbackSettings.collectAsState()
     val appSettings by viewModel.appSettings.collectAsState()
     val accountDialogMode by viewModel.accountDialogMode.collectAsState()
@@ -136,6 +164,7 @@ fun FalconTvApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationPermission = UpdateNotificationHelper.hasNotificationPermission(context)
+                viewModel.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -190,6 +219,11 @@ fun FalconTvApp(
             playbackSettingsSection != null ||
             appSettingsSection != null ||
             isExtracting
+
+    val isMenuKeyShortcutEnabled = !isOverlayActive && !showSplashOverlay && !isUpdateDialogVisible && !showExitDialog
+    SideEffect {
+        onHomeMenuShortcutEnabledChanged(isMenuKeyShortcutEnabled)
+    }
 
     FalcontvTheme(themeMode = appSettings.themeMode) {
         ProvideFalconStrings(language = appSettings.language) {
@@ -293,6 +327,7 @@ fun FalconTvApp(
             onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
             onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
             onClearError = { viewModel.clearStreamError() },
+            menuKeyToggleCount = menuKeyToggleCount,
             viewModel = viewModel
         )
     }
@@ -402,12 +437,35 @@ fun FalconTvApp(
             AccountSheet(
                 account = userAccount,
                 pairedDevices = pairedDevices,
+                syncStatus = syncStatus,
+                localPairingCode = localPairingCode,
+                localSyncAddress = localSyncAddress,
                 initialMode = mode,
-                onSignInWithEmail = { email, password, displayName ->
-                    viewModel.signInWithEmail(email, password, displayName)
+                onRegeneratePairingCode = { viewModel.regenerateLocalPairingCode() },
+                onSignInWithEmail = { email, password, displayName, cloudUrl, manualPeer, onDone ->
+                    viewModel.signInWithEmailAsync(
+                        email = email,
+                        password = password,
+                        displayName = displayName,
+                        cloudSyncUrl = cloudUrl,
+                        manualPeerAddress = manualPeer,
+                        onResult = onDone
+                    )
                 },
-                onSignInWithPairingCode = { code, deviceName ->
-                    viewModel.signInWithPairingCode(code, deviceName)
+                onSignInWithPairingCode = { code, deviceName, cloudUrl, manualPeer, onDone ->
+                    viewModel.signInWithPairingCodeAsync(
+                        rawCode = code,
+                        deviceName = deviceName,
+                        cloudSyncUrl = cloudUrl,
+                        manualPeerAddress = manualPeer,
+                        onResult = onDone
+                    )
+                },
+                onSyncNow = { manualPeer, onDone ->
+                    viewModel.syncAccountNow(manualPeerAddress = manualPeer, onResult = onDone)
+                },
+                onSaveCloudSyncUrl = { url, onDone ->
+                    viewModel.saveCloudSyncUrl(url, onDone)
                 },
                 onRemovePairedDevice = { deviceId ->
                     viewModel.removePairedDevice(deviceId)

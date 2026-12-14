@@ -68,11 +68,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,6 +110,7 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 import com.example.falcontv.ui.viewmodel.MainViewModel
@@ -124,7 +135,8 @@ fun HomeScreen(
     onToggleFavorite: (ContentItem) -> Unit,
     onResumeWatchProgress: (WatchProgress) -> Unit = {},
     onRemoveContinueWatching: (WatchProgress) -> Unit = {},
-    onClearError: () -> Unit
+    onClearError: () -> Unit,
+    menuKeyToggleCount: Int = 0
 ) {
     val strings = LocalFalconStrings.current
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -169,6 +181,36 @@ fun HomeScreen(
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val drawerFirstItemFocusRequester = remember { FocusRequester() }
+    val menuButtonFocusRequester = remember { FocusRequester() }
+    var isMenuButtonFocused by remember { mutableStateOf(false) }
+    var isSearchFieldFocused by remember { mutableStateOf(false) }
+    var wasDrawerOpen by remember { mutableStateOf(false) }
+
+    // Kumandanın Menü tuşuna (KEYCODE_MENU) basıldığında sol menüyü aç / kapat
+    LaunchedEffect(menuKeyToggleCount) {
+        if (menuKeyToggleCount > 0) {
+            if (drawerState.isOpen) {
+                drawerState.close()
+            } else {
+                drawerState.open()
+            }
+        }
+    }
+
+    // Sol menü açılınca kumanda odağını menü içine al, kapanınca üst menü tuşuna döndür
+    LaunchedEffect(drawerState.currentValue, drawerState.isAnimationRunning) {
+        if (drawerState.isOpen && !drawerState.isAnimationRunning) {
+            wasDrawerOpen = true
+            delay(80)
+            runCatching { drawerFirstItemFocusRequester.requestFocus() }
+        } else if (!drawerState.isOpen && !drawerState.isAnimationRunning && wasDrawerOpen) {
+            wasDrawerOpen = false
+            delay(100)
+            runCatching { menuButtonFocusRequester.requestFocus() }
+        }
+    }
 
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -179,7 +221,22 @@ fun HomeScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = MaterialTheme.colorScheme.background,
-                modifier = Modifier.width(304.dp)
+                modifier = Modifier
+                    .width(304.dp)
+                    .focusProperties { canFocus = drawerState.isOpen }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (drawerState.isOpen && keyEvent.type == KeyEventType.KeyDown) {
+                            when (keyEvent.key) {
+                                Key.DirectionRight -> {
+                                    scope.launch { drawerState.close() }
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
             ) {
                 Column(
                     modifier = Modifier
@@ -243,24 +300,28 @@ fun HomeScreen(
 
                     // Ana Sayfa Kutucuğu
                     val isHomeSelected = activeMainTab == "Tümü" && activeBottomTab == BottomNavTab.HOME
+                    var isHomeItemFocused by remember { mutableStateOf(false) }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = if (isHomeSelected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                        color = when {
+                            isHomeItemFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                            isHomeSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
                         },
                         border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isHomeSelected) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            width = if (isHomeItemFocused) 2.5.dp else 1.dp,
+                            color = when {
+                                isHomeItemFocused -> Color.White
+                                isHomeSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
                             }
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .scale(if (isHomeItemFocused) 1.02f else 1f)
                             .clip(RoundedCornerShape(16.dp))
+                            .focusRequester(drawerFirstItemFocusRequester)
+                            .onFocusChanged { isHomeItemFocused = it.isFocused }
                             .clickable {
                                 viewModel.selectBottomTab(BottomNavTab.HOME)
                                 scope.launch { drawerState.close() }
@@ -624,6 +685,29 @@ fun HomeScreen(
     ) {
         // Main Content Area
         Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = !drawerState.isOpen }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (!drawerState.isOpen && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionLeft) {
+                        when {
+                            isMenuButtonFocused -> {
+                                scope.launch { drawerState.open() }
+                                true
+                            }
+                            isSearchFieldFocused && searchQuery.isNotEmpty() -> false
+                            else -> {
+                                val movedLeft = focusManager.moveFocus(FocusDirection.Left)
+                                if (!movedLeft) {
+                                    scope.launch { drawerState.open() }
+                                }
+                                true
+                            }
+                        }
+                    } else {
+                        false
+                    }
+                },
             topBar = {
                 val searchPlaceholder = when {
                     isMyListView -> strings.searchInListPlaceholder
@@ -648,7 +732,10 @@ fun HomeScreen(
                         } else {
                             viewModel.openMyListSection(MyListSection.SAVED)
                         }
-                    }
+                    },
+                    menuButtonFocusRequester = menuButtonFocusRequester,
+                    onMenuFocusChanged = { isMenuButtonFocused = it },
+                    onSearchFocusChanged = { isSearchFieldFocused = it }
                 )
             },
             bottomBar = {
@@ -1764,28 +1851,33 @@ private fun DrawerSectionCard(
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (expanded) {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
+        color = when {
+            isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+            expanded -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
         },
         border = BorderStroke(
-            width = 1.dp,
-            color = if (expanded) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+            width = if (isFocused) 2.5.dp else 1.dp,
+            color = when {
+                isFocused -> Color.White
+                expanded -> MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
             }
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .scale(if (isFocused) 1.02f else 1f)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
+                    .onFocusChanged { isFocused = it.isFocused }
                     .clickable { onToggle() }
                     .padding(horizontal = 12.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1795,7 +1887,7 @@ private fun DrawerSectionCard(
                         .size(34.dp)
                         .clip(CircleShape)
                         .background(
-                            if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            if (expanded || isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
                             else MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
                         ),
                     contentAlignment = Alignment.Center
@@ -1834,7 +1926,7 @@ private fun DrawerSectionCard(
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = null,
-                    tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (expanded || isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -1860,17 +1952,22 @@ private fun DrawerSubItem(
     trailingText: String? = null,
     onClick: () -> Unit
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-        } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+        color = when {
+            isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+            selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
         },
+        border = if (isFocused) BorderStroke(2.dp, Color.White) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .scale(if (isFocused) 1.02f else 1f)
             .padding(vertical = 2.dp)
             .clip(RoundedCornerShape(12.dp))
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable { onClick() }
     ) {
         Row(

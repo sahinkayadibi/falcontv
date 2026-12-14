@@ -3,6 +3,8 @@ package com.example.falcontv.data.repository
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebSettings
+import com.example.falcontv.data.model.AccountAuthMethod
+import com.example.falcontv.data.model.AccountHelper
 import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
@@ -18,6 +20,7 @@ import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
+import com.example.falcontv.data.sync.SyncSnapshot
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
 import com.example.falcontv.data.scraper.InatBoxScraper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
@@ -36,6 +39,7 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -517,6 +521,23 @@ class MediaRepository(
 
     // --- FAVORITES SYSTEM ---
 
+    private val syncStorageLock = Any()
+
+    private fun getLongMap(prefKey: String): MutableMap<String, Long> {
+        val json = prefs.getString(prefKey, null) ?: return HashMap()
+        return try {
+            val type = object : TypeToken<Map<String, Long>>() {}.type
+            val parsed = gson.fromJson<Map<String, Long>>(json, type) ?: emptyMap()
+            HashMap(parsed)
+        } catch (_: Exception) {
+            HashMap()
+        }
+    }
+
+    private fun saveLongMap(prefKey: String, map: Map<String, Long>) {
+        prefs.edit().putString(prefKey, gson.toJson(map)).apply()
+    }
+
     fun getFavoriteItems(): List<ContentItem> {
         val json = prefs.getString("favorites_items_list", null) ?: return emptyList()
         return try {
@@ -527,25 +548,39 @@ class MediaRepository(
         }
     }
 
-    fun toggleFavorite(item: ContentItem): Boolean {
+    fun toggleFavorite(item: ContentItem): Boolean = synchronized(syncStorageLock) {
         val current = getFavoriteItems().toMutableList()
         val targetKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+            .ifBlank { item.detailUrl.trim().lowercase(Locale.ROOT) }
         val existingIndex = current.indexOfFirst {
             it.detailUrl == item.detailUrl ||
                 (targetKey.isNotBlank() && WatchProgressHelper.extractContentKey(it.detailUrl) == targetKey)
         }
+        val now = System.currentTimeMillis()
+        val addedMap = getLongMap("favorites_added_ts_v1")
+        val deletedMap = getLongMap("favorites_deleted_ts_v1")
         val isNowFavorite: Boolean
 
         if (existingIndex != -1) {
             current.removeAt(existingIndex)
             isNowFavorite = false
+            if (targetKey.isNotBlank()) deletedMap[targetKey] = now
         } else {
             current.add(0, item)
             isNowFavorite = true
+            if (targetKey.isNotBlank()) {
+                addedMap[targetKey] = now
+                deletedMap.remove(targetKey)
+            }
         }
 
-        prefs.edit().putString("favorites_items_list", gson.toJson(current)).apply()
-        return isNowFavorite
+        prefs.edit()
+            .putString("favorites_items_list", gson.toJson(current))
+            .putString("favorites_added_ts_v1", gson.toJson(addedMap))
+            .putString("favorites_deleted_ts_v1", gson.toJson(deletedMap))
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
+        isNowFavorite
     }
 
     fun isFavorite(detailUrl: String): Boolean {
@@ -568,23 +603,37 @@ class MediaRepository(
         }
     }
 
-    fun toggleSavedItem(item: ContentItem): Boolean {
+    fun toggleSavedItem(item: ContentItem): Boolean = synchronized(syncStorageLock) {
         val current = getSavedItems().toMutableList()
         val targetKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+            .ifBlank { item.detailUrl.trim().lowercase(Locale.ROOT) }
         val existingIndex = current.indexOfFirst {
             it.detailUrl == item.detailUrl ||
                 (targetKey.isNotBlank() && WatchProgressHelper.extractContentKey(it.detailUrl) == targetKey)
         }
+        val now = System.currentTimeMillis()
+        val addedMap = getLongMap("saved_added_ts_v1")
+        val deletedMap = getLongMap("saved_deleted_ts_v1")
         val isNowSaved: Boolean
         if (existingIndex != -1) {
             current.removeAt(existingIndex)
             isNowSaved = false
+            if (targetKey.isNotBlank()) deletedMap[targetKey] = now
         } else {
             current.add(0, item)
             isNowSaved = true
+            if (targetKey.isNotBlank()) {
+                addedMap[targetKey] = now
+                deletedMap.remove(targetKey)
+            }
         }
-        prefs.edit().putString("saved_items_list_v1", gson.toJson(current)).apply()
-        return isNowSaved
+        prefs.edit()
+            .putString("saved_items_list_v1", gson.toJson(current))
+            .putString("saved_added_ts_v1", gson.toJson(addedMap))
+            .putString("saved_deleted_ts_v1", gson.toJson(deletedMap))
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
+        isNowSaved
     }
 
     // --- DOWNLOADED ITEMS (İNDİRDİKLERİM) ---
@@ -622,12 +671,45 @@ class MediaRepository(
         prefs.edit().putString("downloaded_items_list_v1", gson.toJson(updated)).apply()
     }
 
-    // --- ACCOUNT (HESAP) ---
+    // --- ACCOUNT (HESAP) & DEVICE IDENTITY ---
+
+    fun getOrCreateLocalDeviceId(): String {
+        val existing = prefs.getString("local_device_uuid_v1", null)?.trim().orEmpty()
+        if (existing.isNotBlank()) return existing
+        val created = "dev_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        prefs.edit().putString("local_device_uuid_v1", created).apply()
+        return created
+    }
+
+    fun getOrCreateLocalPairingCode(): String {
+        val existing = prefs.getString("local_pairing_code_v1", null)?.trim().orEmpty()
+        if (AccountHelper.isValidPairingCode(existing)) {
+            return AccountHelper.formatPairingCode(existing)
+        }
+        return regenerateLocalPairingCode()
+    }
+
+    fun regenerateLocalPairingCode(): String {
+        val fresh = AccountHelper.generatePairingCode()
+        prefs.edit().putString("local_pairing_code_v1", fresh).apply()
+        return fresh
+    }
 
     fun getUserAccount(): UserAccount {
         val json = prefs.getString("user_account_v1", null) ?: return UserAccount()
         return try {
-            gson.fromJson(json, UserAccount::class.java) ?: UserAccount()
+            val parsed = gson.fromJson(json, UserAccount::class.java) ?: return UserAccount()
+            @Suppress("USELESS_ELVIS")
+            parsed.copy(
+                authMethod = parsed.authMethod ?: AccountAuthMethod.NONE,
+                email = parsed.email ?: "",
+                displayName = parsed.displayName ?: "",
+                pairingCode = parsed.pairingCode ?: "",
+                syncChannelId = parsed.syncChannelId ?: "",
+                syncSecretKeyBase64 = parsed.syncSecretKeyBase64 ?: "",
+                cloudSyncUrl = parsed.cloudSyncUrl ?: "",
+                lastSyncSummary = parsed.lastSyncSummary ?: ""
+            )
         } catch (_: Exception) {
             UserAccount()
         }
@@ -647,29 +729,96 @@ class MediaRepository(
         val json = prefs.getString("paired_devices_list_v1", null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<PairedDevice>>() {}.type
-            gson.fromJson(json, type) ?: emptyList()
+            val list = gson.fromJson<List<PairedDevice>>(json, type) ?: emptyList()
+            val localId = getOrCreateLocalDeviceId()
+            list.map { dev ->
+                @Suppress("USELESS_ELVIS")
+                dev.copy(
+                    id = if (dev.id == "current_device") localId else (dev.id ?: ""),
+                    name = dev.name ?: "Cihaz",
+                    deviceType = dev.deviceType ?: "Android",
+                    pairingCode = dev.pairingCode ?: "",
+                    lastHost = dev.lastHost ?: "",
+                    isCurrentDevice = dev.id == localId || dev.id == "current_device"
+                )
+            }.distinctBy { it.id }
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    fun addOrUpdatePairedDevice(device: PairedDevice) {
+    fun savePairedDevices(devices: List<PairedDevice>) {
+        prefs.edit().putString("paired_devices_list_v1", gson.toJson(devices)).apply()
+    }
+
+    fun addOrUpdatePairedDevice(device: PairedDevice) = synchronized(syncStorageLock) {
         val current = getPairedDevices().toMutableList()
         val idx = current.indexOfFirst {
             it.id == device.id ||
-                (device.pairingCode.isNotBlank() && it.pairingCode.equals(device.pairingCode, ignoreCase = true))
+                (device.pairingCode.isNotBlank() && !device.isCurrentDevice &&
+                    !it.isCurrentDevice && it.pairingCode.equals(device.pairingCode, ignoreCase = true))
         }
         if (idx >= 0) {
-            current[idx] = device
+            val existing = current[idx]
+            current[idx] = device.copy(
+                lastHost = device.lastHost.ifBlank { existing.lastHost },
+                lastPort = if (device.lastPort > 0) device.lastPort else existing.lastPort,
+                lastSyncedAt = maxOf(device.lastSyncedAt, existing.lastSyncedAt)
+            )
         } else {
             current.add(0, device)
         }
         prefs.edit().putString("paired_devices_list_v1", gson.toJson(current)).apply()
     }
 
-    fun removePairedDevice(deviceId: String) {
+    fun removePairedDevice(deviceId: String) = synchronized(syncStorageLock) {
         val updated = getPairedDevices().filterNot { it.id == deviceId }
         prefs.edit().putString("paired_devices_list_v1", gson.toJson(updated)).apply()
+    }
+
+    // --- CROSS-DEVICE SYNC SNAPSHOT EXPORT / APPLY ---
+
+    fun exportSyncSnapshot(deviceName: String, deviceType: String): SyncSnapshot = synchronized(syncStorageLock) {
+        val localId = getOrCreateLocalDeviceId()
+        val updatedAt = prefs.getLong("sync_local_updated_at_v1", System.currentTimeMillis())
+        SyncSnapshot(
+            schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
+            deviceId = localId,
+            deviceName = deviceName,
+            deviceType = deviceType,
+            updatedAt = updatedAt,
+            favorites = getFavoriteItems(),
+            favoriteAddedAt = getLongMap("favorites_added_ts_v1"),
+            favoriteDeletedAt = getLongMap("favorites_deleted_ts_v1"),
+            savedItems = getSavedItems(),
+            savedAddedAt = getLongMap("saved_added_ts_v1"),
+            savedDeletedAt = getLongMap("saved_deleted_ts_v1"),
+            watchProgress = getAllWatchProgress(),
+            watchProgressDeletedAt = getLongMap("watch_progress_deleted_ts_v1"),
+            customSiteProviders = getCustomSiteProviders(),
+            domainOverrides = getDomainOverrides(),
+            nameOverrides = getNameOverrides(),
+            pairedDevices = getPairedDevices()
+        )
+    }
+
+    fun applyMergedSyncSnapshot(merged: SyncSnapshot) = synchronized(syncStorageLock) {
+        prefs.edit()
+            .putString("favorites_items_list", gson.toJson(merged.favorites))
+            .putString("favorites_added_ts_v1", gson.toJson(merged.favoriteAddedAt))
+            .putString("favorites_deleted_ts_v1", gson.toJson(merged.favoriteDeletedAt))
+            .putString("saved_items_list_v1", gson.toJson(merged.savedItems))
+            .putString("saved_added_ts_v1", gson.toJson(merged.savedAddedAt))
+            .putString("saved_deleted_ts_v1", gson.toJson(merged.savedDeletedAt))
+            .putString("watch_progress_list_v1", gson.toJson(merged.watchProgress))
+            .putString("watch_progress_deleted_ts_v1", gson.toJson(merged.watchProgressDeletedAt))
+            .putString("paired_devices_list_v1", gson.toJson(merged.pairedDevices))
+            .putLong("sync_local_updated_at_v1", merged.updatedAt)
+            .apply()
+
+        saveCustomSiteProviders(merged.customSiteProviders)
+        saveDomainOverrides(merged.domainOverrides)
+        saveNameOverrides(merged.nameOverrides)
     }
 
     // --- PLAYBACK SETTINGS (OYNATMA AYARLARI) ---
@@ -778,21 +927,37 @@ class MediaRepository(
         return getAllWatchProgress().firstOrNull { it.episodeKey == key }
     }
 
-    fun saveWatchProgress(progress: WatchProgress) {
+    fun saveWatchProgress(progress: WatchProgress) = synchronized(syncStorageLock) {
         if (progress.episodeKey.isBlank() || progress.durationMs <= 0L) return
         if (progress.positionMs < WatchProgressHelper.MIN_SAVE_POSITION_MS && !progress.isCompleted) return
 
+        val now = System.currentTimeMillis()
         val current = getAllWatchProgress().toMutableList()
         current.removeAll { it.episodeKey == progress.episodeKey }
-        current.add(0, progress.copy(lastWatchedAt = System.currentTimeMillis()))
+        current.add(0, progress.copy(lastWatchedAt = now))
         val trimmed = current.take(80)
-        prefs.edit().putString("watch_progress_list_v1", gson.toJson(trimmed)).apply()
+        val deletedMap = getLongMap("watch_progress_deleted_ts_v1")
+        if (progress.contentKey.isNotBlank()) {
+            deletedMap.remove(progress.contentKey)
+        }
+        prefs.edit()
+            .putString("watch_progress_list_v1", gson.toJson(trimmed))
+            .putString("watch_progress_deleted_ts_v1", gson.toJson(deletedMap))
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
     }
 
-    fun removeWatchProgressByContentKey(contentKey: String) {
+    fun removeWatchProgressByContentKey(contentKey: String) = synchronized(syncStorageLock) {
         if (contentKey.isBlank()) return
+        val now = System.currentTimeMillis()
         val updated = getAllWatchProgress().filterNot { it.contentKey == contentKey }
-        prefs.edit().putString("watch_progress_list_v1", gson.toJson(updated)).apply()
+        val deletedMap = getLongMap("watch_progress_deleted_ts_v1")
+        deletedMap[contentKey] = now
+        prefs.edit()
+            .putString("watch_progress_list_v1", gson.toJson(updated))
+            .putString("watch_progress_deleted_ts_v1", gson.toJson(deletedMap))
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
     }
 
     // --- FETCHING LOGIC ---

@@ -41,6 +41,9 @@ import com.example.falcontv.BuildConfig
 import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.scraper.SiteDomainHelper
+import com.example.falcontv.data.sync.AccountSyncManager
+import com.example.falcontv.data.sync.SyncOutcome
+import com.example.falcontv.data.sync.SyncStatusState
 import com.example.falcontv.data.tmdb.TmdbClient
 import com.example.falcontv.data.update.AppUpdateHelper
 import com.example.falcontv.data.update.AppUpdateManager
@@ -108,6 +111,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pairedDevices = MutableStateFlow<List<PairedDevice>>(emptyList())
     val pairedDevices: StateFlow<List<PairedDevice>> = _pairedDevices.asStateFlow()
+
+    private val syncManager = AccountSyncManager(
+        appContext = application.applicationContext,
+        repository = repository,
+        scope = viewModelScope,
+        onDataMerged = { reloadSyncedUserData() }
+    )
+    val syncStatus: StateFlow<SyncStatusState> = syncManager.syncStatus
+    val localPairingCode: StateFlow<String> = syncManager.localPairingCode
+    val localSyncAddress: StateFlow<String> = syncManager.localAddressLabel
 
     private val _accountDialogMode = MutableStateFlow<AccountSheetTab?>(null)
     val accountDialogMode: StateFlow<AccountSheetTab?> = _accountDialogMode.asStateFlow()
@@ -304,10 +317,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshAppSettings()
         refreshPlatformOrder()
         refreshWatchProgress()
+        syncManager.start()
+        refreshPairedDevices()
+        if (_userAccount.value.isSignedIn && _userAccount.value.syncChannelId.isNotBlank()) {
+            viewModelScope.launch {
+                delay(1_200L)
+                syncManager.syncNow(silent = true)
+            }
+        }
         loadAllReposAndCatalogs()
         loadHomeShowcaseData()
         UpdateWorkScheduler.syncSchedule(getApplication(), _appSettings.value.autoCheckUpdates)
         scheduleSilentStartupUpdateCheck()
+    }
+
+    fun onAppResumed() {
+        syncManager.start()
+        syncManager.refreshLocalAddressLabel()
+        if (_userAccount.value.isSignedIn && _userAccount.value.syncChannelId.isNotBlank()) {
+            syncManager.scheduleDebouncedAutoSync(delayMs = 800L)
+        }
+    }
+
+    private fun reloadSyncedUserData() {
+        refreshFavorites()
+        refreshSavedItems()
+        refreshUserAccount()
+        refreshPairedDevices()
+        refreshWatchProgress()
+        clearProviderMatchCaches()
+        refreshManagedProviders()
     }
 
     fun getSavedSourceUrl(): String = repository.getSavedJsonUrl()
@@ -357,11 +396,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeWatchProgressMeta = updated
         repository.saveWatchProgress(updated)
         refreshWatchProgress()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 15_000L)
     }
 
     fun removeContinueWatchingItem(progress: WatchProgress) {
         repository.removeWatchProgressByContentKey(progress.contentKey)
         refreshWatchProgress()
+        syncManager.scheduleDebouncedAutoSync()
     }
 
     fun resumeWatchProgress(progress: WatchProgress) {
@@ -438,18 +479,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFavorite(item: ContentItem) {
         repository.toggleFavorite(item)
         refreshFavorites()
+        syncManager.scheduleDebouncedAutoSync()
     }
 
     fun toggleSelectedContentFavorite(): Boolean {
         val item = buildSelectedContentItem() ?: return false
         val isNowFavorite = repository.toggleFavorite(item)
         refreshFavorites()
+        syncManager.scheduleDebouncedAutoSync()
         return isNowFavorite
     }
 
     fun toggleSavedItem(item: ContentItem): Boolean {
         val isNowSaved = repository.toggleSavedItem(item)
         refreshSavedItems()
+        syncManager.scheduleDebouncedAutoSync()
         return isNowSaved
     }
 
@@ -457,6 +501,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val item = buildSelectedContentItem() ?: return false
         val isNowSaved = repository.toggleSavedItem(item)
         refreshSavedItems()
+        syncManager.scheduleDebouncedAutoSync()
         return isNowSaved
     }
 
@@ -519,95 +564,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPairedDevices() {
-        val saved = repository.getPairedDevices()
-        if (saved.isEmpty()) {
-            val currentDevice = PairedDevice(
-                id = "current_device",
-                name = buildCurrentDeviceName(),
-                deviceType = "Android",
-                pairingCode = _userAccount.value.pairingCode,
-                isCurrentDevice = true
-            )
-            repository.addOrUpdatePairedDevice(currentDevice)
-            _pairedDevices.value = repository.getPairedDevices()
-        } else {
-            _pairedDevices.value = saved
-        }
-    }
-
-    private fun buildCurrentDeviceName(): String {
-        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
-        val model = Build.MODEL.orEmpty().trim()
-        val combined = when {
-            manufacturer.isBlank() && model.isBlank() -> "Bu Cihaz"
-            model.startsWith(manufacturer, ignoreCase = true) -> model
-            else -> "$manufacturer $model".trim()
-        }
-        return combined.replaceFirstChar { it.titlecase(Locale.getDefault()) }
+        syncManager.ensureCurrentDeviceEntry()
+        _pairedDevices.value = repository.getPairedDevices()
     }
 
     fun showAccountDialog(mode: AccountSheetTab?) {
+        if (mode != null) {
+            syncManager.start()
+            syncManager.refreshLocalAddressLabel()
+            refreshPairedDevices()
+        }
         _accountDialogMode.value = mode
     }
 
-    fun signInWithEmail(email: String, password: String, displayName: String = ""): Result<UserAccount> {
-        val trimmedEmail = email.trim()
-        if (!AccountHelper.isValidEmail(trimmedEmail)) {
-            return Result.failure(IllegalArgumentException("Geçerli bir e-posta adresi girin."))
-        }
-        if (password.trim().length < 4) {
-            return Result.failure(IllegalArgumentException("Şifre en az 4 karakter olmalıdır."))
-        }
-        val resolvedName = displayName.trim().ifBlank {
-            AccountHelper.deriveDisplayNameFromEmail(trimmedEmail)
-        }
-        val account = UserAccount(
-            isSignedIn = true,
-            authMethod = AccountAuthMethod.EMAIL,
-            email = trimmedEmail,
-            displayName = resolvedName,
-            signedInAt = System.currentTimeMillis()
-        )
-        repository.saveUserAccount(account)
-        _userAccount.value = account
-        repository.addOrUpdatePairedDevice(
-            PairedDevice(
-                id = "current_device",
-                name = buildCurrentDeviceName(),
-                deviceType = "Android",
-                isCurrentDevice = true
-            )
-        )
-        _pairedDevices.value = repository.getPairedDevices()
-        return Result.success(account)
+    fun regenerateLocalPairingCode() {
+        syncManager.regenerateLocalPairingCode()
+        syncManager.refreshLocalAddressLabel()
     }
 
-    fun signInWithPairingCode(rawCode: String, deviceName: String = ""): Result<UserAccount> {
-        if (!AccountHelper.isValidPairingCode(rawCode)) {
-            return Result.failure(IllegalArgumentException("6 karakterli geçerli bir eşleştirme kodu girin."))
-        }
-        val formatted = AccountHelper.formatPairingCode(rawCode)
-        val cleanDeviceName = deviceName.trim().ifBlank { "Eşleştirilen Cihaz ($formatted)" }
-        val account = UserAccount(
-            isSignedIn = true,
-            authMethod = AccountAuthMethod.PAIRING_CODE,
-            displayName = cleanDeviceName,
-            pairingCode = formatted,
-            signedInAt = System.currentTimeMillis()
-        )
-        repository.saveUserAccount(account)
-        _userAccount.value = account
-        repository.addOrUpdatePairedDevice(
-            PairedDevice(
-                id = "pair_${AccountHelper.normalizePairingCode(rawCode)}",
-                name = cleanDeviceName,
-                deviceType = "TV / Cihaz",
-                pairingCode = formatted,
-                isCurrentDevice = false
+    fun signInWithEmailAsync(
+        email: String,
+        password: String,
+        displayName: String = "",
+        cloudSyncUrl: String = "",
+        manualPeerAddress: String = "",
+        onResult: (Result<SyncOutcome>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = syncManager.signInAndSyncWithEmail(
+                email = email,
+                password = password,
+                displayName = displayName,
+                cloudSyncUrl = cloudSyncUrl,
+                manualPeerAddress = manualPeerAddress
             )
-        )
-        _pairedDevices.value = repository.getPairedDevices()
-        return Result.success(account)
+            refreshUserAccount()
+            refreshPairedDevices()
+            onResult(res)
+        }
+    }
+
+    fun signInWithPairingCodeAsync(
+        rawCode: String,
+        deviceName: String = "",
+        cloudSyncUrl: String = "",
+        manualPeerAddress: String = "",
+        onResult: (Result<SyncOutcome>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = syncManager.pairAndSyncWithCode(
+                rawCode = rawCode,
+                deviceName = deviceName,
+                cloudSyncUrl = cloudSyncUrl,
+                manualPeerAddress = manualPeerAddress
+            )
+            refreshUserAccount()
+            refreshPairedDevices()
+            onResult(res)
+        }
+    }
+
+    fun syncAccountNow(
+        manualPeerAddress: String = "",
+        onResult: (Result<SyncOutcome>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = syncManager.syncNow(manualPeerAddress = manualPeerAddress, silent = false)
+            refreshUserAccount()
+            refreshPairedDevices()
+            onResult(res)
+        }
+    }
+
+    fun saveCloudSyncUrl(rawUrl: String, onResult: (Result<UserAccount>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = syncManager.updateCloudSyncUrl(rawUrl)
+            refreshUserAccount()
+            onResult(res)
+        }
     }
 
     fun removePairedDevice(deviceId: String) {
@@ -618,6 +652,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOutAccount() {
         repository.clearUserAccount()
         _userAccount.value = UserAccount()
+        syncManager.onSignOut()
+        refreshPairedDevices()
     }
 
     fun showPlaybackSettingsDialog(focusSection: String?) {
@@ -964,6 +1000,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             _activeProvider.value = updated
         }
+        syncManager.scheduleDebouncedAutoSync()
         return true
     }
 
@@ -986,6 +1023,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val added = repository.addCustomSiteProvider(name, rawUrl) ?: return false
         clearProviderMatchCaches()
         refreshManagedProviders()
+        syncManager.scheduleDebouncedAutoSync()
         android.util.Log.d("FalconTV", "Added custom site provider: ${added.name} -> ${added.mainUrl}")
         return true
     }
@@ -3562,6 +3600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _streamExtractError.value = null
         pendingResumePositionMs = 0L
         cancelExtraction()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 500L)
     }
 
     fun dismissWebPlayer() {
@@ -3579,5 +3618,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
         _cloudflareUrlToResolve.value = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        syncManager.stop()
     }
 }
