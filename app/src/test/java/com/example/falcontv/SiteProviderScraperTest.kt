@@ -1341,4 +1341,49 @@ class SiteProviderScraperTest {
         val seasonLinks = scraper.findGenericSeasonLinks(detailDoc, "https://ddizibox.icu/dizi/kiz-babasi")
         assertTrue(seasonLinks.contains("https://ddizibox.icu/dizi/kiz-babasi?sezon=2"))
     }
+
+    @Test
+    fun pilavyerDeferredTemplateAndPlayerJsonExtractionWorksForDdizibox() {
+        val episodeHtml = """
+            <html><body>
+              <template data-tbx-defer>
+                <div data-pv="0AVLPHEpcstVVzDjpzCW4Q" class="absolute inset-0 h-full w-full"></div>
+                <script src="https://play2.pilavyerplay.top/assets/js/core.js" async></script>
+              </template>
+            </body></html>
+        """.trimIndent()
+
+        val targets = scraper.parsePilavyerEmbedTargets(episodeHtml)
+        assertEquals(1, targets.size)
+        assertEquals(
+            "https://play2.pilavyerplay.top/assets/js/s.php?s=0AVLPHEpcstVVzDjpzCW4Q",
+            targets[0].first
+        )
+        assertEquals("https://play2.pilavyerplay.top", targets[0].second)
+
+        val embedHtml = """
+            <!doctype html>
+            <html><body>
+            <script>window.__PLAYER__ = {"v":"5c6b23df","stream":"https://play2.pilavyerplay.top/api/stream.php?v=5c6b23df\u0026token=abc123","subs":[{"lang":"tr","label":"Turkish","src":"https://play2.pilavyerplay.top/api/sub.php?v=5c6b23df\u0026sid=1\u0026token=abc123"},{"lang":"en","label":"English","src":"https://play2.pilavyerplay.top/api/sub.php?v=5c6b23df\u0026sid=2\u0026token=abc123"}],"audios":[{"name":"a0","lang":"tr","label":"Turkish","default":1}]};</script>
+            </body></html>
+        """.trimIndent()
+
+        val extracted = scraper.parsePilavyerPlayerJson(
+            embedHtml = embedHtml,
+            playerBaseUrl = "https://play2.pilavyerplay.top",
+            ua = "Mozilla/5.0"
+        )
+        assertNotNull(extracted)
+        assertEquals(
+            "https://play2.pilavyerplay.top/api/stream.php?v=5c6b23df&token=abc123",
+            extracted!!.streamUrl
+        )
+        assertEquals("https://play2.pilavyerplay.top/", extracted.referer)
+        assertEquals("https://play2.pilavyerplay.top", extracted.headers["Origin"])
+        assertEquals(2, extracted.subtitles.size)
+        assertEquals("Türkçe", extracted.subtitles[0].label)
+        assertEquals("tr", extracted.subtitles[0].language)
+        assertEquals("İngilizce", extracted.subtitles[1].label)
+        assertEquals(listOf("Türkçe"), extracted.audioTrackHints)
+    }
 }

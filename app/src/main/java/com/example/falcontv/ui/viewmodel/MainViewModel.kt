@@ -3565,10 +3565,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .filterNot {
                         val resolvedUrl = repository.resolveProviderUrl(it)
                         val isInat = repository.isInatBoxProvider(it)
-                        it.name.contains("hdfilmcehennemi", ignoreCase = true) ||
-                            resolvedUrl.contains("hdfilmcehennemi", ignoreCase = true) ||
-                            (!isInat && (it.name.equals("Dizibox", ignoreCase = true) ||
-                                (resolvedUrl.contains("dizibox", ignoreCase = true) && !resolvedUrl.contains("diziboxen", ignoreCase = true))))
+                        val isCustom = it.isCustom
+                        (!isCustom && (it.name.contains("hdfilmcehennemi", ignoreCase = true) ||
+                            resolvedUrl.contains("hdfilmcehennemi", ignoreCase = true))) ||
+                            (!isInat && !isCustom && !resolvedUrl.contains("ddizibox", ignoreCase = true) &&
+                                (it.name.equals("Dizibox", ignoreCase = true) ||
+                                    (resolvedUrl.contains("dizibox", ignoreCase = true) &&
+                                        !resolvedUrl.contains("diziboxen", ignoreCase = true))))
                     }
                     .sortedByDescending { prov ->
                         when {
@@ -3596,7 +3599,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val producerJobs = batch.map { provider ->
                         viewModelScope.launch {
                             val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
-                            val providerTimeoutMs = if (provider.isCustom) 10_000L else 7_000L
+                            val providerTimeoutMs = if (provider.isCustom) 14_000L else 8_000L
                             val result = try {
                                 withTimeoutOrNull(providerTimeoutMs) {
                                     findMatchForProvider(

@@ -2023,7 +2023,9 @@ class SiteProviderScraper(
             val doc = Jsoup.parse(html, episodeUrl)
 
             // 0. Dizibox dedicated flow: #video-area iframe -> king.php?wmode=opaque&v=... -> #Player iframe -> /embed/sheila/
-            if (episodeUrl.contains("dizibox", ignoreCase = true)) {
+            if (episodeUrl.contains("dizibox", ignoreCase = true) &&
+                !episodeUrl.contains("ddizibox", ignoreCase = true)
+            ) {
                 val diziboxStream = extractDiziboxStream(doc, episodeUrl, effectiveUa, cookie)
                 if (diziboxStream != null) {
                     return@withContext Result.success(diziboxStream)
@@ -2059,6 +2061,13 @@ class SiteProviderScraper(
                 if (scxStream != null) {
                     return@withContext Result.success(scxStream)
                 }
+            }
+
+            // 0.85. Pilavyer deferred-template player (e.g. ddizibox.icu):
+            // <div data-pv="SLUG"> + <script src="BASE/(assets/js/core|e/c).js"> -> BASE/assets/js/s.php?s=SLUG -> window.__PLAYER__
+            val pilavyerStream = extractPilavyerStream(html, episodeUrl, effectiveUa)
+            if (pilavyerStream != null) {
+                return@withContext Result.success(pilavyerStream)
             }
 
             // 0.9. Next.js / Laravel REST v1 & OpenGraph og:video flow (e.g. dizipalorjinal / videoplays.cfd)
@@ -2708,6 +2717,190 @@ class SiteProviderScraper(
         return out
     }
 
+    /**
+     * Discovers Pilavyer auto-mount player targets inside static or `<template data-tbx-defer>` HTML:
+     * `<div data-pv="SLUG">` (or `PV.mount('SLUG', ...)`) paired with `<script src="BASE/(assets/js/core|e/c).js">`.
+     * Returns `(embedUrl, playerBaseUrl)` pairs.
+     */
+    internal fun parsePilavyerEmbedTargets(html: String): List<Pair<String, String>> {
+        if (!html.contains("data-pv", ignoreCase = true) && !html.contains("PV.mount", ignoreCase = true)) {
+            return emptyList()
+        }
+        val baseRegex = Regex(
+            """(https?://[^"'\s<>]+?)/(?:assets/js/core|e/c)\.js(?:[?#][^"'\s<>]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        val playerBase = baseRegex.find(html)?.groupValues?.getOrNull(1)?.trimEnd('/') ?: return emptyList()
+        val slugs = linkedSetOf<String>()
+
+        Regex("""data-pv\s*=\s*["']([A-Za-z0-9_-]{6,})["']""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .forEach { m -> slugs.add(m.groupValues[1]) }
+
+        Regex("""PV\.mount\s*\(\s*["']([A-Za-z0-9_-]{6,})["']""")
+            .findAll(html)
+            .forEach { m -> slugs.add(m.groupValues[1]) }
+
+        return slugs.map { slug ->
+            val encoded = URLEncoder.encode(slug, "UTF-8")
+            "$playerBase/assets/js/s.php?s=$encoded" to playerBase
+        }
+    }
+
+    /**
+     * Parses `window.__PLAYER__ = { "stream": "...", "subs": [...], "audios": [...] };`
+     * returned by Pilavyer's `/assets/js/s.php?s=SLUG` embed page.
+     */
+    internal fun parsePilavyerPlayerJson(
+        embedHtml: String,
+        playerBaseUrl: String,
+        ua: String
+    ): ExtractedStream? {
+        val markerIdx = embedHtml.indexOf("window.__PLAYER__")
+        if (markerIdx < 0) return null
+        val jsonStart = embedHtml.indexOf('{', markerIdx)
+        if (jsonStart < 0) return null
+
+        // Extract balanced JSON object (handling string literals cleanly)
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var jsonEnd = -1
+        for (i in jsonStart until embedHtml.length) {
+            val ch = embedHtml[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            jsonEnd = i
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if (jsonEnd <= jsonStart) return null
+
+        return try {
+            val jsonStr = embedHtml.substring(jsonStart, jsonEnd + 1)
+            val root = JsonParser.parseString(jsonStr).asJsonObject
+            val streamUrl = root.get("stream")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            if (!streamUrl.startsWith("http", ignoreCase = true)) return null
+
+            val origin = originOf(playerBaseUrl)?.trimEnd('/') ?: originOf(streamUrl)?.trimEnd('/').orEmpty()
+            val referer = if (origin.isNotBlank()) "$origin/" else playerBaseUrl
+
+            val subtitles = mutableListOf<SubtitleTrack>()
+            val subsArr = root.get("subs")?.takeIf { it.isJsonArray }?.asJsonArray
+            subsArr?.forEach { el ->
+                if (!el.isJsonObject) return@forEach
+                val subObj = el.asJsonObject
+                val src = subObj.get("src")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                if (!src.startsWith("http", ignoreCase = true)) return@forEach
+                val lang = subObj.get("lang")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                    .orEmpty().ifBlank { "tr" }
+                val rawLabel = subObj.get("label")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                val label = when {
+                    rawLabel.equals("Turkish", ignoreCase = true) || lang.equals("tr", ignoreCase = true) -> "Türkçe"
+                    rawLabel.equals("English", ignoreCase = true) || lang.equals("en", ignoreCase = true) -> "İngilizce"
+                    rawLabel.isNotBlank() -> rawLabel
+                    else -> lang.uppercase()
+                }
+                subtitles.add(
+                    SubtitleTrack(
+                        url = src,
+                        label = label,
+                        language = lang,
+                        mimeType = "text/vtt"
+                    )
+                )
+            }
+
+            val audioHints = mutableListOf<String>()
+            val audiosArr = root.get("audios")?.takeIf { it.isJsonArray }?.asJsonArray
+            audiosArr?.forEach { el ->
+                if (!el.isJsonObject) return@forEach
+                val audObj = el.asJsonObject
+                val label = audObj.get("label")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                val lang = audObj.get("lang")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                val hint = when {
+                    label.equals("Turkish", ignoreCase = true) || lang.equals("tr", ignoreCase = true) -> "Türkçe"
+                    label.equals("English", ignoreCase = true) || lang.equals("en", ignoreCase = true) -> "İngilizce"
+                    label.isNotBlank() -> label
+                    else -> lang
+                }
+                if (hint.isNotBlank()) audioHints.add(hint)
+            }
+
+            val headers = buildMap {
+                put("User-Agent", ua)
+                put("Referer", referer)
+                if (origin.isNotBlank()) put("Origin", origin)
+            }
+
+            ExtractedStream(
+                streamUrl = streamUrl,
+                headers = headers,
+                referer = referer,
+                userAgent = ua,
+                isDirectStream = true,
+                subtitles = subtitles,
+                audioTrackHints = audioHints
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun extractPilavyerStream(
+        html: String,
+        episodeUrl: String,
+        ua: String
+    ): ExtractedStream? {
+        val targets = parsePilavyerEmbedTargets(html)
+        if (targets.isEmpty()) return null
+
+        val parentOrigin = originOf(episodeUrl)?.trimEnd('/')?.plus("/") ?: episodeUrl
+        val pilavyerClient = client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+
+        for ((embedUrl, playerBase) in targets) {
+            try {
+                val req = Request.Builder()
+                    .url(embedUrl)
+                    .header("User-Agent", ua)
+                    .header("Referer", parentOrigin)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8")
+                    .build()
+                val embedHtml = pilavyerClient.executeCancellable(req).use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
+                if (embedHtml.isNotBlank()) {
+                    parsePilavyerPlayerJson(embedHtml, playerBase, ua)?.let { return it }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Try next target if any
+            }
+        }
+        return null
+    }
+
     private suspend fun extractRestApiOrOgVideoStream(
         doc: Document,
         html: String,
@@ -2959,6 +3152,19 @@ class SiteProviderScraper(
 
             // Self-hosted VideoPlays HLS player (player.html?video={id} -> /api/videos/{id}/token -> master.m3u8)
             resolveVideoPlaysEmbed(embedUrl, parentReferer, ua)?.let { return it }
+
+            // Pilavyer embed iframe (/assets/js/s.php?s=... -> window.__PLAYER__)
+            if (lowerEmbed.contains("/assets/js/s.php") || lowerEmbed.contains("pilavyer")) {
+                val parentOrigin = originOf(parentReferer)?.trimEnd('/')?.plus("/") ?: parentReferer
+                val req = buildGetRequest(embedUrl, ua, null, referer = parentOrigin)
+                val embedHtml = client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
+                if (embedHtml.isNotBlank()) {
+                    val playerBase = originOf(embedUrl)?.trimEnd('/') ?: embedUrl
+                    parsePilavyerPlayerJson(embedHtml, playerBase, ua)?.let { return it }
+                }
+            }
 
             // Sibnet Direct Resolver
             if (lowerEmbed.contains("sibnet.ru")) {

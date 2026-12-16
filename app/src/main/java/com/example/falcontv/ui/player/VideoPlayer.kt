@@ -1,11 +1,15 @@
 package com.example.falcontv.ui.player
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
+import android.media.AudioManager
 import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import android.view.LayoutInflater
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -13,8 +17,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,7 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.BrightnessLow
+import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward10
@@ -37,6 +48,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,7 +56,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +83,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -79,6 +95,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
@@ -104,6 +122,7 @@ import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Shared OkHttp connection pool for ExoPlayer playback so DNS, TCP, and TLS sessions
@@ -136,6 +155,76 @@ private object PlayerNetworkPool {
 
 private enum class PlayerSettingsModal {
     NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, QUALITY, SPEED
+}
+
+private enum class PlayerGestureType {
+    VOLUME, BRIGHTNESS
+}
+
+private data class PlayerGestureHud(
+    val type: PlayerGestureType,
+    val percent: Int
+)
+
+/**
+ * Resilient retry policy for HLS/progressive CDN hiccups:
+ * retries transient I/O drops and HTTP 408/429/5xx responses up to 5 times with fast backoff
+ * so brief CDN resets mid-playback recover seamlessly instead of throwing "Source error".
+ */
+@UnstableApi
+private class ResilientLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(5) {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val ex = loadErrorInfo.exception
+        if (ex is HttpDataSource.InvalidResponseCodeException) {
+            val code = ex.responseCode
+            val retryable = code == 408 || code == 429 || code in 500..599
+            if (!retryable) {
+                return C.TIME_UNSET
+            }
+        }
+        return when (loadErrorInfo.errorCount.coerceAtLeast(1)) {
+            1 -> 350L
+            2 -> 750L
+            3 -> 1_400L
+            4 -> 2_200L
+            else -> 3_000L
+        }
+    }
+}
+
+private fun formatPlaybackErrorMessage(error: PlaybackException): String {
+    val httpCause = generateSequence<Throwable>(error) { it.cause }
+        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+        .firstOrNull()
+    if (httpCause != null) {
+        return when (httpCause.responseCode) {
+            403 -> "Yayın sunucusu erişimi reddetti (HTTP 403)."
+            404, 410 -> "Video dosyası bu kaynakta bulunamadı (HTTP ${httpCause.responseCode})."
+            in 500..599 -> "Yayın sunucusu geçici olarak yanıt vermiyor (HTTP ${httpCause.responseCode})."
+            else -> "Yayın akışı alınamadı (HTTP ${httpCause.responseCode})."
+        }
+    }
+    return when (error.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            "Yayın sunucusu zaman aşımına uğradı."
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
+            "Yayın sunucusuna bağlanılamadı."
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            "Yayın sunucusu geçersiz yanıt döndürdü."
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ->
+            "Yayın formatı bu kaynakta çözümlenemedi."
+        else -> "Yayın oynatılamadı (${error.errorCodeName.removePrefix("ERROR_CODE_")})."
+    }
+}
+
+private fun isHardHttpRejection(error: PlaybackException): Boolean {
+    val httpCause = generateSequence<Throwable>(error) { it.cause }
+        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+        .firstOrNull()
+    return httpCause != null && httpCause.responseCode in setOf(401, 403, 404, 410)
 }
 
 private data class AudioTrackUi(
@@ -186,12 +275,17 @@ private class TsSyncStrippingDataSource(
         val isDisguisedImageSegment = path.endsWith(".png") ||
             path.endsWith(".jpg") ||
             path.endsWith(".jpeg") ||
+            path.endsWith(".jfif") ||
             path.endsWith(".gif") ||
             path.endsWith(".webp") ||
+            path.endsWith(".avif") ||
             path.endsWith(".bmp") ||
+            path.endsWith(".svg") ||
             path.endsWith(".woff") ||
             path.endsWith(".woff2") ||
-            path.endsWith(".ico")
+            path.endsWith(".ico") ||
+            path.endsWith(".css") ||
+            path.endsWith(".html")
         if (!isDisguisedImageSegment) {
             return upstreamLength
         }
@@ -351,14 +445,35 @@ fun VideoPlayerScreen(
     val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode)
     val latestAppOrientationMode by rememberUpdatedState(appOrientationMode)
     val latestMediaItem by rememberUpdatedState(mediaItem)
+    val latestOnSwitchSource by rememberUpdatedState(onSwitchSource)
 
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var hasReachedReady by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryTrigger by remember { mutableIntStateOf(0) }
+    var autoRetryAttemptedForUrl by remember(mediaItem.id) { mutableStateOf("") }
+    var autoFailoverBanner by remember(mediaItem.id) { mutableStateOf<String?>(null) }
+    val failedSourceIds = remember(mediaItem.id) { mutableStateListOf<String>() }
     var isLandscape by remember(appOrientationMode) {
         mutableStateOf(appOrientationMode == AppOrientationMode.LANDSCAPE)
+    }
+
+    // Gesture Volume (right half) & Brightness (left half) state
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    var gestureHud by remember { mutableStateOf<PlayerGestureHud?>(null) }
+    var isGestureDragging by remember { mutableStateOf(false) }
+    var gestureHudNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(gestureHudNonce, isGestureDragging) {
+        if (!isGestureDragging && gestureHud != null) {
+            delay(850L)
+            if (!isGestureDragging) {
+                gestureHud = null
+            }
+        }
     }
 
     // Giriş/özet veya jenerik atlandığında aynı video içinde ikinci kez tekrar çıkmasını engeller
@@ -385,9 +500,16 @@ fun VideoPlayerScreen(
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var didAutoTriggerNext by remember(mediaItem.id) { mutableStateOf(false) }
 
-    // Restore user's configured app orientation when leaving the player
+    // Restore user's configured app orientation and system brightness when leaving the player
     DisposableEffect(Unit) {
         onDispose {
+            activity?.window?.let { win ->
+                val lp = win.attributes
+                if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    win.attributes = lp
+                }
+            }
             activity?.requestedOrientation = when (latestAppOrientationMode) {
                 AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 AppOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -407,6 +529,8 @@ fun VideoPlayerScreen(
                 if (playbackState == Player.STATE_READY) {
                     hasReachedReady = true
                     errorMessage = null
+                    autoFailoverBanner = null
+                    autoRetryAttemptedForUrl = ""
                     totalDurationMs = player.duration.coerceAtLeast(0L)
                 } else if (playbackState == Player.STATE_ENDED && hasReachedReady) {
                     val dur = player.duration.coerceAtLeast(0L)
@@ -535,7 +659,42 @@ fun VideoPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.e("FalconTV", "Player error: ${error.errorCodeName}", error)
-                errorMessage = "Oynatıcı Hatası: ${error.localizedMessage ?: "Yayın Oynatılamadı"}"
+                val failedUrl = itemForMeta.streamUrl.ifBlank { resolvedStreamUrl }
+                val hardReject = isHardHttpRejection(error)
+
+                // 1) Silent 1-shot auto-recovery at current timestamp for transient mid-stream CDN drops
+                if (!hardReject && failedUrl.isNotBlank() && autoRetryAttemptedForUrl != failedUrl) {
+                    autoRetryAttemptedForUrl = failedUrl
+                    isBuffering = true
+                    errorMessage = null
+                    Log.w("FalconTV", "Auto-recovering stream after transient ${error.errorCodeName} at ${currentPositionMs}ms")
+                    retryTrigger++
+                    return
+                }
+
+                // 2) Automatic failover to next untried alternate source if available
+                val curActiveId = latestMediaItem.activeSourceId
+                if (!curActiveId.isNullOrBlank() && curActiveId !in failedSourceIds) {
+                    failedSourceIds.add(curActiveId)
+                }
+                val nextSource = latestMediaItem.sourceOptions.firstOrNull { opt ->
+                    opt.id != curActiveId && opt.id !in failedSourceIds
+                }
+                if (nextSource != null) {
+                    val targetLabel = nextSource.providerName.ifBlank { nextSource.label }
+                    Log.w("FalconTV", "Auto-switching to alternate source after ${error.errorCodeName}: $targetLabel")
+                    autoFailoverBanner = "Alternatif kaynağa geçiliyor: $targetLabel..."
+                    isBuffering = true
+                    errorMessage = null
+                    latestOnSwitchSource(
+                        nextSource,
+                        currentPositionMs.coerceAtLeast(latestMediaItem.startPositionMs)
+                    )
+                    return
+                }
+
+                autoFailoverBanner = null
+                errorMessage = formatPlaybackErrorMessage(error)
                 isBuffering = false
             }
         }
@@ -590,6 +749,7 @@ fun VideoPlayerScreen(
             streamUrl.contains("master.txt", ignoreCase = true) ||
             streamUrl.contains("junior.txt", ignoreCase = true) ||
             streamUrl.contains("/embed/sheila/", ignoreCase = true) ||
+            streamUrl.contains("/api/stream.php", ignoreCase = true) ||
             streamUrl.contains("/hls/", ignoreCase = true) ||
             streamUrl.contains("/hls2/", ignoreCase = true) ||
             (streamUrl.contains("vixolity", ignoreCase = true) &&
@@ -618,51 +778,54 @@ fun VideoPlayerScreen(
             }
         }
 
+        val loadErrorHandlingPolicy = ResilientLoadErrorHandlingPolicy()
+
+        fun mergeGracefulSubtitles(primarySource: MediaSource): MediaSource {
+            if (subtitleConfigs.isEmpty()) return primarySource
+            val subtitleParserFactory = DefaultSubtitleParserFactory()
+            val subtitleDataSourceFactory = DataSource.Factory {
+                GracefulSubtitleDataSource(subtitleHttpDataSourceFactory.createDataSource())
+            }
+            val sources = mutableListOf<MediaSource>(primarySource)
+            for (subConfig in subtitleConfigs) {
+                val format = Format.Builder()
+                    .setSampleMimeType(subConfig.mimeType)
+                    .setLanguage(subConfig.language)
+                    .setSelectionFlags(subConfig.selectionFlags)
+                    .setRoleFlags(subConfig.roleFlags)
+                    .setLabel(subConfig.label)
+                    .setId(subConfig.id)
+                    .build()
+                if (subtitleParserFactory.supportsFormat(format)) {
+                    val extractorsFactory = ExtractorsFactory {
+                        arrayOf<Extractor>(SubtitleExtractor(subtitleParserFactory.create(format), format))
+                    }
+                    val subSource = ProgressiveMediaSource.Factory(subtitleDataSourceFactory, extractorsFactory)
+                        .createMediaSource(ExoMediaItem.fromUri(subConfig.uri))
+                    sources.add(subSource)
+                }
+            }
+            return if (sources.size > 1) MergingMediaSource(*sources.toTypedArray()) else primarySource
+        }
+
         val mediaSource: MediaSource = if (isHlsStream) {
             val hlsItem = ExoMediaItem.Builder()
                 .setUri(Uri.parse(streamUrl))
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
                 .build()
             val primaryHlsSource = HlsMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 .setAllowChunklessPreparation(true)
                 .createMediaSource(hlsItem)
-
-            if (subtitleConfigs.isEmpty()) {
-                primaryHlsSource
-            } else {
-                val subtitleParserFactory = DefaultSubtitleParserFactory()
-                val subtitleDataSourceFactory = DataSource.Factory {
-                    GracefulSubtitleDataSource(subtitleHttpDataSourceFactory.createDataSource())
-                }
-                val sources = mutableListOf<MediaSource>(primaryHlsSource)
-                for (subConfig in subtitleConfigs) {
-                    val format = Format.Builder()
-                        .setSampleMimeType(subConfig.mimeType)
-                        .setLanguage(subConfig.language)
-                        .setSelectionFlags(subConfig.selectionFlags)
-                        .setRoleFlags(subConfig.roleFlags)
-                        .setLabel(subConfig.label)
-                        .setId(subConfig.id)
-                        .build()
-                    if (subtitleParserFactory.supportsFormat(format)) {
-                        val extractorsFactory = ExtractorsFactory {
-                            arrayOf<Extractor>(SubtitleExtractor(subtitleParserFactory.create(format), format))
-                        }
-                        val subSource = ProgressiveMediaSource.Factory(subtitleDataSourceFactory, extractorsFactory)
-                            .createMediaSource(ExoMediaItem.fromUri(subConfig.uri))
-                        sources.add(subSource)
-                    }
-                }
-                if (sources.size > 1) MergingMediaSource(*sources.toTypedArray()) else primaryHlsSource
-            }
+            mergeGracefulSubtitles(primaryHlsSource)
         } else {
             val exoMediaItem = ExoMediaItem.Builder()
                 .setUri(Uri.parse(streamUrl))
-                .apply {
-                    if (subtitleConfigs.isNotEmpty()) setSubtitleConfigurations(subtitleConfigs)
-                }
                 .build()
-            DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(exoMediaItem)
+            val primarySource = DefaultMediaSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                .createMediaSource(exoMediaItem)
+            mergeGracefulSubtitles(primarySource)
         }
 
         val trackSelector = DefaultTrackSelector(context).apply {
@@ -1010,15 +1173,136 @@ fun VideoPlayerScreen(
         }
     }
 
+    val density = LocalDensity.current
+    val edgeGuardTopBottomPx = with(density) { 48.dp.toPx() }
+    val edgeGuardSidePx = with(density) { 20.dp.toPx() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                areControlsVisible = !areControlsVisible
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    val downPos = down.position
+                    val boxW = size.width.toFloat().coerceAtLeast(1f)
+                    val boxH = size.height.toFloat().coerceAtLeast(1f)
+                    val touchSlop = viewConfiguration.touchSlop
+
+                    val inEdgeGuard = downPos.y < edgeGuardTopBottomPx ||
+                        downPos.y > (boxH - edgeGuardTopBottomPx) ||
+                        downPos.x < edgeGuardSidePx ||
+                        downPos.x > (boxW - edgeGuardSidePx)
+
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var activeGesture: PlayerGestureType? = null
+                    var canceledByChild = false
+                    var currentFraction = 0.5f
+                    var maxVolume = 15
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (activeGesture == null && !canceledByChild && !change.isConsumed) {
+                                areControlsVisible = !areControlsVisible
+                            }
+                            if (activeGesture != null) {
+                                isGestureDragging = false
+                                gestureHudNonce++
+                            }
+                            break
+                        }
+
+                        if (change.isConsumed && activeGesture == null) {
+                            break
+                        }
+
+                        val delta = change.positionChange()
+                        totalDx += delta.x
+                        totalDy += delta.y
+
+                        if (activeGesture == null &&
+                            !inEdgeGuard &&
+                            activeModal == PlayerSettingsModal.NONE &&
+                            errorMessage == null
+                        ) {
+                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
+                                activeGesture = if (downPos.x >= boxW / 2f) {
+                                    PlayerGestureType.VOLUME
+                                } else {
+                                    PlayerGestureType.BRIGHTNESS
+                                }
+                                isGestureDragging = true
+                                when (activeGesture) {
+                                    PlayerGestureType.VOLUME -> {
+                                        val am = audioManager
+                                        maxVolume = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                                        val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                        currentFraction = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                        gestureHud = PlayerGestureHud(
+                                            type = PlayerGestureType.VOLUME,
+                                            percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
+                                        )
+                                    }
+                                    PlayerGestureType.BRIGHTNESS -> {
+                                        val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+                                        currentFraction = if (winBrightness in 0.01f..1f) {
+                                            winBrightness
+                                        } else {
+                                            val sysVal = runCatching {
+                                                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                                            }.getOrDefault(128)
+                                            (sysVal / 255f).coerceIn(0.05f, 1f)
+                                        }
+                                        gestureHud = PlayerGestureHud(
+                                            type = PlayerGestureType.BRIGHTNESS,
+                                            percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
+                                        )
+                                    }
+                                }
+                            } else if (abs(totalDx) > touchSlop * 2f) {
+                                canceledByChild = true
+                            }
+                        }
+
+                        val gesture = activeGesture
+                        if (gesture != null && delta.y != 0f) {
+                            change.consume()
+                            val deltaFraction = -delta.y / (boxH * 0.65f)
+                            when (gesture) {
+                                PlayerGestureType.VOLUME -> {
+                                    currentFraction = (currentFraction + deltaFraction).coerceIn(0f, 1f)
+                                    val targetStep = (currentFraction * maxVolume).roundToInt().coerceIn(0, maxVolume)
+                                    runCatching {
+                                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                    }
+                                    gestureHud = PlayerGestureHud(
+                                        type = PlayerGestureType.VOLUME,
+                                        percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
+                                    )
+                                }
+                                PlayerGestureType.BRIGHTNESS -> {
+                                    currentFraction = (currentFraction + deltaFraction).coerceIn(0.01f, 1f)
+                                    activity?.window?.let { win ->
+                                        val lp = win.attributes
+                                        lp.screenBrightness = currentFraction
+                                        win.attributes = lp
+                                    }
+                                    gestureHud = PlayerGestureHud(
+                                        type = PlayerGestureType.BRIGHTNESS,
+                                        percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isGestureDragging) {
+                        isGestureDragging = false
+                        gestureHudNonce++
+                    }
+                }
             }
     ) {
         // Inflate TextureView-backed PlayerView so video renders directly inside Compose's draw hierarchy
@@ -1487,10 +1771,84 @@ fun VideoPlayerScreen(
             }
         }
 
+        // Gesture Volume / Brightness HUD Indicator
+        AnimatedVisibility(
+            visible = gestureHud != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp)
+        ) {
+            gestureHud?.let { hud ->
+                val hudIcon = when (hud.type) {
+                    PlayerGestureType.VOLUME -> when {
+                        hud.percent <= 0 -> Icons.AutoMirrored.Filled.VolumeOff
+                        hud.percent <= 50 -> Icons.AutoMirrored.Filled.VolumeDown
+                        else -> Icons.AutoMirrored.Filled.VolumeUp
+                    }
+                    PlayerGestureType.BRIGHTNESS -> when {
+                        hud.percent <= 33 -> Icons.Default.BrightnessLow
+                        hud.percent <= 66 -> Icons.Default.BrightnessMedium
+                        else -> Icons.Default.BrightnessHigh
+                    }
+                }
+                val hudTitle = if (hud.type == PlayerGestureType.VOLUME) "Ses" else "Parlaklık"
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xD912141C),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 176.dp, max = 220.dp)
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = hudIcon,
+                                contentDescription = hudTitle,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "$hudTitle  %${hud.percent}",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.22f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((hud.percent / 100f).coerceIn(0f, 1f))
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Loading / Switching Source Indicator (Hafif GPU Falcon animasyonu)
         if ((isBuffering || isSwitchingSource) && errorMessage == null) {
             FalconLoadingBadge(
-                message = if (isSwitchingSource) "Kaynak yükleniyor..." else "Video yükleniyor...",
+                message = autoFailoverBanner
+                    ?: if (isSwitchingSource) "Kaynak yükleniyor..." else "Video yükleniyor...",
                 compact = true,
                 modifier = Modifier.align(Alignment.Center)
             )
@@ -1515,20 +1873,40 @@ fun VideoPlayerScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            errorMessage = null
-                            retryTrigger++
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Yeniden Dene"
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Tekrar Dene")
+                        Button(
+                            onClick = {
+                                errorMessage = null
+                                autoRetryAttemptedForUrl = ""
+                                retryTrigger++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Yeniden Dene"
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Tekrar Dene")
+                        }
+                        if (mediaItem.sourceOptions.size > 1) {
+                            OutlinedButton(
+                                onClick = {
+                                    activeModal = PlayerSettingsModal.SOURCE
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = "Kaynak Değiştir"
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Kaynak Seç")
+                            }
+                        }
                     }
                 }
             }
