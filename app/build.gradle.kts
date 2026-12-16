@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.falcontv"
         minSdk = 24
         targetSdk = 37
-        versionCode = 3
-        versionName = "3.3"
+        versionCode = 4
+        versionName = "4.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
