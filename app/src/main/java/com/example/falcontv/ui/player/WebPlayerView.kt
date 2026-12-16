@@ -25,6 +25,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 fun WebPlayerScreen(
@@ -32,8 +35,30 @@ fun WebPlayerScreen(
     webUrl: String,
     onBack: () -> Unit
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    webViewRef?.keepScreenOn = false
+                    webViewRef?.onPause()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    webViewRef?.onResume()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            webViewRef?.keepScreenOn = false
+        }
+    }
 
     BackHandler(enabled = customView != null) {
         customViewCallback?.onCustomViewHidden()
@@ -93,16 +118,20 @@ fun WebPlayerScreen(
 
                     tag = webUrl
                     loadUrl(webUrl, mapOf("Referer" to webUrl))
-                }
+                }.also { webViewRef = it }
             },
             update = { webView ->
+                webViewRef = webView
                 if (webView.tag != webUrl) {
                     webView.tag = webUrl
                     webView.loadUrl(webUrl, mapOf("Referer" to webUrl))
                 }
             },
             onRelease = { webView ->
+                webViewRef = null
                 try {
+                    webView.keepScreenOn = false
+                    webView.onPause()
                     webView.stopLoading()
                     webView.loadUrl("about:blank")
                     webView.destroy()

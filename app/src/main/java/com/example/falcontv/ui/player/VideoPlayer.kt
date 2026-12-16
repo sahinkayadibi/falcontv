@@ -1019,7 +1019,7 @@ fun VideoPlayerScreen(
                 val container = FrameLayout(ctx)
                 (LayoutInflater.from(ctx).inflate(R.layout.view_exo_player, container, false) as PlayerView).apply {
                     player = activeExoPlayer
-                    keepScreenOn = true
+                    keepScreenOn = isPlaying
                     subtitleView?.apply {
                         setStyle(
                             CaptionStyleCompat(
@@ -1040,8 +1040,12 @@ fun VideoPlayerScreen(
                 if (view.player !== activeExoPlayer) {
                     view.player = activeExoPlayer
                 }
+                if (view.keepScreenOn != isPlaying) {
+                    view.keepScreenOn = isPlaying
+                }
             },
             onRelease = { view ->
+                view.keepScreenOn = false
                 view.player = null
             },
             modifier = Modifier.fillMaxSize()

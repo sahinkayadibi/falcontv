@@ -8,32 +8,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.example.falcontv.data.model.AppThemeMode
 
-private val ReeltuColorScheme = darkColorScheme(
-    primary = ReeltuPrimary,
+private val FalconColorScheme = darkColorScheme(
+    primary = FalconPrimary,
     onPrimary = Color.White,
-    primaryContainer = ReeltuPrimaryContainer,
-    onPrimaryContainer = ReeltuOnPrimaryContainer,
-    secondary = ReeltuSecondary,
+    primaryContainer = FalconPrimaryContainer,
+    onPrimaryContainer = FalconOnPrimaryContainer,
+    secondary = FalconSecondary,
     onSecondary = Color.White,
-    secondaryContainer = ReeltuSecondaryContainer,
-    tertiary = ReeltuTertiary,
-    background = ReeltuBackground,
-    onBackground = ReeltuTextPrimary,
-    surface = ReeltuSurface,
-    onSurface = ReeltuTextPrimary,
-    surfaceVariant = ReeltuSurfaceVariant,
-    onSurfaceVariant = ReeltuTextSecondary
+    secondaryContainer = FalconSecondaryContainer,
+    tertiary = FalconTertiary,
+    background = FalconBackground,
+    onBackground = FalconTextPrimary,
+    surface = FalconSurface,
+    onSurface = FalconTextPrimary,
+    surfaceVariant = FalconSurfaceVariant,
+    onSurfaceVariant = FalconTextSecondary
 )
 
 private val AmoledColorScheme = darkColorScheme(
-    primary = ReeltuPrimary,
+    primary = FalconPrimary,
     onPrimary = Color.White,
-    primaryContainer = ReeltuPrimaryContainer,
-    onPrimaryContainer = ReeltuOnPrimaryContainer,
-    secondary = ReeltuSecondary,
+    primaryContainer = FalconPrimaryContainer,
+    onPrimaryContainer = FalconOnPrimaryContainer,
+    secondary = FalconSecondary,
     onSecondary = Color.White,
-    secondaryContainer = ReeltuSecondaryContainer,
-    tertiary = ReeltuTertiary,
+    secondaryContainer = FalconSecondaryContainer,
+    tertiary = FalconTertiary,
     background = Color(0xFF000000),
     onBackground = Color(0xFFF9FAFB),
     surface = Color(0xFF09090D),
@@ -66,10 +66,10 @@ fun FalcontvTheme(
 ) {
     val systemDark = isSystemInDarkTheme()
     val colorScheme = when (themeMode) {
-        AppThemeMode.DARK -> ReeltuColorScheme
+        AppThemeMode.DARK -> FalconColorScheme
         AppThemeMode.AMOLED -> AmoledColorScheme
         AppThemeMode.LIGHT -> LightFalconColorScheme
-        AppThemeMode.SYSTEM -> if (systemDark) ReeltuColorScheme else LightFalconColorScheme
+        AppThemeMode.SYSTEM -> if (systemDark) FalconColorScheme else LightFalconColorScheme
     }
 
     MaterialTheme(
