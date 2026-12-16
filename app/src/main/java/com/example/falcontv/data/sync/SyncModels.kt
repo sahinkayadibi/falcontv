@@ -25,7 +25,13 @@ data class SyncSnapshot(
     val customSiteProviders: List<SiteProvider> = emptyList(),
     val domainOverrides: Map<String, String> = emptyMap(),
     val nameOverrides: Map<String, String> = emptyMap(),
-    val pairedDevices: List<PairedDevice> = emptyList()
+    val pairedDevices: List<PairedDevice> = emptyList(),
+    // Optional encrypted account handoff fields (populated only in authenticated pairing replies)
+    val sharedAccountEmail: String = "",
+    val sharedAccountDisplayName: String = "",
+    val sharedChannelId: String = "",
+    val sharedSecretKeyBase64: String = "",
+    val sharedCloudSyncUrl: String = ""
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -56,6 +62,15 @@ data class LanPeerEndpoint(
     val channelId: String
 )
 
+data class DiscoveredLanDevice(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceType: String,
+    val host: String,
+    val port: Int,
+    val matchesChannel: Boolean
+)
+
 data class SyncOutcome(
     val syncedPeers: Int,
     val syncedViaCloud: Boolean,
@@ -65,7 +80,12 @@ data class SyncOutcome(
     val watchProgressCount: Int,
     val customSitesCount: Int,
     val peerNames: List<String> = emptyList(),
-    val summaryMessage: String
+    val summaryMessage: String,
+    val sharedAccountEmail: String = "",
+    val sharedAccountDisplayName: String = "",
+    val sharedChannelId: String = "",
+    val sharedSecretKeyBase64: String = "",
+    val sharedCloudSyncUrl: String = ""
 )
 
 sealed class SyncStatusState {

@@ -2,6 +2,11 @@ package com.example.falcontv.data.sync
 
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,6 +24,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -56,10 +62,17 @@ class LanSyncTransport(
 
     @Synchronized
     fun start() {
-        if (isRunning.get()) return
         isRunning.set(true)
-        startTcpServer()
-        startUdpResponder()
+        if (serverSocket == null || serverSocket?.isClosed == true || listeningTcpPort <= 0) {
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            startTcpServer()
+        }
+        if (udpSocket == null || udpSocket?.isClosed == true) {
+            runCatching { udpSocket?.close() }
+            udpSocket = null
+            startUdpResponder()
+        }
     }
 
     @Synchronized
@@ -134,10 +147,14 @@ class LanSyncTransport(
                 val requestLine = lines.firstOrNull().orEmpty()
                 val parts = requestLine.split(" ")
                 val method = parts.getOrNull(0).orEmpty().uppercase()
-                val path = parts.getOrNull(1).orEmpty().substringBefore('?')
+                val rawTarget = parts.getOrNull(1).orEmpty()
+                val path = rawTarget.substringBefore('?')
+                val query = rawTarget.substringAfter('?', "")
 
                 if (method == "GET" && path == "/health") {
-                    val info = """{"status":"ok","deviceId":"${escapeJson(localDeviceId)}","deviceName":"${escapeJson(localDeviceName)}","port":$listeningTcpPort}"""
+                    val queriedChannel = extractQueryParam(query, "channel")
+                    val hasChannel = queriedChannel.isNotBlank() && queriedChannel in activeChannelIdsProvider()
+                    val info = """{"status":"ok","deviceId":"${escapeJson(localDeviceId)}","deviceName":"${escapeJson(localDeviceName)}","deviceType":"${escapeJson(localDeviceType)}","port":$listeningTcpPort,"hasChannel":$hasChannel}"""
                     writeHttpResponse(conn, 200, "OK", info)
                     return
                 }
@@ -346,6 +363,92 @@ class LanSyncTransport(
     }
 
     /**
+     * Queries a specific Falcon TV LAN peer's `/health` endpoint over direct TCP unicast.
+     * Useful both for subnet scanning (when routers block UDP broadcast) and diagnostics.
+     */
+    suspend fun probePeerHealth(
+        host: String,
+        port: Int = preferredTcpPort,
+        channelId: String = "",
+        connectTimeoutMs: Int = 320
+    ): DiscoveredLanDevice? = withContext(Dispatchers.IO) {
+        val cleanHost = host.trim()
+        val effectivePort = if (port in 1..65535) port else DEFAULT_TCP_PORT
+        if (cleanHost.isBlank()) return@withContext null
+
+        // Fast TCP pre-check avoids OkHttp overhead on closed IPs during subnet scans
+        val reachable = runCatching {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(cleanHost, effectivePort), connectTimeoutMs)
+            }
+            true
+        }.getOrDefault(false)
+        if (!reachable) return@withContext null
+
+        val queryPart = if (channelId.isNotBlank()) "?channel=$channelId" else ""
+        val req = Request.Builder()
+            .url("http://$cleanHost:$effectivePort/health$queryPart")
+            .get()
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val parsed = gson.fromJson(body, HealthResponse::class.java) ?: return@use null
+                if (parsed.status != "ok" || parsed.deviceId.isBlank() || parsed.deviceId == localDeviceId) {
+                    return@use null
+                }
+                DiscoveredLanDevice(
+                    deviceId = parsed.deviceId,
+                    deviceName = parsed.deviceName.ifBlank { "Falcon TV" },
+                    deviceType = parsed.deviceType.ifBlank { "Android" },
+                    host = cleanHost,
+                    port = if (parsed.port in 1..65535) parsed.port else effectivePort,
+                    matchesChannel = parsed.hasChannel
+                )
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Fast parallel TCP /24 local Wi-Fi subnet fallback scanner on port [preferredTcpPort].
+     * Discovers Falcon TV peers even on home routers that block UDP broadcast between 2.4GHz and 5GHz.
+     */
+    suspend fun scanSubnetForPeers(
+        channelId: String,
+        port: Int = DEFAULT_TCP_PORT,
+        maxConcurrency: Int = 48
+    ): List<DiscoveredLanDevice> = withContext(Dispatchers.IO) {
+        val localIp = getLocalIpv4Address()
+        val octets = localIp.split('.')
+        if (octets.size != 4) return@withContext emptyList()
+        val prefix = "${octets[0]}.${octets[1]}.${octets[2]}"
+        val selfLastOctet = octets[3].toIntOrNull() ?: -1
+
+        val semaphore = Semaphore(maxConcurrency.coerceIn(8, 64))
+        coroutineScope {
+            (1..254)
+                .filter { it != selfLastOctet }
+                .map { hostOctet ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            probePeerHealth(
+                                host = "$prefix.$hostOctet",
+                                port = port,
+                                channelId = channelId,
+                                connectTimeoutMs = 280
+                            )
+                        }
+                    }
+                }
+                .awaitAll()
+                .filterNotNull()
+                .distinctBy { it.deviceId }
+        }
+    }
+
+    /**
      * Performs an encrypted two-way HTTP snapshot exchange with a discovered or manual LAN peer.
      */
     suspend fun exchangeWithPeer(
@@ -386,6 +489,24 @@ class LanSyncTransport(
         }
     }
 
+    private data class HealthResponse(
+        val status: String = "",
+        val deviceId: String = "",
+        val deviceName: String = "",
+        val deviceType: String = "",
+        val port: Int = 0,
+        val hasChannel: Boolean = false
+    )
+
+    private fun extractQueryParam(query: String, key: String): String {
+        if (query.isBlank()) return ""
+        return query.split('&')
+            .firstOrNull { it.startsWith("$key=") }
+            ?.substringAfter('=')
+            ?.trim()
+            .orEmpty()
+    }
+
     private fun collectBroadcastTargets(): List<InetAddress> {
         val result = LinkedHashSet<InetAddress>()
         runCatching { result.add(InetAddress.getByName("255.255.255.255")) }
@@ -421,23 +542,41 @@ class LanSyncTransport(
         fun getLocalIpv4Address(): String {
             return runCatching {
                 val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching ""
-                var fallback = ""
+                var preferredWifiOrEth = ""
+                var privateFallback = ""
+                var anyFallback = ""
                 while (interfaces.hasMoreElements()) {
                     val nif = interfaces.nextElement()
                     if (!nif.isUp || nif.isLoopback) continue
+                    val name = nif.name.orEmpty().lowercase(Locale.ROOT)
+                    val isCellularOrTunnel = name.startsWith("rmnet") ||
+                        name.startsWith("ccmni") ||
+                        name.startsWith("pdp") ||
+                        name.startsWith("tun") ||
+                        name.startsWith("ppp")
+                    val isWifiOrLan = name.startsWith("wlan") ||
+                        name.startsWith("eth") ||
+                        name.startsWith("en") ||
+                        name.startsWith("ap") ||
+                        name.startsWith("swlan")
+
                     val addresses = nif.inetAddresses
                     while (addresses.hasMoreElements()) {
                         val addr = addresses.nextElement()
                         if (addr is Inet4Address && !addr.isLoopbackAddress) {
                             val ip = addr.hostAddress.orEmpty()
-                            if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
-                                return@runCatching ip
+                            val isPrivateLan = ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")
+                            if (isWifiOrLan && isPrivateLan && preferredWifiOrEth.isBlank()) {
+                                preferredWifiOrEth = ip
+                            } else if (!isCellularOrTunnel && isPrivateLan && privateFallback.isBlank()) {
+                                privateFallback = ip
+                            } else if (!isCellularOrTunnel && anyFallback.isBlank()) {
+                                anyFallback = ip
                             }
-                            if (fallback.isBlank()) fallback = ip
                         }
                     }
                 }
-                fallback
+                preferredWifiOrEth.ifBlank { privateFallback.ifBlank { anyFallback } }
             }.getOrDefault("")
         }
 

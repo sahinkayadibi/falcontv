@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FastForward
@@ -299,6 +300,60 @@ fun AccountSheet(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                 }
+                is SyncStatusState.Info -> {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Wifi,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = syncStatus.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+                is SyncStatusState.Error -> {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = syncStatus.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
                 else -> Unit
             }
 
@@ -344,7 +399,7 @@ fun AccountSheet(
             when (activeTab) {
                 AccountSheetTab.EMAIL -> {
                     Text(
-                        text = "Telefon ve Firestick'te aynı e-posta ve şifre ile giriş yapın; aynı Wi-Fi'deyken izleme geçmişi, favoriler, kaydedilenler ve özel siteleriniz otomatik eşitlenir.",
+                        text = "Telefon ve Firestick'te aynı e-posta ve şifre ile giriş yapın; izleme geçmişi, favoriler, kaydedilenler ve özel siteleriniz Falcon Bulut (AES-256 şifreli) ve Wi-Fi üzerinden otomatik eşitlenir.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -409,9 +464,9 @@ fun AccountSheet(
                                 isBusy = false
                                 feedbackError = null
                                 feedbackSuccess = if (cloudUrlInput.isBlank()) {
-                                    "Bulut adresi temizlendi (sadece yerel Wi-Fi eşitlemesi aktif)."
+                                    "Varsayılan Falcon Bulut sunucusu aktif edildi."
                                 } else {
-                                    "Bulut eşitleme adresi kaydedildi."
+                                    "Özel bulut eşitleme adresi kaydedildi."
                                 }
                             }
                         }
@@ -470,7 +525,7 @@ fun AccountSheet(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "Bu Cihazın Eşleştirme Kodu (Wi-Fi Dinlemede)",
+                                text = "Bu Cihazın Eşleştirme Kodu (Bulut + Wi-Fi Aktif)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -494,7 +549,7 @@ fun AccountSheet(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Telefon ve Firestick aynı Wi-Fi'de açıkken diğer cihazın ekranındaki 6 haneli kodu aşağıya girin.",
+                                text = "Diğer cihazda (Firestick / Telefon) Hesap → Kod ekranından bu 6 haneli kodu girin; bulut veya aynı Wi-Fi üzerinden tüm verileriniz otomatik eşitlenir.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -769,7 +824,7 @@ private fun AdvancedSyncOptionsSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "İsteğe Bağlı: Bulut URL (Firebase) / Manuel IP",
+                    text = "Gelişmiş: Özel Bulut URL / Manuel Wi-Fi IP (Varsayılan Bulut Aktif)",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -802,17 +857,17 @@ private fun AdvancedSyncOptionsSection(
                     OutlinedTextField(
                         value = cloudUrlInput,
                         onValueChange = onCloudUrlChange,
-                        label = { Text("Firebase Realtime DB URL (isteğe bağlı)") },
-                        placeholder = { Text("https://proje-default-rtdb.firebaseio.com") },
+                        label = { Text("Özel Firebase RTDB URL (boş = varsayılan Falcon Bulut)") },
+                        placeholder = { Text("Varsayılan Falcon Bulut sunucusu aktif") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
                         text = if (localSyncAddress.isNotBlank()) {
-                            "Bu cihazın Wi-Fi adresi: $localSyncAddress • Bulut URL tanımlarsanız veriler AES-256 şifreli olarak farklı ağlarda da eşitlenir."
+                            "Varsayılan Falcon Bulut (AES-256 şifreli) otomatik aktif. Boş bırakırsanız tüm cihazlar doğrudan Falcon Bulut'a bağlanır • Wi-Fi: $localSyncAddress"
                         } else {
-                            "Bulut URL tanımlarsanız veriler AES-256 şifreli olarak telefon kapalıyken veya farklı ağlarda da eşitlenir."
+                            "Varsayılan Falcon Bulut (AES-256 şifreli) otomatik aktif. Boş bırakırsanız tüm cihazlar doğrudan Falcon Bulut'a bağlanır."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

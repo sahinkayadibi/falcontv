@@ -162,9 +162,15 @@ fun FalconTvApp(
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasNotificationPermission = UpdateNotificationHelper.hasNotificationPermission(context)
-                viewModel.onAppResumed()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasNotificationPermission = UpdateNotificationHelper.hasNotificationPermission(context)
+                    viewModel.onAppResumed()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.onAppStopped()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

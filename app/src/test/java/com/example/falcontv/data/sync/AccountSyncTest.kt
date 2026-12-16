@@ -151,6 +151,17 @@ class AccountSyncTest {
     fun cloudSyncClient_buildsFirebaseRestEndpointsCorrectly() {
         val client = CloudSyncClient()
         assertEquals(
+            CloudSyncClient.DEFAULT_CLOUD_SYNC_URL,
+            client.resolveEffectiveCloudBaseUrl("")
+        )
+        assertEquals(
+            "https://falcontv-e53b1-default-rtdb.europe-west1.firebasedatabase.app/falcontv_sync_v1/abc123.json",
+            client.buildChannelEndpointUrl(
+                client.resolveEffectiveCloudBaseUrl(""),
+                "abc123"
+            )
+        )
+        assertEquals(
             "https://my-app-default-rtdb.europe-west1.firebasedatabase.app/falcontv_sync_v1/abc123.json",
             client.buildChannelEndpointUrl(
                 "https://my-app-default-rtdb.europe-west1.firebasedatabase.app/",
@@ -268,6 +279,20 @@ class AccountSyncTest {
             val wrongOutgoing = outgoing.copy(channelId = SyncCrypto.derivePairingCodeChannelId("WRG-999"))
             val wrongRes = firestickClient.exchangeWithPeer("127.0.0.1", port, wrongOutgoing)
             assertTrue("Wrong channel must be rejected", wrongRes.isFailure)
+
+            // 3. Direct TCP /health probe detects matching vs mismatched channel cleanly
+            val matchedHealth = firestickClient.probePeerHealth("127.0.0.1", port, channelId)
+            assertNotNull("Expected /health probe to discover phone server", matchedHealth)
+            assertTrue("Expected /health probe to report matching channel", matchedHealth!!.matchesChannel)
+            assertEquals("Samsung Phone", matchedHealth.deviceName)
+
+            val wrongHealth = firestickClient.probePeerHealth(
+                "127.0.0.1",
+                port,
+                SyncCrypto.derivePairingCodeChannelId("WRG-999")
+            )
+            assertNotNull("Expected /health probe to still discover Falcon TV device on mismatched channel", wrongHealth)
+            assertFalse("Expected /health probe to flag mismatched channel", wrongHealth!!.matchesChannel)
         } finally {
             phoneServer.stop()
             firestickClient.stop()

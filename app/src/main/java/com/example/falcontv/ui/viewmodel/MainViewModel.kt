@@ -339,6 +339,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onAppStopped() {
+        syncManager.onBackground()
+    }
+
     private fun reloadSyncedUserData() {
         refreshFavorites()
         refreshSavedItems()
@@ -572,6 +576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (mode != null) {
             syncManager.start()
             syncManager.refreshLocalAddressLabel()
+            syncManager.publishLocalPairingCodeToCloudAsync()
             refreshPairedDevices()
         }
         _accountDialogMode.value = mode

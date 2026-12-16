@@ -55,6 +55,7 @@ class AccountSyncManager(
     val localDeviceType: String = detectDeviceType(appContext)
 
     private var debouncedSyncJob: Job? = null
+    private var listenerMulticastLock: WifiManager.MulticastLock? = null
 
     private data class ActiveChannelEntry(
         val channelId: String,
@@ -76,14 +77,41 @@ class AccountSyncManager(
 
     fun start() {
         refreshRegisteredChannels()
+        acquireListenerMulticastLock()
         lanTransport.start()
         refreshLocalAddressLabel()
         ensureCurrentDeviceEntry()
     }
 
+    fun onBackground() {
+        releaseListenerMulticastLock()
+    }
+
     fun stop() {
         debouncedSyncJob?.cancel()
+        releaseListenerMulticastLock()
         lanTransport.stop()
+    }
+
+    private fun acquireListenerMulticastLock() {
+        runCatching {
+            val existing = listenerMulticastLock
+            if (existing?.isHeld == true) return
+            val wifi = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            listenerMulticastLock = wifi?.createMulticastLock("falcontv_lan_sync_listener")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseListenerMulticastLock() {
+        runCatching {
+            if (listenerMulticastLock?.isHeld == true) {
+                listenerMulticastLock?.release()
+            }
+        }
+        listenerMulticastLock = null
     }
 
     fun refreshLocalAddressLabel() {
@@ -93,10 +121,49 @@ class AccountSyncManager(
     }
 
     fun regenerateLocalPairingCode(): String {
+        val oldCode = _localPairingCode.value
         val fresh = repository.regenerateLocalPairingCode()
         _localPairingCode.value = fresh
         refreshRegisteredChannels()
+        scope.launch(Dispatchers.IO) {
+            val cloudBase = cloudClient.resolveEffectiveCloudBaseUrl(repository.getUserAccount().cloudSyncUrl)
+            if (AccountHelper.isValidPairingCode(oldCode)) {
+                cloudClient.delete(cloudBase, SyncCrypto.derivePairingCodeChannelId(oldCode))
+            }
+            publishLocalPairingCodeToCloud()
+        }
         return fresh
+    }
+
+    fun publishLocalPairingCodeToCloudAsync() {
+        scope.launch(Dispatchers.IO) {
+            publishLocalPairingCodeToCloud()
+        }
+    }
+
+    private suspend fun publishLocalPairingCodeToCloud() {
+        val code = _localPairingCode.value
+        if (!AccountHelper.isValidPairingCode(code)) return
+        val account = repository.getUserAccount()
+        val cloudBase = cloudClient.resolveEffectiveCloudBaseUrl(account.cloudSyncUrl)
+        if (cloudBase.isBlank()) return
+
+        val pairChannel = SyncCrypto.derivePairingCodeChannelId(code)
+        val pairKey = SyncCrypto.derivePairingCodeKey(code)
+        val baseSnapshot = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
+        val pairingSnapshot = if (account.isSignedIn && account.syncChannelId.isNotBlank()) {
+            baseSnapshot.copy(
+                sharedAccountEmail = account.email,
+                sharedAccountDisplayName = account.displayName,
+                sharedChannelId = account.syncChannelId,
+                sharedSecretKeyBase64 = account.syncSecretKeyBase64,
+                sharedCloudSyncUrl = account.cloudSyncUrl
+            )
+        } else {
+            baseSnapshot.copy(sharedCloudSyncUrl = account.cloudSyncUrl)
+        }
+        val envelope = encryptSnapshot(pairingSnapshot, pairChannel, pairKey)
+        cloudClient.push(cloudBase, pairChannel, envelope)
     }
 
     fun refreshRegisteredChannels() {
@@ -163,7 +230,7 @@ class AccountSyncManager(
         val current = repository.getUserAccount()
         val updated = current.copy(cloudSyncUrl = normalized)
         repository.saveUserAccount(updated)
-        if (updated.isSignedIn && updated.syncChannelId.isNotBlank() && normalized.isNotBlank()) {
+        if (updated.isSignedIn && updated.syncChannelId.isNotBlank()) {
             syncNow(silent = false)
         }
         return Result.success(repository.getUserAccount())
@@ -190,9 +257,10 @@ class AccountSyncManager(
         val channelId = SyncCrypto.deriveEmailChannelId(trimmedEmail, password)
         val keyBytes = SyncCrypto.deriveEmailKey(trimmedEmail, password)
         val keyBase64 = SyncCrypto.encodeKeyBase64(keyBytes)
-        val effectiveCloudUrl = cloudClient.normalizeCloudBaseUrl(
+        val customCloudUrl = cloudClient.normalizeCloudBaseUrl(
             cloudSyncUrl.ifBlank { repository.getUserAccount().cloudSyncUrl }
         )
+        val effectiveCloudUrl = cloudClient.resolveEffectiveCloudBaseUrl(customCloudUrl)
 
         val account = UserAccount(
             isSignedIn = true,
@@ -203,7 +271,7 @@ class AccountSyncManager(
             signedInAt = System.currentTimeMillis(),
             syncChannelId = channelId,
             syncSecretKeyBase64 = keyBase64,
-            cloudSyncUrl = effectiveCloudUrl
+            cloudSyncUrl = customCloudUrl
         )
         repository.saveUserAccount(account)
         ensureCurrentDeviceEntry()
@@ -212,7 +280,7 @@ class AccountSyncManager(
         refreshLocalAddressLabel()
         onDataMerged()
 
-        return performSyncInternal(
+        val result = performSyncInternal(
             channelId = channelId,
             keyBytes = keyBytes,
             cloudUrl = effectiveCloudUrl,
@@ -220,6 +288,8 @@ class AccountSyncManager(
             requireAtLeastOneRemote = false,
             silent = false
         )
+        publishLocalPairingCodeToCloudAsync()
+        return result
     }
 
     suspend fun pairAndSyncWithCode(
@@ -235,17 +305,17 @@ class AccountSyncManager(
         val channelId = SyncCrypto.derivePairingCodeChannelId(formatted)
         val keyBytes = SyncCrypto.derivePairingCodeKey(formatted)
         val keyBase64 = SyncCrypto.encodeKeyBase64(keyBytes)
-        val effectiveCloudUrl = cloudClient.normalizeCloudBaseUrl(
+        val customCloudUrl = cloudClient.normalizeCloudBaseUrl(
             cloudSyncUrl.ifBlank { repository.getUserAccount().cloudSyncUrl }
         )
+        val effectiveCloudUrl = cloudClient.resolveEffectiveCloudBaseUrl(customCloudUrl)
 
         lanTransport.start()
         refreshLocalAddressLabel()
 
-        // If the user explicitly entered their own pairing code with no cloud URL, inform them
         val isOwnCode = AccountHelper.normalizePairingCode(formatted) ==
             AccountHelper.normalizePairingCode(_localPairingCode.value)
-        if (isOwnCode && effectiveCloudUrl.isBlank() && manualPeerAddress.isBlank()) {
+        if (isOwnCode && manualPeerAddress.isBlank()) {
             return Result.failure(
                 IllegalArgumentException(
                     "Bu kod bu cihaza ait ($formatted). Eşleştirmek için diğer cihazın ekranındaki 6 haneli kodu girin."
@@ -268,35 +338,77 @@ class AccountSyncManager(
 
         val outcome = syncResult.getOrThrow()
         val resolvedName = deviceName.trim().ifBlank {
-            outcome.peerNames.firstOrNull()?.let { "$it ile Eşleşti" }
-                ?: "Eşleştirilen Hesap ($formatted)"
+            outcome.sharedAccountDisplayName.ifBlank {
+                outcome.peerNames.firstOrNull()?.let { "$it ile Eşleşti" }
+                    ?: "Eşleştirilen Hesap ($formatted)"
+            }
         }
-        val previous = repository.getUserAccount()
-        val updatedAccount = if (previous.isSignedIn && previous.authMethod == AccountAuthMethod.EMAIL) {
-            previous.copy(
-                pairingCode = formatted,
-                cloudSyncUrl = effectiveCloudUrl.ifBlank { previous.cloudSyncUrl },
-                lastSyncedAt = System.currentTimeMillis(),
-                lastSyncSummary = outcome.summaryMessage
-            )
+        val adoptedChannelId = outcome.sharedChannelId.ifBlank { channelId }
+        val adoptedKeyBase64 = if (outcome.sharedChannelId.isNotBlank() &&
+            SyncCrypto.decodeKeyBase64(outcome.sharedSecretKeyBase64) != null
+        ) {
+            outcome.sharedSecretKeyBase64
         } else {
-            UserAccount(
-                isSignedIn = true,
-                authMethod = AccountAuthMethod.PAIRING_CODE,
-                displayName = resolvedName,
-                pairingCode = formatted,
-                signedInAt = System.currentTimeMillis(),
-                syncChannelId = channelId,
-                syncSecretKeyBase64 = keyBase64,
-                cloudSyncUrl = effectiveCloudUrl,
-                lastSyncedAt = System.currentTimeMillis(),
-                lastSyncSummary = outcome.summaryMessage
-            )
+            keyBase64
+        }
+        val adoptedCloudUrl = cloudClient.normalizeCloudBaseUrl(
+            customCloudUrl.ifBlank { outcome.sharedCloudSyncUrl }
+        )
+
+        val previous = repository.getUserAccount()
+        val updatedAccount = when {
+            outcome.sharedAccountEmail.isNotBlank() && adoptedChannelId == outcome.sharedChannelId -> {
+                // Host device was signed in with Email — adopt the shared Email channel so future auto-syncs match!
+                UserAccount(
+                    isSignedIn = true,
+                    authMethod = AccountAuthMethod.EMAIL,
+                    email = outcome.sharedAccountEmail,
+                    displayName = resolvedName,
+                    pairingCode = formatted,
+                    signedInAt = System.currentTimeMillis(),
+                    syncChannelId = adoptedChannelId,
+                    syncSecretKeyBase64 = adoptedKeyBase64,
+                    cloudSyncUrl = adoptedCloudUrl.ifBlank { previous.cloudSyncUrl },
+                    lastSyncedAt = System.currentTimeMillis(),
+                    lastSyncSummary = outcome.summaryMessage
+                )
+            }
+            previous.isSignedIn && previous.authMethod == AccountAuthMethod.EMAIL -> {
+                previous.copy(
+                    pairingCode = formatted,
+                    cloudSyncUrl = adoptedCloudUrl.ifBlank { previous.cloudSyncUrl },
+                    lastSyncedAt = System.currentTimeMillis(),
+                    lastSyncSummary = outcome.summaryMessage
+                )
+            }
+            else -> {
+                UserAccount(
+                    isSignedIn = true,
+                    authMethod = AccountAuthMethod.PAIRING_CODE,
+                    displayName = resolvedName,
+                    pairingCode = formatted,
+                    signedInAt = System.currentTimeMillis(),
+                    syncChannelId = adoptedChannelId,
+                    syncSecretKeyBase64 = adoptedKeyBase64,
+                    cloudSyncUrl = adoptedCloudUrl,
+                    lastSyncedAt = System.currentTimeMillis(),
+                    lastSyncSummary = outcome.summaryMessage
+                )
+            }
         }
         repository.saveUserAccount(updatedAccount)
         ensureCurrentDeviceEntry()
         refreshRegisteredChannels()
         onDataMerged()
+
+        // If we adopted a shared Email channel from the pairing reply, push merged state to that cloud channel too
+        if (adoptedChannelId != channelId) {
+            SyncCrypto.decodeKeyBase64(adoptedKeyBase64)?.let { adoptedKey ->
+                val resolvedCloud = cloudClient.resolveEffectiveCloudBaseUrl(updatedAccount.cloudSyncUrl)
+                val mergedSnap = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
+                cloudClient.push(resolvedCloud, adoptedChannelId, encryptSnapshot(mergedSnap, adoptedChannelId, adoptedKey))
+            }
+        }
 
         return Result.success(outcome)
     }
@@ -314,10 +426,11 @@ class AccountSyncManager(
         val keyBytes = SyncCrypto.decodeKeyBase64(account.syncSecretKeyBase64)
             ?: return Result.failure(IllegalStateException("Hesap anahtarı eksik, lütfen yeniden giriş yapın."))
 
+        val effectiveCloudUrl = cloudClient.resolveEffectiveCloudBaseUrl(account.cloudSyncUrl)
         return performSyncInternal(
             channelId = account.syncChannelId,
             keyBytes = keyBytes,
-            cloudUrl = account.cloudSyncUrl,
+            cloudUrl = effectiveCloudUrl,
             manualPeerAddress = manualPeerAddress,
             requireAtLeastOneRemote = false,
             silent = silent
@@ -350,22 +463,58 @@ class AccountSyncManager(
             var cloudError: String? = null
             var lanError: String? = null
             val syncedPeerNames = LinkedHashSet<String>()
+            var sharedAccountEmail = ""
+            var sharedAccountDisplayName = ""
+            var sharedChannelId = ""
+            var sharedSecretKeyBase64 = ""
+            var sharedCloudSyncUrl = ""
 
-            // 1. Pull from optional Cloud REST URL (Firebase Realtime DB) if configured
+            // 1. Pull from Cloud REST URL (built-in Falcon Firebase Realtime DB or custom URL)
             if (cloudUrl.isNotBlank()) {
                 val pullRes = cloudClient.pull(cloudUrl, channelId)
                 pullRes.onSuccess { remoteEnvelope ->
                     if (remoteEnvelope != null) {
                         val decrypted = decryptEnvelope(remoteEnvelope, keyBytes)
                         if (decrypted != null) {
+                            if (decrypted.sharedChannelId.isNotBlank() &&
+                                SyncCrypto.decodeKeyBase64(decrypted.sharedSecretKeyBase64) != null
+                            ) {
+                                sharedAccountEmail = decrypted.sharedAccountEmail
+                                sharedAccountDisplayName = decrypted.sharedAccountDisplayName
+                                sharedChannelId = decrypted.sharedChannelId
+                                sharedSecretKeyBase64 = decrypted.sharedSecretKeyBase64
+                            }
+                            if (decrypted.sharedCloudSyncUrl.isNotBlank()) {
+                                sharedCloudSyncUrl = decrypted.sharedCloudSyncUrl
+                            }
                             localSnapshot = SyncMerger.merge(localSnapshot, decrypted, localDeviceId)
+                            val peerId = remoteEnvelope.senderDeviceId.ifBlank { decrypted.deviceId }
+                            val peerName = remoteEnvelope.senderDeviceName.ifBlank { decrypted.deviceName }.ifBlank { "Falcon TV" }
+                            val peerType = remoteEnvelope.senderDeviceType.ifBlank { decrypted.deviceType }.ifBlank { "Android" }
+                            if (peerId.isNotBlank() && peerId != localDeviceId) {
+                                val updatedDevices = localSnapshot.pairedDevices.toMutableList()
+                                updatedDevices.removeAll { it.id == peerId }
+                                updatedDevices.add(
+                                    PairedDevice(
+                                        id = peerId,
+                                        name = peerName,
+                                        deviceType = peerType,
+                                        pairingCode = repository.getUserAccount().pairingCode,
+                                        pairedAt = System.currentTimeMillis(),
+                                        isCurrentDevice = false,
+                                        lastSyncedAt = System.currentTimeMillis()
+                                    )
+                                )
+                                localSnapshot = localSnapshot.copy(pairedDevices = updatedDevices)
+                                syncedPeerNames.add(peerName)
+                            }
                             repository.applyMergedSyncSnapshot(localSnapshot)
                             syncedViaCloud = true
                         } else {
                             cloudError = "Bulut verisinin şifresi çözülemedi (şifre veya kod farklı)."
                         }
-                    } else {
-                        // Cloud bucket is reachable and empty; we will push local state below
+                    } else if (!requireAtLeastOneRemote) {
+                        // Cloud bucket is reachable and empty for a new email account; we will push local state below
                         syncedViaCloud = true
                     }
                 }.onFailure { err ->
@@ -375,6 +524,7 @@ class AccountSyncManager(
 
             // 2. Discover & exchange with LAN peers on the same Wi-Fi
             val peerTargets = LinkedHashMap<String, Pair<String, Int>>() // "host:port" -> (host, port)
+            val mismatchedDevices = LinkedHashMap<String, DiscoveredLanDevice>()
 
             // 2a. Optional manual IP:port
             LanSyncTransport.parseManualHostAndPort(manualPeerAddress)?.let { (h, p) ->
@@ -389,12 +539,28 @@ class AccountSyncManager(
                     peerTargets["${dev.lastHost}:$port"] = dev.lastHost to port
                 }
 
-            // 2c. Live UDP broadcast discovery (acquires temporary Wifi MulticastLock if permitted)
+            // 2c. Live UDP broadcast discovery (fast check on same Wi-Fi)
+            val udpTimeoutMs = if (syncedViaCloud) 700L else 1_500L
             val discoveredPeers = withMulticastLock {
-                lanTransport.discoverPeers(channelId, timeoutMs = 1_900L)
+                lanTransport.discoverPeers(channelId, timeoutMs = udpTimeoutMs)
             }
             discoveredPeers.forEach { peer ->
                 peerTargets["${peer.host}:${peer.port}"] = peer.host to peer.port
+            }
+
+            // 2d. Fast parallel TCP /24 subnet scan fallback when Cloud did not sync and UDP found no peers
+            if (!syncedViaCloud && discoveredPeers.isEmpty() && manualPeerAddress.isBlank()) {
+                if (!silent) {
+                    _syncStatus.value = SyncStatusState.Syncing("Wi-Fi ağı taranıyor (TCP tarama)...")
+                }
+                val scannedDevices = lanTransport.scanSubnetForPeers(channelId)
+                for (dev in scannedDevices) {
+                    if (dev.matchesChannel) {
+                        peerTargets["${dev.host}:${dev.port}"] = dev.host to dev.port
+                    } else {
+                        mismatchedDevices[dev.deviceId] = dev
+                    }
+                }
             }
 
             for ((_, hostPort) in peerTargets) {
@@ -404,6 +570,17 @@ class AccountSyncManager(
                 exchangeRes.onSuccess { peerEnvelope ->
                     val remoteSnap = decryptEnvelope(peerEnvelope, keyBytes)
                     if (remoteSnap != null) {
+                        if (remoteSnap.sharedChannelId.isNotBlank() &&
+                            SyncCrypto.decodeKeyBase64(remoteSnap.sharedSecretKeyBase64) != null
+                        ) {
+                            sharedAccountEmail = remoteSnap.sharedAccountEmail
+                            sharedAccountDisplayName = remoteSnap.sharedAccountDisplayName
+                            sharedChannelId = remoteSnap.sharedChannelId
+                            sharedSecretKeyBase64 = remoteSnap.sharedSecretKeyBase64
+                        }
+                        if (remoteSnap.sharedCloudSyncUrl.isNotBlank()) {
+                            sharedCloudSyncUrl = remoteSnap.sharedCloudSyncUrl
+                        }
                         localSnapshot = SyncMerger.merge(localSnapshot, remoteSnap, localDeviceId)
                         // Record peer device with its live LAN host/port
                         val peerId = peerEnvelope.senderDeviceId.ifBlank { remoteSnap.deviceId }
@@ -439,18 +616,24 @@ class AccountSyncManager(
                 }
             }
 
-            // 3. Push merged state back to optional Cloud REST URL
-            if (cloudUrl.isNotBlank() && cloudError == null) {
+            // 3. Push merged state back to Cloud REST URL (skip pushing if pairing code wasn't found anywhere)
+            val effectivePushCloudUrl = cloudUrl.ifBlank { sharedCloudSyncUrl }
+            val shouldPushToCloud = !requireAtLeastOneRemote || syncedViaCloud || syncedViaLan
+            if (shouldPushToCloud && effectivePushCloudUrl.isNotBlank() && cloudError == null) {
                 val pushEnvelope = encryptSnapshot(localSnapshot, channelId, keyBytes)
-                cloudClient.push(cloudUrl, channelId, pushEnvelope)
+                cloudClient.push(effectivePushCloudUrl, channelId, pushEnvelope)
                     .onSuccess { syncedViaCloud = true }
                     .onFailure { err -> cloudError = err.message }
             }
 
+            val mismatchedHint = mismatchedDevices.values.firstOrNull()?.let { dev ->
+                "Wi-Fi'de '${dev.deviceName}' (${dev.host}) bulundu ancak farklı e-posta/şifre ile bağlı veya henüz oturum açılmamış."
+            }
+
             if (requireAtLeastOneRemote && !syncedViaLan && !syncedViaCloud) {
-                val detail = lanError ?: cloudError ?: (
-                    "Aynı Wi-Fi ağında bu koda sahip açık Falcon TV cihazı bulunamadı. " +
-                        "Diğer cihazda Falcon TV'yi açık tutup aynı Wi-Fi'ye bağlayın " +
+                val detail = lanError ?: mismatchedHint ?: cloudError ?: (
+                    "Aynı Wi-Fi ağında bu koda sahip açık Falcon TV (v4.4+) cihazı bulunamadı. " +
+                        "Diğer cihazda güncel Falcon TV'yi açık tutup aynı Wi-Fi'ye bağlayın " +
                         "(veya diğer cihazın IP adresini / Bulut URL'sini girin)."
                     )
                 if (!silent) _syncStatus.value = SyncStatusState.Error(detail)
@@ -470,6 +653,12 @@ class AccountSyncManager(
                     "Wi-Fi eşitlendi (${syncedPeerNames.joinToString(", ").ifBlank { "Cihaz" }}) • $stats"
                 syncedViaCloud ->
                     "Bulut eşitlendi • $stats"
+                mismatchedHint != null ->
+                    mismatchedHint
+                cloudError != null ->
+                    "Bulut hatası: $cloudError"
+                effectivePushCloudUrl.isBlank() ->
+                    "Aynı Wi-Fi'de başka açık Falcon TV bulunamadı ve Bulut URL tanımlı değil. Diğer cihazda da güncel Falcon TV'yi açıp aynı e-posta/şifre ile giriş yapın."
                 else ->
                     "Yerel oturum aktif. Diğer cihaz aynı Wi-Fi'de açıldığında otomatik eşitlenecek."
             }
@@ -495,19 +684,24 @@ class AccountSyncManager(
                 watchProgressCount = finalSnapshot.watchProgress.size,
                 customSitesCount = finalSnapshot.customSiteProviders.size,
                 peerNames = syncedPeerNames.toList(),
-                summaryMessage = summary
+                summaryMessage = summary,
+                sharedAccountEmail = sharedAccountEmail,
+                sharedAccountDisplayName = sharedAccountDisplayName,
+                sharedChannelId = sharedChannelId,
+                sharedSecretKeyBase64 = sharedSecretKeyBase64,
+                sharedCloudSyncUrl = sharedCloudSyncUrl
             )
 
             if (!silent || syncedViaLan || syncedViaCloud) {
-                _syncStatus.value = if (syncedViaLan || syncedViaCloud) {
-                    SyncStatusState.Success(
+                _syncStatus.value = when {
+                    syncedViaLan || syncedViaCloud -> SyncStatusState.Success(
                         summary = summary,
                         syncedAt = now,
                         viaLan = syncedViaLan,
                         viaCloud = syncedViaCloud
                     )
-                } else {
-                    SyncStatusState.Info(summary)
+                    cloudError != null || mismatchedHint != null -> SyncStatusState.Error(summary)
+                    else -> SyncStatusState.Info(summary)
                 }
             }
 
@@ -597,7 +791,21 @@ class AccountSyncManager(
             onDataMerged()
         }
 
-        return encryptSnapshot(merged, entry.channelId, entry.secretKey)
+        // If this host device is already signed in with Email or Cloud Sync, hand off the shared channel
+        // inside the AES-256-GCM encrypted pairing reply so both devices remain on the exact same channel.
+        val replySnapshot = if (entry.isPairingListener && currentAccount.isSignedIn && currentAccount.syncChannelId.isNotBlank()) {
+            merged.copy(
+                sharedAccountEmail = currentAccount.email,
+                sharedAccountDisplayName = currentAccount.displayName,
+                sharedChannelId = currentAccount.syncChannelId,
+                sharedSecretKeyBase64 = currentAccount.syncSecretKeyBase64,
+                sharedCloudSyncUrl = currentAccount.cloudSyncUrl
+            )
+        } else {
+            merged.copy(sharedCloudSyncUrl = currentAccount.cloudSyncUrl)
+        }
+
+        return encryptSnapshot(replySnapshot, entry.channelId, entry.secretKey)
     }
 
     private fun encryptSnapshot(

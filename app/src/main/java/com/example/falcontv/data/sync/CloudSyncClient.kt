@@ -35,6 +35,11 @@ class CloudSyncClient(
         return withScheme
     }
 
+    fun resolveEffectiveCloudBaseUrl(customUrl: String): String {
+        val normalized = normalizeCloudBaseUrl(customUrl)
+        return normalized.ifBlank { DEFAULT_CLOUD_SYNC_URL }
+    }
+
     fun buildChannelEndpointUrl(rawBaseUrl: String, channelId: String): String? {
         val normalized = normalizeCloudBaseUrl(rawBaseUrl)
         if (normalized.isBlank() || channelId.isBlank()) return null
@@ -110,7 +115,30 @@ class CloudSyncClient(
         }
     }
 
+    suspend fun delete(
+        rawBaseUrl: String,
+        channelId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val endpoint = buildChannelEndpointUrl(rawBaseUrl, channelId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Geçersiz bulut eşitleme adresi."))
+
+        val req = Request.Builder()
+            .url(endpoint)
+            .delete()
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 404) {
+                    throw IllegalStateException("Bulut temizleme başarısız (HTTP ${resp.code}).")
+                }
+            }
+        }
+    }
+
     companion object {
+        const val DEFAULT_CLOUD_SYNC_URL =
+            "https://falcontv-e53b1-default-rtdb.europe-west1.firebasedatabase.app"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
