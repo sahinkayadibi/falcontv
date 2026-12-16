@@ -9,6 +9,7 @@ import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DownloadedItem
+import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.PlaybackSettings
@@ -17,9 +18,11 @@ import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.UserAccount
+import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
+import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.sync.SyncSnapshot
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
 import com.example.falcontv.data.scraper.InatBoxScraper
@@ -137,10 +140,12 @@ class MediaRepository(
 
     fun getDiziboxProvider(): SiteProvider =
         getManagedSiteProviders().firstOrNull {
-            !isInatBoxProvider(it) && (
+            val resolved = resolveProviderUrl(it).lowercase(Locale.ROOT)
+            val isModernDdizibox = resolved.contains("ddizibox") || it.name.lowercase(Locale.ROOT).contains("ddizibox")
+            !isInatBoxProvider(it) && !isModernDdizibox && (
                 it.name.equals("Dizibox", ignoreCase = true) ||
                     (it.name.contains("dizibox", ignoreCase = true) && !it.name.contains("diziboxen", ignoreCase = true)) ||
-                    (resolveProviderUrl(it).contains("dizibox", ignoreCase = true) && !resolveProviderUrl(it).contains("diziboxen", ignoreCase = true))
+                    (resolved.contains("dizibox") && !resolved.contains("diziboxen"))
                 )
         } ?: getDefaultSiteProviders().firstOrNull { it.name.equals("Dizibox", ignoreCase = true) }
             ?: SiteProvider(
@@ -798,11 +803,23 @@ class MediaRepository(
             customSiteProviders = getCustomSiteProviders(),
             domainOverrides = getDomainOverrides(),
             nameOverrides = getNameOverrides(),
-            pairedDevices = getPairedDevices()
+            pairedDevices = getPairedDevices(),
+            userM3uPlaylists = getUserM3uPlaylistsForSync(),
+            userM3uPlaylistsDeletedAt = getLongMap("user_m3u_deleted_ts_v1")
         )
     }
 
     fun applyMergedSyncSnapshot(merged: SyncSnapshot) = synchronized(syncStorageLock) {
+        val mergedPlaylists = merged.userM3uPlaylists.orEmpty()
+        val existingById = getUserM3uPlaylists().associateBy { it.id }
+        val restoredPlaylists = mergedPlaylists.map { incoming ->
+            val existing = existingById[incoming.id]
+            if (incoming.rawContent.isBlank() && existing != null && existing.rawContent.isNotBlank()) {
+                incoming.copy(rawContent = existing.rawContent)
+            } else {
+                incoming
+            }
+        }
         prefs.edit()
             .putString("favorites_items_list", gson.toJson(merged.favorites))
             .putString("favorites_added_ts_v1", gson.toJson(merged.favoriteAddedAt))
@@ -813,12 +830,177 @@ class MediaRepository(
             .putString("watch_progress_list_v1", gson.toJson(merged.watchProgress))
             .putString("watch_progress_deleted_ts_v1", gson.toJson(merged.watchProgressDeletedAt))
             .putString("paired_devices_list_v1", gson.toJson(merged.pairedDevices))
+            .putString("user_m3u_playlists_v1", gson.toJson(restoredPlaylists))
+            .putString("user_m3u_deleted_ts_v1", gson.toJson(merged.userM3uPlaylistsDeletedAt.orEmpty()))
             .putLong("sync_local_updated_at_v1", merged.updatedAt)
             .apply()
+
+        // Ensure local/inline M3U playlists synced from another device immediately populate cached channels
+        restoredPlaylists.forEach { playlist ->
+            if (!playlist.isRemoteUrl && playlist.rawContent.isNotBlank() && getCachedM3uChannels(playlist.id).isEmpty()) {
+                val parsed = M3uPlaylistParser.parse(playlist.rawContent, playlist.id, playlist.name)
+                if (parsed.isNotEmpty()) {
+                    saveCachedM3uChannels(playlist.id, parsed)
+                }
+            }
+        }
 
         saveCustomSiteProviders(merged.customSiteProviders)
         saveDomainOverrides(merged.domainOverrides)
         saveNameOverrides(merged.nameOverrides)
+    }
+
+    // --- PERSONAL M3U / M3U8 LIVE TV PLAYLISTS ---
+
+    fun getUserM3uPlaylists(): List<UserM3uPlaylist> = synchronized(syncStorageLock) {
+        val json = prefs.getString("user_m3u_playlists_v1", null) ?: return@synchronized emptyList()
+        try {
+            val type = object : TypeToken<List<UserM3uPlaylist>>() {}.type
+            (gson.fromJson<List<UserM3uPlaylist>>(json, type) ?: emptyList())
+                .sortedByDescending { it.addedAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun getUserM3uPlaylistsForSync(): List<UserM3uPlaylist> {
+        // Keep remote URLs intact; cap inline raw M3U text at 150 KB per playlist so cloud envelopes stay compact
+        return getUserM3uPlaylists().map { playlist ->
+            when {
+                playlist.isRemoteUrl -> playlist.copy(rawContent = "")
+                playlist.rawContent.length > 150_000 -> playlist.copy(rawContent = "")
+                else -> playlist
+            }
+        }
+    }
+
+    fun saveUserM3uPlaylist(
+        playlist: UserM3uPlaylist,
+        parsedChannels: List<LiveTvChannel>
+    ): UserM3uPlaylist = synchronized(syncStorageLock) {
+        val now = System.currentTimeMillis()
+        val finalPlaylist = playlist.copy(
+            channelCount = parsedChannels.size,
+            lastUpdatedAt = now
+        )
+        val current = getUserM3uPlaylists().toMutableList()
+        val normUrl = finalPlaylist.sourceUrl.trim().lowercase(Locale.ROOT)
+        current.removeAll {
+            it.id == finalPlaylist.id ||
+                (normUrl.isNotBlank() && it.sourceUrl.trim().lowercase(Locale.ROOT) == normUrl)
+        }
+        current.add(0, finalPlaylist)
+
+        val deletedMap = getLongMap("user_m3u_deleted_ts_v1")
+        deletedMap.remove(finalPlaylist.id)
+        if (normUrl.isNotBlank()) deletedMap.remove("url:$normUrl")
+
+        prefs.edit()
+            .putString("user_m3u_playlists_v1", gson.toJson(current))
+            .putString("user_m3u_deleted_ts_v1", gson.toJson(deletedMap))
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
+
+        saveCachedM3uChannels(finalPlaylist.id, parsedChannels)
+        finalPlaylist
+    }
+
+    fun setUserM3uPlaylistEnabled(playlistId: String, enabled: Boolean) = synchronized(syncStorageLock) {
+        val now = System.currentTimeMillis()
+        val updated = getUserM3uPlaylists().map {
+            if (it.id == playlistId) it.copy(enabled = enabled, lastUpdatedAt = now) else it
+        }
+        prefs.edit()
+            .putString("user_m3u_playlists_v1", gson.toJson(updated))
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
+    }
+
+    fun removeUserM3uPlaylist(playlistId: String) = synchronized(syncStorageLock) {
+        val now = System.currentTimeMillis()
+        val current = getUserM3uPlaylists()
+        val target = current.firstOrNull { it.id == playlistId }
+        val updated = current.filterNot { it.id == playlistId }
+
+        val deletedMap = getLongMap("user_m3u_deleted_ts_v1")
+        deletedMap[playlistId] = now
+        val normUrl = target?.sourceUrl?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (normUrl.isNotBlank()) {
+            deletedMap["url:$normUrl"] = now
+        }
+
+        prefs.edit()
+            .putString("user_m3u_playlists_v1", gson.toJson(updated))
+            .putString("user_m3u_deleted_ts_v1", gson.toJson(deletedMap))
+            .remove("user_m3u_channels_${playlistId}")
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
+    }
+
+    fun getCachedM3uChannels(playlistId: String): List<LiveTvChannel> {
+        val json = prefs.getString("user_m3u_channels_${playlistId}", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<LiveTvChannel>>() {}.type
+            gson.fromJson<List<LiveTvChannel>>(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCachedM3uChannels(playlistId: String, channels: List<LiveTvChannel>) {
+        prefs.edit()
+            .putString("user_m3u_channels_${playlistId}", gson.toJson(channels))
+            .apply()
+    }
+
+    fun getAllEnabledM3uChannels(): List<LiveTvChannel> {
+        val playlists = getUserM3uPlaylists().filter { it.enabled }
+        val result = ArrayList<LiveTvChannel>()
+        for (playlist in playlists) {
+            val cached = getCachedM3uChannels(playlist.id)
+            if (cached.isNotEmpty()) {
+                result.addAll(cached)
+            } else if (!playlist.isRemoteUrl && playlist.rawContent.isNotBlank()) {
+                val parsed = M3uPlaylistParser.parse(playlist.rawContent, playlist.id, playlist.name)
+                if (parsed.isNotEmpty()) {
+                    saveCachedM3uChannels(playlist.id, parsed)
+                    result.addAll(parsed)
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun fetchM3uPlaylistFromUrl(rawUrl: String): Result<String> = withContext(Dispatchers.IO) {
+        val trimmed = rawUrl.trim()
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val parsedUrl = withScheme.toHttpUrlOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("Geçerli bir M3U / M3U8 URL adresi girin."))
+
+        val req = Request.Builder()
+            .url(parsedUrl)
+            .header("User-Agent", "FalconTV/5.5 (Android; IPTV)")
+            .header("Accept", "*/*")
+            .build()
+
+        runCatching {
+            client.executeCancellable(req).use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("M3U adresi indirilemedi (HTTP ${resp.code}).")
+                }
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) {
+                    throw IllegalStateException("M3U listesi boş döndü.")
+                }
+                body
+            }
+        }
     }
 
     // --- PLAYBACK SETTINGS (OYNATMA AYARLARI) ---

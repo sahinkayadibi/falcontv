@@ -413,7 +413,10 @@ fun AccountSheet(
                         label = { Text("E-posta adresi") },
                         placeholder = { Text("ornek@mail.com") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            autoCorrectEnabled = false
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -427,7 +430,10 @@ fun AccountSheet(
                         label = { Text("Şifre") },
                         singleLine = true,
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
                         trailingIcon = {
                             IconButton(onClick = { passwordVisible = !passwordVisible }) {
                                 Icon(
@@ -569,13 +575,22 @@ fun AccountSheet(
 
                     OutlinedTextField(
                         value = pairingCodeInput,
-                        onValueChange = {
-                            pairingCodeInput = it.uppercase().take(7)
+                        onValueChange = { raw ->
+                            pairingCodeInput = raw
+                                .replace('İ', 'I')
+                                .replace('ı', 'I')
+                                .uppercase(Locale.ROOT)
+                                .filter { ch -> ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' || ch == ' ' }
+                                .take(9)
                             feedbackError = null
                         },
                         label = { Text("Diğer Cihazın Eşleştirme Kodu (6 karakter)") },
                         placeholder = { Text("ABC-123") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            autoCorrectEnabled = false
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )

@@ -42,6 +42,7 @@ import com.example.falcontv.ui.screens.AccountSheet
 import com.example.falcontv.ui.screens.AppSettingsSheet
 import com.example.falcontv.ui.screens.AppUpdateDialog
 import com.example.falcontv.ui.screens.HomeScreen
+import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
@@ -57,7 +58,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         UpdateNotificationHelper.ensureNotificationChannel(this)
         handleUpdateLaunchIntent(intent)
@@ -70,6 +70,16 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+    }
+
+    override fun onPause() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        super.onStop()
     }
 
     @SuppressLint("RestrictedApi")
@@ -144,6 +154,9 @@ fun FalconTvApp(
     val pendingQualityUpgrade by viewModel.pendingQualityUpgrade.collectAsState()
     val appUpdateState by viewModel.appUpdateState.collectAsState()
     val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
+    val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
+    val isLoadingM3uPlaylist by viewModel.isLoadingM3uPlaylist.collectAsState()
+    val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
     var showSplashOverlay by rememberSaveable {
@@ -222,6 +235,7 @@ fun FalconTvApp(
             isProviderManagerVisible ||
             isSourceDialogVisible ||
             accountDialogMode != null ||
+            showM3uManagerSheet ||
             playbackSettingsSection != null ||
             appSettingsSection != null ||
             isExtracting
@@ -366,6 +380,7 @@ fun FalconTvApp(
                 resolveDisplayHost = { provider -> viewModel.resolveProviderDisplayHost(provider) },
                 resolveFullUrl = { provider -> viewModel.resolveProviderFullUrl(provider) },
                 hasDomainOverride = { provider -> viewModel.hasProviderDomainOverride(provider) },
+                onSelectAllProviders = { viewModel.clearActiveProvider() },
                 onSelectProvider = { provider -> viewModel.selectProvider(provider) },
                 onToggleEnabled = { provider, enabled -> viewModel.setProviderEnabled(provider, enabled) },
                 onUpdateDomain = { provider, input, newName ->
@@ -478,6 +493,30 @@ fun FalconTvApp(
                 },
                 onSignOut = { viewModel.signOutAccount() },
                 onDismiss = { viewModel.showAccountDialog(null) }
+            )
+        }
+
+        // Kişisel M3U / M3U8 Canlı TV Liste Yöneticisi
+        if (showM3uManagerSheet) {
+            M3uPlaylistManagerSheet(
+                playlists = userM3uPlaylists,
+                isLoading = isLoadingM3uPlaylist,
+                onAddFromUrl = { name, url, onDone ->
+                    viewModel.addM3uPlaylistFromUrl(name, url, onDone)
+                },
+                onAddFromContent = { name, content, onDone ->
+                    viewModel.addM3uPlaylistFromContent(name, content, onDone)
+                },
+                onRefreshPlaylist = { id, onDone ->
+                    viewModel.refreshM3uPlaylist(id, onDone)
+                },
+                onToggleEnabled = { id, enabled ->
+                    viewModel.toggleM3uPlaylistEnabled(id, enabled)
+                },
+                onDeletePlaylist = { id ->
+                    viewModel.removeM3uPlaylist(id)
+                },
+                onDismiss = { viewModel.setShowM3uManagerSheet(false) }
             )
         }
 

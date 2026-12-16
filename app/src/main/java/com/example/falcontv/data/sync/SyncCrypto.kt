@@ -8,19 +8,23 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Pure JVM/Android (API 24+) end-to-end encryption & deterministic channel derivation
+ * Pure JVM/Android (API 24+ / Fire OS 5+) end-to-end encryption & deterministic channel derivation
  * for Falcon TV cross-device sync (Email+Password or Pairing Code).
+ *
+ * Uses a self-contained RFC 2898 PBKDF2-HMAC-SHA256 implementation built on [Mac] ("HmacSHA256",
+ * available since Android API 1) instead of `SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")`
+ * which is missing on Android 7.x / Amazon Fire OS 6 (API 24-25). Produces bit-for-bit identical
+ * 256-bit keys across every Android, Fire TV, and JVM version.
  */
 object SyncCrypto {
 
     private const val PBKDF2_ITERATIONS = 15_000
-    private const val KEY_LENGTH_BITS = 256
+    private const val KEY_LENGTH_BYTES = 32
     private const val GCM_IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
 
@@ -35,7 +39,7 @@ object SyncCrypto {
     fun deriveEmailKey(email: String, password: String): ByteArray {
         val normEmail = email.trim().lowercase(Locale.ROOT)
         val normPass = password.trim()
-        return pbkdf2(
+        return pbkdf2HmacSha256(
             secret = normPass,
             salt = "falcon_tv_email_key_v1:$normEmail"
         )
@@ -48,7 +52,7 @@ object SyncCrypto {
 
     fun derivePairingCodeKey(rawCode: String): ByteArray {
         val norm = AccountHelper.normalizePairingCode(rawCode)
-        return pbkdf2(
+        return pbkdf2HmacSha256(
             secret = norm,
             salt = "falcon_tv_pair_key_v1:$norm"
         )
@@ -59,11 +63,11 @@ object SyncCrypto {
     fun decodeKeyBase64(base64: String): ByteArray? {
         if (base64.isBlank()) return null
         val decoded = base64.trim().decodeBase64()?.toByteArray() ?: return null
-        return if (decoded.size == 32) decoded else null
+        return if (decoded.size == KEY_LENGTH_BYTES) decoded else null
     }
 
     fun encrypt(plainText: String, keyBytes: ByteArray): Pair<String, String> {
-        require(keyBytes.size == 32) { "AES-256 key must be 32 bytes" }
+        require(keyBytes.size == KEY_LENGTH_BYTES) { "AES-256 key must be 32 bytes" }
         val iv = ByteArray(GCM_IV_BYTES)
         secureRandom.nextBytes(iv)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -75,7 +79,7 @@ object SyncCrypto {
     }
 
     fun decrypt(ivBase64: String, cipherTextBase64: String, keyBytes: ByteArray): String {
-        require(keyBytes.size == 32) { "AES-256 key must be 32 bytes" }
+        require(keyBytes.size == KEY_LENGTH_BYTES) { "AES-256 key must be 32 bytes" }
         val iv = ivBase64.trim().decodeBase64()?.toByteArray()
             ?: throw IllegalArgumentException("Invalid IV encoding")
         val cipherBytes = cipherTextBase64.trim().decodeBase64()?.toByteArray()
@@ -88,21 +92,46 @@ object SyncCrypto {
         return String(plainBytes, StandardCharsets.UTF_8)
     }
 
-    private fun pbkdf2(secret: String, salt: String): ByteArray {
-        val spec = PBEKeySpec(
-            secret.toCharArray(),
-            salt.toByteArray(StandardCharsets.UTF_8),
-            PBKDF2_ITERATIONS,
-            KEY_LENGTH_BITS
-        )
-        return try {
-            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        } catch (_: Exception) {
-            // Fallback for any rare JVM without PBKDF2WithHmacSHA256
-            sha256Bytes("$salt:$secret")
-        } finally {
-            spec.clearPassword()
+    /**
+     * RFC 2898 PBKDF2-HMAC-SHA256 using JCA [Mac] ("HmacSHA256"), guaranteed identical on API 24+,
+     * Amazon Fire OS 6 (API 25), and Android 8+ (API 26+).
+     */
+    internal fun pbkdf2HmacSha256(
+        secret: String,
+        salt: String,
+        iterations: Int = PBKDF2_ITERATIONS,
+        dkLenBytes: Int = KEY_LENGTH_BYTES
+    ): ByteArray {
+        val passwordBytes = secret.toByteArray(StandardCharsets.UTF_8)
+        val saltBytes = salt.toByteArray(StandardCharsets.UTF_8)
+        val mac = Mac.getInstance("HmacSHA256")
+        // JCA SecretKeySpec forbids empty byte arrays; RFC 2104 pads empty keys to zero-filled block.
+        val keyMaterial = if (passwordBytes.isEmpty()) ByteArray(1) else passwordBytes
+        mac.init(SecretKeySpec(keyMaterial, "HmacSHA256"))
+
+        val hLen = mac.macLength
+        val blockCount = (dkLenBytes + hLen - 1) / hLen
+        val derivedKey = ByteArray(blockCount * hLen)
+        val saltPlusIndex = ByteArray(saltBytes.size + 4)
+        System.arraycopy(saltBytes, 0, saltPlusIndex, 0, saltBytes.size)
+
+        for (block in 1..blockCount) {
+            saltPlusIndex[saltBytes.size] = (block ushr 24).toByte()
+            saltPlusIndex[saltBytes.size + 1] = (block ushr 16).toByte()
+            saltPlusIndex[saltBytes.size + 2] = (block ushr 8).toByte()
+            saltPlusIndex[saltBytes.size + 3] = block.toByte()
+
+            var u = mac.doFinal(saltPlusIndex)
+            val t = u.copyOf()
+            repeat(iterations - 1) {
+                u = mac.doFinal(u)
+                for (j in t.indices) {
+                    t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
+                }
+            }
+            System.arraycopy(t, 0, derivedKey, (block - 1) * hLen, hLen)
         }
+        return if (derivedKey.size == dkLenBytes) derivedKey else derivedKey.copyOf(dkLenBytes)
     }
 
     private fun sha256Bytes(input: String): ByteArray {

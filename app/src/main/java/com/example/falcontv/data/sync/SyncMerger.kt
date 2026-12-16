@@ -3,6 +3,7 @@ package com.example.falcontv.data.sync
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.SiteDomainHelper
@@ -83,6 +84,13 @@ object SyncMerger {
             localDeviceId = localDeviceId
         )
 
+        val (mergedM3uPlaylists, mergedM3uDeleted) = mergeUserM3uPlaylists(
+            localList = local.userM3uPlaylists.orEmpty(),
+            localDeleted = local.userM3uPlaylistsDeletedAt.orEmpty(),
+            remoteList = remote.userM3uPlaylists.orEmpty(),
+            remoteDeleted = remote.userM3uPlaylistsDeletedAt.orEmpty()
+        )
+
         return SyncSnapshot(
             schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
             deviceId = localDeviceId.ifBlank { local.deviceId },
@@ -100,7 +108,9 @@ object SyncMerger {
             customSiteProviders = mergedCustomSites,
             domainOverrides = mergedDomainOverrides,
             nameOverrides = mergedNameOverrides,
-            pairedDevices = mergedDevices
+            pairedDevices = mergedDevices,
+            userM3uPlaylists = mergedM3uPlaylists,
+            userM3uPlaylistsDeletedAt = trimTombstones(mergedM3uDeleted)
         )
     }
 
@@ -323,6 +333,55 @@ object SyncMerger {
                     .thenByDescending { it.lastSyncedAt }
                     .thenByDescending { it.pairedAt }
             )
+    }
+
+    private fun mergeUserM3uPlaylists(
+        localList: List<UserM3uPlaylist>,
+        localDeleted: Map<String, Long>,
+        remoteList: List<UserM3uPlaylist>,
+        remoteDeleted: Map<String, Long>
+    ): Pair<List<UserM3uPlaylist>, Map<String, Long>> {
+        val mergedDeleted = HashMap<String, Long>()
+        (localDeleted.keys + remoteDeleted.keys).forEach { key ->
+            val maxTs = maxOf(localDeleted[key] ?: 0L, remoteDeleted[key] ?: 0L)
+            if (maxTs > 0L) mergedDeleted[key] = maxTs
+        }
+
+        val byKey = LinkedHashMap<String, UserM3uPlaylist>()
+
+        fun keyFor(p: UserM3uPlaylist): String {
+            val urlKey = p.sourceUrl.trim().lowercase(Locale.ROOT)
+            return if (urlKey.isNotBlank()) "url:$urlKey" else "id:${p.id}"
+        }
+
+        fun consider(playlist: UserM3uPlaylist) {
+            if (playlist.id.isBlank()) return
+            val key = keyFor(playlist)
+            val ts = maxOf(playlist.lastUpdatedAt, playlist.addedAt)
+            val delTs = maxOf(mergedDeleted[playlist.id] ?: 0L, mergedDeleted[key] ?: 0L)
+            if (delTs > ts) return
+
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = playlist
+            } else {
+                val existingTs = maxOf(existing.lastUpdatedAt, existing.addedAt)
+                val incomingWins = ts > existingTs
+                val primary = if (incomingWins) playlist else existing
+                val fallback = if (incomingWins) existing else playlist
+                byKey[key] = primary.copy(
+                    rawContent = primary.rawContent.ifBlank { fallback.rawContent },
+                    channelCount = if (primary.channelCount > 0) primary.channelCount else fallback.channelCount
+                )
+            }
+        }
+
+        localList.forEach(::consider)
+        remoteList.forEach(::consider)
+
+        val sorted = byKey.values
+            .sortedByDescending { it.addedAt }
+        return sorted to mergedDeleted
     }
 
     private fun trimTombstones(map: Map<String, Long>): Map<String, Long> {

@@ -1201,4 +1201,144 @@ class SiteProviderScraperTest {
         val m3u8 = scraper.parseVideoPlaysTokenResponse(tokenJson, "https://videoplays.cfd", "37")
         assertEquals("https://storagedomain.cfd/37/master.m3u8?token=abc.def.ghi", m3u8)
     }
+
+    @Test
+    fun ddiziboxSearchJsonHtmlDiscoveryEchoDetectionAndFragmentSeasonsWorkCleanly() {
+        // 1. /ara/oneri JSON API (Kız Babası) + skips people array
+        val oneriJson = """
+            {
+              "mode": "exact",
+              "primary": "series",
+              "counts": {"movies": 0, "series": 1, "anime": 0, "people": 1},
+              "movies": [],
+              "series": [
+                {
+                  "id": 1978,
+                  "type": "series",
+                  "title": "Kız Babası",
+                  "url": "https://ddizibox.icu/dizi/kiz-babasi",
+                  "poster": "https://ddizibox.icu/storage/tmdb/posters/w780/poster.webp",
+                  "year": 2025,
+                  "badge": "Dizi"
+                }
+              ],
+              "anime": [],
+              "people": [
+                {
+                  "id": 99,
+                  "title": "Some Actor",
+                  "url": "https://ddizibox.icu/oyuncu/some-actor"
+                }
+              ]
+            }
+        """.trimIndent()
+        val jsonItems = scraper.parseGenericSearchHtml(
+            html = oneriJson,
+            baseUrl = "https://ddizibox.icu/ara/oneri?q=K%C4%B1z%20Babas%C4%B1",
+            domain = "https://ddizibox.icu",
+            providerName = "Ddizibox"
+        )
+        assertEquals(1, jsonItems.size)
+        assertEquals("Kız Babası", jsonItems[0].title)
+        assertEquals("https://ddizibox.icu/dizi/kiz-babasi", jsonItems[0].detailUrl)
+        assertEquals("https://ddizibox.icu/storage/tmdb/posters/w780/poster.webp", jsonItems[0].posterUrl)
+        assertEquals("Dizi", jsonItems[0].category)
+        assertEquals("2025", jsonItems[0].year)
+
+        // 2. /ara?q=... HTML div.sx-item card parsing
+        val araHtml = """
+            <html>
+              <head><title>"Kız Babası" arama sonuçları - DiziBox</title></head>
+              <body>
+                <section id="diziler" class="sx-sec">
+                  <div class="sx-item is-exact">
+                    <a href="https://ddizibox.icu/dizi/kiz-babasi" class="group block">
+                      <img src="https://ddizibox.icu/storage/tmdb/posters/w342/poster.webp" alt="Kız Babası Dizi izle" />
+                      <div>
+                        <h3>Kız Babası</h3>
+                        <p>2025</p>
+                      </div>
+                    </a>
+                  </div>
+                </section>
+              </body>
+            </html>
+        """.trimIndent()
+        val htmlItems = scraper.parseGenericSearchHtml(
+            html = araHtml,
+            baseUrl = "https://ddizibox.icu/ara?q=K%C4%B1z+Babas%C4%B1",
+            domain = "https://ddizibox.icu",
+            providerName = "Ddizibox"
+        )
+        assertEquals(1, htmlItems.size)
+        assertEquals("Kız Babası", htmlItems[0].title)
+        assertEquals("https://ddizibox.icu/dizi/kiz-babasi", htmlItems[0].detailUrl)
+        assertEquals("2025", htmlItems[0].year)
+        assertEquals("Dizi", htmlItems[0].category)
+
+        // 3. Search endpoint auto-discovery from JSON-LD SearchAction and <form>
+        val homepageHtml = """
+            <html>
+              <head>
+                <title>DiziBox - Yabancı Dizi İzle</title>
+                <link rel="canonical" href="https://ddizibox.icu/">
+                <script type="application/ld+json">
+                  {"@type":"WebSite","potentialAction":{"@type":"SearchAction","target":{"@type":"EntryPoint","urlTemplate":"https://ddizibox.icu/ara?q={search_term_string}"}}}
+                </script>
+              </head>
+              <body>
+                <form action="https://ddizibox.icu/ara" method="GET">
+                  <input type="search" name="q" />
+                </form>
+              </body>
+            </html>
+        """.trimIndent()
+        val discovered = scraper.discoverSearchEndpointsFromHtml(
+            html = homepageHtml,
+            pageUrl = "https://ddizibox.icu/?s=K%C4%B1z+Babas%C4%B1",
+            query = "Kız Babası"
+        )
+        assertTrue(discovered.any { it.contains("/ara/oneri?q=") })
+        assertTrue(discovered.any { it.contains("/ara?q=") })
+
+        // 4. Homepage echo detection rejects unrelated /?s= homepage response, accepts real matches
+        val unrelatedItems = (1..12).map { i ->
+            ContentItem(title = "Random Show $i", detailUrl = "https://ddizibox.icu/dizi/show-$i")
+        }
+        assertTrue(
+            scraper.isLikelyHomepageEcho(
+                html = homepageHtml,
+                requestUrl = "https://ddizibox.icu/?s=K%C4%B1z+Babas%C4%B1",
+                finalUrl = "https://ddizibox.icu/?s=K%C4%B1z+Babas%C4%B1",
+                domain = "https://ddizibox.icu",
+                parsedItems = unrelatedItems,
+                query = "Kız Babası"
+            )
+        )
+        assertFalse(
+            scraper.isLikelyHomepageEcho(
+                html = araHtml,
+                requestUrl = "https://ddizibox.icu/ara?q=K%C4%B1z+Babas%C4%B1",
+                finalUrl = "https://ddizibox.icu/ara?q=K%C4%B1z+Babas%C4%B1",
+                domain = "https://ddizibox.icu",
+                parsedItems = htmlItems,
+                query = "Kız Babası"
+            )
+        )
+
+        // 5. Turkish diacritic loose matching & fragment season link parsing (?sezon=2#bolumler)
+        assertTrue(scraper.matchesSearchQueryLoosely("Kız Babası", "kiz babasi"))
+        assertTrue(scraper.matchesSearchQueryLoosely("Kız Babası", "Kız Babası"))
+        assertFalse(scraper.matchesSearchQueryLoosely("Breaking Bad", "Kız Babası"))
+
+        val detailHtml = """
+            <html><body>
+              <a href="https://ddizibox.icu/dizi/kiz-babasi?sezon=1#bolumler">1. Sezon</a>
+              <a href="https://ddizibox.icu/dizi/kiz-babasi?sezon=2#bolumler">2. Sezon</a>
+            </body></html>
+        """.trimIndent()
+        val detailDoc = org.jsoup.Jsoup.parse(detailHtml, "https://ddizibox.icu/dizi/kiz-babasi")
+        val seasonLinks = scraper.findGenericSeasonLinks(detailDoc, "https://ddizibox.icu/dizi/kiz-babasi")
+        assertTrue(seasonLinks.contains("https://ddizibox.icu/dizi/kiz-babasi?sezon=2"))
+    }
 }

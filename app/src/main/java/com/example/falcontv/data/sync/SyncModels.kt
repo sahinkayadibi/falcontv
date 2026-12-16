@@ -3,6 +3,7 @@ package com.example.falcontv.data.sync
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 
 /**
@@ -26,6 +27,8 @@ data class SyncSnapshot(
     val domainOverrides: Map<String, String> = emptyMap(),
     val nameOverrides: Map<String, String> = emptyMap(),
     val pairedDevices: List<PairedDevice> = emptyList(),
+    val userM3uPlaylists: List<UserM3uPlaylist> = emptyList(),
+    val userM3uPlaylistsDeletedAt: Map<String, Long> = emptyMap(),
     // Optional encrypted account handoff fields (populated only in authenticated pairing replies)
     val sharedAccountEmail: String = "",
     val sharedAccountDisplayName: String = "",

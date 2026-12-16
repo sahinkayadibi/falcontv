@@ -37,6 +37,38 @@ class AccountSyncTest {
     }
 
     @Test
+    fun syncCrypto_pureKotlinPbkdf2MatchesAndroidApi26JcaByteForByte() {
+        val cases = listOf(
+            "secret123" to "falcon_tv_email_key_v1:test@example.com",
+            "Şifre!2026_ğüöçİ" to "falcon_tv_email_key_v1:sahin@example.com",
+            "FLC742" to "falcon_tv_pair_key_v1:FLC742"
+        )
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        for ((secret, salt) in cases) {
+            val expected = factory.generateSecret(
+                javax.crypto.spec.PBEKeySpec(
+                    secret.toCharArray(),
+                    salt.toByteArray(java.nio.charset.StandardCharsets.UTF_8),
+                    15_000,
+                    256
+                )
+            ).encoded
+            val actual = SyncCrypto.pbkdf2HmacSha256(secret, salt)
+            assertTrue(
+                "Pure-Kotlin PBKDF2 must match JCA PBKDF2WithHmacSHA256 byte-for-byte for '$secret'",
+                expected.contentEquals(actual)
+            )
+        }
+    }
+
+    @Test
+    fun accountHelper_normalizesPairingCodesWithSpacesAndTurkishI() {
+        assertEquals("FLC742", com.example.falcontv.data.model.AccountHelper.normalizePairingCode(" flc - 742 "))
+        assertEquals("ABC12I", com.example.falcontv.data.model.AccountHelper.normalizePairingCode("abc-12İ"))
+        assertTrue(com.example.falcontv.data.model.AccountHelper.isValidPairingCode(" FLC 742 "))
+    }
+
+    @Test
     fun syncCrypto_aesGcmRoundTripAndWrongKeyRejection() {
         val key = SyncCrypto.derivePairingCodeKey("FAL-92K")
         val wrongKey = SyncCrypto.derivePairingCodeKey("ZZZ-999")
@@ -297,5 +329,40 @@ class AccountSyncTest {
             phoneServer.stop()
             firestickClient.stop()
         }
+    }
+
+    @Test
+    fun syncMerger_mergesAndDeletesUserM3uPlaylistsAcrossDevices() {
+        val phoneList = com.example.falcontv.data.model.UserM3uPlaylist(
+            id = "m3u_phone_1",
+            name = "Ev IPTV",
+            sourceUrl = "https://example.com/ev.m3u8",
+            channelCount = 24,
+            addedAt = 5_000L,
+            lastUpdatedAt = 5_000L
+        )
+        val deletedList = com.example.falcontv.data.model.UserM3uPlaylist(
+            id = "m3u_old_2",
+            name = "Eski Liste",
+            sourceUrl = "https://example.com/old.m3u",
+            channelCount = 10,
+            addedAt = 2_000L,
+            lastUpdatedAt = 2_000L
+        )
+        val phoneSnap = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 6_000L,
+            userM3uPlaylists = listOf(phoneList),
+            userM3uPlaylistsDeletedAt = mapOf("m3u_old_2" to 5_500L)
+        )
+        val firestickSnap = SyncSnapshot(
+            deviceId = "dev_fire",
+            updatedAt = 3_000L,
+            userM3uPlaylists = listOf(deletedList)
+        )
+
+        val merged = SyncMerger.merge(local = firestickSnap, remote = phoneSnap, localDeviceId = "dev_fire")
+        assertEquals(listOf("Ev IPTV"), merged.userM3uPlaylists.map { it.name })
+        assertEquals("https://example.com/ev.m3u8", merged.userM3uPlaylists.first().sourceUrl)
     }
 }

@@ -156,8 +156,11 @@ fun HomeScreen(
     val movieGenreState by viewModel.movieGenreState.collectAsState()
     val selectedSeriesGenreId by viewModel.selectedSeriesGenreId.collectAsState()
     val seriesGenreState by viewModel.seriesGenreState.collectAsState()
+    val liveTvCategories by viewModel.liveTvCategories.collectAsState()
     val selectedLiveTvCategory by viewModel.selectedLiveTvCategory.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
+    val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
+    val isLoadingM3uPlaylist by viewModel.isLoadingM3uPlaylist.collectAsState()
     val selectedPlatformCategory by viewModel.selectedPlatformCategory.collectAsState()
     val orderedPlatforms by viewModel.orderedPlatforms.collectAsState()
     val selectedPlatform by viewModel.selectedPlatform.collectAsState()
@@ -594,6 +597,7 @@ fun HomeScreen(
                         DrawerSubItem(
                             icon = Icons.Default.Extension,
                             title = strings.siteSources,
+                            trailingText = activeProvider?.name ?: "Tümü",
                             onClick = {
                                 scope.launch { drawerState.close() }
                                 onOpenProviderManager()
@@ -789,11 +793,11 @@ fun HomeScreen(
                     .padding(innerPadding)
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Active Provider / Folder Banner (only when searching or browsing a folder)
+                    // Active Provider / Folder Banner (always shown when a single site source is selected, searching, or browsing a folder)
                     val isGlobalSearchTab = activeBottomTab == BottomNavTab.HOME ||
                         activeBottomTab == BottomNavTab.MOVIES ||
                         activeBottomTab == BottomNavTab.SERIES
-                    if (!isMyListView && isGlobalSearchTab && (searchQuery.isNotBlank() || activeFolder != null)) {
+                    if (!isMyListView && isGlobalSearchTab && (activeProvider != null || searchQuery.isNotBlank() || activeFolder != null)) {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -803,11 +807,14 @@ fun HomeScreen(
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     Surface(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.primary,
@@ -815,17 +822,23 @@ fun HomeScreen(
                                     ) {}
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = if (activeFolder != null) "Klasör: $activeFolder" else "Arama Kaynağı: ${activeProvider?.name ?: "TMDb"}",
+                                        text = when {
+                                            activeFolder != null -> "Klasör: $activeFolder"
+                                            activeProvider != null -> "Seçili Kaynak: ${activeProvider.name}"
+                                            else -> "Arama Kaynağı: Tüm Kaynaklar"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onBackground,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
                                 if (activeFolder != null) {
                                     TextButton(
                                         onClick = { viewModel.setActiveFolder(null) },
-                                        contentPadding = PaddingValues(0.dp)
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -835,6 +848,25 @@ fun HomeScreen(
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Klasörden Çık", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                } else if (activeProvider != null) {
+                                    TextButton(
+                                        onClick = { viewModel.clearActiveProvider() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Tüm Kaynaklara Dön",
+                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Tüm Kaynaklar",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
                                     }
                                 } else {
                                     Text(
@@ -962,14 +994,19 @@ fun HomeScreen(
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.LIVE_TV) {
                         LiveTvTabContent(
-                            categories = viewModel.liveTvCategories,
+                            categories = liveTvCategories,
                             selectedCategory = selectedLiveTvCategory,
                             channels = liveTvChannels,
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
+                            userM3uPlaylistsCount = userM3uPlaylists.size,
+                            hasRemoteM3uPlaylists = userM3uPlaylists.any { it.enabled && it.isRemoteUrl },
+                            isLoadingM3u = isLoadingM3uPlaylist,
                             onSelectCategory = { viewModel.selectLiveTvCategory(it) },
                             onPlayChannel = { viewModel.playLiveTvChannel(it) },
-                            onToggleFavorite = onToggleFavorite
+                            onToggleFavorite = onToggleFavorite,
+                            onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
+                            onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
                         PlatformsTabContent(

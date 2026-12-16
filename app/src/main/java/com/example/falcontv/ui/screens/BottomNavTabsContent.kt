@@ -18,11 +18,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -53,6 +55,7 @@ import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
 import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.StreamingPlatform
@@ -226,23 +229,89 @@ fun LiveTvTabContent(
     channels: List<LiveTvChannel>,
     searchQuery: String,
     favoriteKeySet: Set<String>,
+    userM3uPlaylistsCount: Int = 0,
+    hasRemoteM3uPlaylists: Boolean = false,
+    isLoadingM3u: Boolean = false,
     onSelectCategory: (String) -> Unit,
     onPlayChannel: (LiveTvChannel) -> Unit,
-    onToggleFavorite: (ContentItem) -> Unit
+    onToggleFavorite: (ContentItem) -> Unit,
+    onOpenM3uManager: () -> Unit = {},
+    onRefreshRemoteM3u: () -> Unit = {}
 ) {
     val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
     val filteredChannels = remember(channels, selectedCategory, normSearch) {
         channels.filter { channel ->
-            val matchesCategory = selectedCategory == "Tümü" ||
-                channel.category.equals(selectedCategory, ignoreCase = true)
+            val matchesCategory = when (selectedCategory) {
+                "Tümü" -> true
+                DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY -> channel.playlistId.isNotBlank()
+                else -> channel.category.equals(selectedCategory, ignoreCase = true)
+            }
             val matchesQuery = normSearch.isBlank() ||
                 ProviderContentMatcher.normalizeForFilter(channel.name).contains(normSearch) ||
-                ProviderContentMatcher.normalizeForFilter(channel.category).contains(normSearch)
+                ProviderContentMatcher.normalizeForFilter(channel.category).contains(normSearch) ||
+                ProviderContentMatcher.normalizeForFilter(channel.playlistName).contains(normSearch)
             matchesCategory && matchesQuery
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Kişisel M3U / M3U8 Liste Yönetim Çubuğu
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onOpenM3uManager,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (userM3uPlaylistsCount > 0) {
+                        "M3U Listeleri ($userM3uPlaylistsCount)"
+                    } else {
+                        "M3U / M3U8 Ekle"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (hasRemoteM3uPlaylists) {
+                OutlinedButton(
+                    onClick = onRefreshRemoteM3u,
+                    enabled = !isLoadingM3u,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    if (isLoadingM3u) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Yenileniyor", fontSize = 12.sp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "M3U Listelerini Yenile",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Yenile", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -436,8 +505,26 @@ private fun LiveTvChannelListRow(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                    if (channel.playlistName.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = channel.playlistName,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }

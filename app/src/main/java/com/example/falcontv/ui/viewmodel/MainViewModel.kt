@@ -34,9 +34,11 @@ import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.UserAccount
+import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.BuildConfig
 import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
@@ -58,7 +60,9 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -263,11 +267,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val seriesGenreCache = ConcurrentHashMap<Int, List<ContentItem>>()
     private var seriesGenreJob: Job? = null
 
-    val liveTvCategories: List<String> = DiscoveryCatalogs.LIVE_TV_CATEGORIES
+    private val _liveTvCategories = MutableStateFlow(DiscoveryCatalogs.LIVE_TV_CATEGORIES)
+    val liveTvCategories: StateFlow<List<String>> = _liveTvCategories.asStateFlow()
     private val _selectedLiveTvCategory = MutableStateFlow("Tümü")
     val selectedLiveTvCategory: StateFlow<String> = _selectedLiveTvCategory.asStateFlow()
     private val _liveTvChannels = MutableStateFlow(DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS)
     val liveTvChannels: StateFlow<List<LiveTvChannel>> = _liveTvChannels.asStateFlow()
+    private val _userM3uPlaylists = MutableStateFlow<List<UserM3uPlaylist>>(emptyList())
+    val userM3uPlaylists: StateFlow<List<UserM3uPlaylist>> = _userM3uPlaylists.asStateFlow()
+    private val _isLoadingM3uPlaylist = MutableStateFlow(false)
+    val isLoadingM3uPlaylist: StateFlow<Boolean> = _isLoadingM3uPlaylist.asStateFlow()
+    private val _showM3uManagerSheet = MutableStateFlow(false)
+    val showM3uManagerSheet: StateFlow<Boolean> = _showM3uManagerSheet.asStateFlow()
 
     val platformCategories: List<String> = DiscoveryCatalogs.PLATFORM_CATEGORIES
     private val _selectedPlatformCategory = MutableStateFlow("Tümü")
@@ -317,6 +328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshAppSettings()
         refreshPlatformOrder()
         refreshWatchProgress()
+        refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = true)
         syncManager.start()
         refreshPairedDevices()
         if (_userAccount.value.isSignedIn && _userAccount.value.syncChannelId.isNotBlank()) {
@@ -349,6 +361,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshUserAccount()
         refreshPairedDevices()
         refreshWatchProgress()
+        refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = true)
         clearProviderMatchCaches()
         refreshManagedProviders()
     }
@@ -1204,6 +1217,221 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedLiveTvCategory.value = category
     }
 
+    fun setShowM3uManagerSheet(show: Boolean) {
+        _showM3uManagerSheet.value = show
+    }
+
+    fun refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote: Boolean = false) {
+        val playlists = repository.getUserM3uPlaylists()
+        _userM3uPlaylists.value = playlists
+        val userChannels = repository.getAllEnabledM3uChannels()
+        val combinedChannels = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS + userChannels
+        _liveTvChannels.value = combinedChannels
+
+        val dynamicCategories = LinkedHashSet<String>()
+        dynamicCategories.add("Tümü")
+        if (userChannels.isNotEmpty()) {
+            dynamicCategories.add(DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY)
+        }
+        DiscoveryCatalogs.LIVE_TV_CATEGORIES.forEach { dynamicCategories.add(it) }
+        userChannels.forEach { ch ->
+            if (ch.category.isNotBlank()) dynamicCategories.add(ch.category)
+        }
+        val catList = dynamicCategories.toList()
+        _liveTvCategories.value = catList
+        if (_selectedLiveTvCategory.value !in catList) {
+            _selectedLiveTvCategory.value = "Tümü"
+        }
+
+        if (fetchMissingRemote) {
+            val missingRemote = playlists.filter {
+                it.enabled && it.isRemoteUrl && repository.getCachedM3uChannels(it.id).isEmpty()
+            }
+            if (missingRemote.isNotEmpty()) {
+                viewModelScope.launch {
+                    missingRemote.forEach { playlist ->
+                        refreshM3uPlaylistInternal(playlist)
+                    }
+                    refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                }
+            }
+        }
+    }
+
+    fun addM3uPlaylistFromUrl(
+        rawName: String,
+        rawUrl: String,
+        onResult: (Result<UserM3uPlaylist>) -> Unit
+    ) {
+        val trimmedUrl = rawUrl.trim()
+        if (trimmedUrl.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("M3U veya M3U8 bağlantı adresi girin.")))
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingM3uPlaylist.value = true
+            try {
+                val resolvedName = rawName.trim().ifBlank { M3uPlaylistParser.derivePlaylistNameFromUrl(trimmedUrl) }
+                val fetchRes = repository.fetchM3uPlaylistFromUrl(trimmedUrl)
+                val body = fetchRes.getOrElse { err ->
+                    onResult(Result.failure(err))
+                    return@launch
+                }
+                val playlistId = java.util.UUID.randomUUID().toString()
+                val normalizedUrl = if (trimmedUrl.startsWith("http://", true) || trimmedUrl.startsWith("https://", true)) {
+                    trimmedUrl
+                } else {
+                    "https://$trimmedUrl"
+                }
+                val parsedChannels = M3uPlaylistParser.parse(
+                    rawText = body,
+                    playlistId = playlistId,
+                    playlistName = resolvedName,
+                    sourceUrl = normalizedUrl
+                )
+                if (parsedChannels.isEmpty()) {
+                    onResult(Result.failure(IllegalStateException("Bu M3U adresinde oynatılabilir canlı kanal bulunamadı.")))
+                    return@launch
+                }
+                val saved = repository.saveUserM3uPlaylist(
+                    playlist = UserM3uPlaylist(
+                        id = playlistId,
+                        name = resolvedName,
+                        sourceUrl = normalizedUrl,
+                        rawContent = "",
+                        channelCount = parsedChannels.size,
+                        enabled = true
+                    ),
+                    parsedChannels = parsedChannels
+                )
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                syncManager.scheduleDebouncedAutoSync()
+                onResult(Result.success(saved))
+            } finally {
+                _isLoadingM3uPlaylist.value = false
+            }
+        }
+    }
+
+    fun addM3uPlaylistFromContent(
+        rawName: String,
+        rawContent: String,
+        onResult: (Result<UserM3uPlaylist>) -> Unit
+    ) {
+        val trimmedContent = rawContent.trim()
+        if (trimmedContent.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("M3U / M3U8 içeriği boş olamaz.")))
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingM3uPlaylist.value = true
+            try {
+                val resolvedName = rawName.trim().ifBlank { "Kişisel M3U Listem" }
+                val playlistId = java.util.UUID.randomUUID().toString()
+                val parsedChannels = withContext(Dispatchers.Default) {
+                    M3uPlaylistParser.parse(
+                        rawText = trimmedContent,
+                        playlistId = playlistId,
+                        playlistName = resolvedName
+                    )
+                }
+                if (parsedChannels.isEmpty()) {
+                    onResult(Result.failure(IllegalStateException("Bu M3U içeriğinde oynatılabilir canlı kanal bulunamadı.")))
+                    return@launch
+                }
+                val saved = repository.saveUserM3uPlaylist(
+                    playlist = UserM3uPlaylist(
+                        id = playlistId,
+                        name = resolvedName,
+                        sourceUrl = "",
+                        rawContent = trimmedContent,
+                        channelCount = parsedChannels.size,
+                        enabled = true
+                    ),
+                    parsedChannels = parsedChannels
+                )
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                syncManager.scheduleDebouncedAutoSync()
+                onResult(Result.success(saved))
+            } finally {
+                _isLoadingM3uPlaylist.value = false
+            }
+        }
+    }
+
+    fun refreshM3uPlaylist(
+        playlistId: String,
+        onResult: (Result<Int>) -> Unit = {}
+    ) {
+        val target = repository.getUserM3uPlaylists().firstOrNull { it.id == playlistId }
+        if (target == null || !target.isRemoteUrl) {
+            onResult(Result.failure(IllegalArgumentException("Yalnızca URL tabanlı M3U listeleri yenilenebilir.")))
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingM3uPlaylist.value = true
+            try {
+                val res = refreshM3uPlaylistInternal(target)
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                onResult(res)
+            } finally {
+                _isLoadingM3uPlaylist.value = false
+            }
+        }
+    }
+
+    fun refreshAllRemoteM3uPlaylists(onComplete: (Int) -> Unit = {}) {
+        val remotes = repository.getUserM3uPlaylists().filter { it.enabled && it.isRemoteUrl }
+        if (remotes.isEmpty()) {
+            onComplete(0)
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingM3uPlaylist.value = true
+            var updatedCount = 0
+            try {
+                for (playlist in remotes) {
+                    if (refreshM3uPlaylistInternal(playlist).isSuccess) {
+                        updatedCount++
+                    }
+                }
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                onComplete(updatedCount)
+            } finally {
+                _isLoadingM3uPlaylist.value = false
+            }
+        }
+    }
+
+    private suspend fun refreshM3uPlaylistInternal(playlist: UserM3uPlaylist): Result<Int> {
+        val body = repository.fetchM3uPlaylistFromUrl(playlist.sourceUrl).getOrElse {
+            return Result.failure(it)
+        }
+        val parsed = M3uPlaylistParser.parse(
+            rawText = body,
+            playlistId = playlist.id,
+            playlistName = playlist.name,
+            sourceUrl = playlist.sourceUrl
+        )
+        if (parsed.isEmpty()) {
+            return Result.failure(IllegalStateException("M3U listesinde kanal bulunamadı."))
+        }
+        repository.saveUserM3uPlaylist(playlist, parsed)
+        return Result.success(parsed.size)
+    }
+
+    fun toggleM3uPlaylistEnabled(playlistId: String, enabled: Boolean) {
+        repository.setUserM3uPlaylistEnabled(playlistId, enabled)
+        refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = enabled)
+        syncManager.scheduleDebouncedAutoSync()
+    }
+
+    fun removeM3uPlaylist(playlistId: String) {
+        repository.removeUserM3uPlaylist(playlistId)
+        refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+        syncManager.scheduleDebouncedAutoSync()
+    }
+
     fun playLiveTvChannel(channel: LiveTvChannel) {
         cancelExtraction()
         activeSwitchSourceJob?.cancel()
@@ -1219,7 +1447,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             title = channel.name,
             posterUrl = channel.logoUrl,
             streamUrl = channel.streamUrl,
-            category = "Canlı TV • ${channel.category}"
+            category = if (channel.playlistName.isNotBlank()) {
+                "${channel.playlistName} • ${channel.category}"
+            } else {
+                "Canlı TV • ${channel.category}"
+            },
+            headers = channel.headers,
+            userAgent = channel.userAgent,
+            referer = channel.referer,
+            origin = channel.origin
         )
     }
 
@@ -1729,6 +1965,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectProvider(provider: SiteProvider) {
         searchJob?.cancel()
+        activeCatalogJob?.cancel()
         _activeProvider.value = provider
         _searchQuery.value = ""
         _selectedCategory.value = "Tümü"
@@ -1736,6 +1973,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isRemoteSearchResult.value = false
         cachedActiveCatalogItems = null
         fetchCatalogForActiveProvider()
+    }
+
+    fun clearActiveProvider() {
+        searchJob?.cancel()
+        activeCatalogJob?.cancel()
+        val pendingQuery = _searchQuery.value.trim()
+        _activeProvider.value = null
+        _selectedCategory.value = "Tümü"
+        _activeFolder.value = null
+        _isRemoteSearchResult.value = false
+        cachedActiveCatalogItems = null
+        if (pendingQuery.length >= 2) {
+            searchActiveProvider(pendingQuery)
+        } else {
+            _searchQuery.value = ""
+            loadAllReposAndCatalogs()
+        }
     }
 
     fun fetchCatalogForActiveProvider() {
@@ -1838,7 +2092,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } else {
-                    val (tmdbItems, hdFilmItems) = coroutineScope {
+                    val enabledCustomSites = repository.getCustomSiteProviders()
+                        .filter { it.isEnabled && !repository.isDirectPlaylistProvider(it) }
+                        .distinctBy { repository.resolveProviderUrl(it).lowercase(Locale.ROOT) }
+                        .take(5)
+
+                    val (tmdbItems, providerItems) = coroutineScope {
                         val tmdbDeferred = async {
                             try {
                                 searchTmdbMultiAsContentItems(trimmed)
@@ -1854,7 +2113,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (!hdFilmProvider.isEnabled) {
                                     emptyList()
                                 } else {
-                                    repository.searchProvider(hdFilmProvider, trimmed).getOrDefault(emptyList())
+                                    withTimeoutOrNull(4_500L) {
+                                        repository.searchProvider(hdFilmProvider, trimmed).getOrDefault(emptyList())
+                                    }.orEmpty()
                                 }
                             } catch (e: CancellationException) {
                                 throw e
@@ -1862,10 +2123,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 emptyList()
                             }
                         }
-                        tmdbDeferred.await() to hdFilmDeferred.await()
+                        val customDeferreds = enabledCustomSites.map { customProvider ->
+                            async {
+                                try {
+                                    withTimeoutOrNull(4_500L) {
+                                        repository.searchProvider(customProvider, trimmed).getOrDefault(emptyList())
+                                    }.orEmpty()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    emptyList()
+                                }
+                            }
+                        }
+                        val hdItems = hdFilmDeferred.await()
+                        val customItems = customDeferreds.awaitAll().flatten()
+                        tmdbDeferred.await() to (hdItems + customItems)
                     }
 
-                    val merged = ProviderContentMatcher.mergeGlobalSearchResults(tmdbItems, hdFilmItems)
+                    val merged = ProviderContentMatcher.mergeGlobalSearchResults(tmdbItems, providerItems)
                     _isRemoteSearchResult.value = true
                     _catalogState.value = CatalogUiState.Success(merged)
                 }
@@ -2562,6 +2838,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             resolved.contains("hdfilmcehennemi", ignoreCase = true))) ||
                     (excludedLower.any { it == "dizibox" } &&
                         !repository.isInatBoxProvider(prov) &&
+                        !resolved.contains("ddizibox", ignoreCase = true) &&
                         (prov.name.equals("Dizibox", ignoreCase = true) ||
                             (resolved.contains("dizibox", ignoreCase = true) && !resolved.contains("diziboxen", ignoreCase = true))))
                 prov.isEnabled && !isPlaylist && !isExcluded && (isTv || !prov.name.equals("Dizibox", ignoreCase = true))

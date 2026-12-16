@@ -19,7 +19,13 @@ data class LiveTvChannel(
     val category: String,
     val logoUrl: String,
     val streamUrl: String,
-    val accentHex: Long = 0xFF8B5CF6
+    val accentHex: Long = 0xFF8B5CF6,
+    val headers: Map<String, String> = emptyMap(),
+    val userAgent: String? = null,
+    val referer: String? = null,
+    val origin: String? = null,
+    val playlistId: String = "",
+    val playlistName: String = ""
 ) {
     fun toContentItem(): ContentItem = ContentItem(
         id = id,
@@ -27,8 +33,22 @@ data class LiveTvChannel(
         posterUrl = logoUrl,
         detailUrl = streamUrl,
         category = category,
-        providerName = "Canlı TV"
+        providerName = playlistName.ifBlank { "Canlı TV" }
     )
+}
+
+data class UserM3uPlaylist(
+    val id: String,
+    val name: String,
+    val sourceUrl: String = "",
+    val rawContent: String = "",
+    val channelCount: Int = 0,
+    val enabled: Boolean = true,
+    val addedAt: Long = System.currentTimeMillis(),
+    val lastUpdatedAt: Long = 0L
+) {
+    val isRemoteUrl: Boolean
+        get() = sourceUrl.isNotBlank()
 }
 
 data class StreamingPlatform(
@@ -105,6 +125,8 @@ object DiscoveryCatalogs {
         GenreCategory(10751, "Aile"),
         GenreCategory(10768, "Savaş & Politik")
     )
+
+    const val LIVE_TV_M3U_CATEGORY = "M3U Listelerim"
 
     val LIVE_TV_CATEGORIES: List<String> = listOf(
         "Tümü",

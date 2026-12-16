@@ -137,7 +137,11 @@ object AccountHelper {
     fun isValidEmail(email: String): Boolean = EMAIL_REGEX.matches(email.trim())
 
     fun normalizePairingCode(raw: String): String {
-        val cleaned = raw.uppercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+        val asciiNormalized = raw
+            .replace('İ', 'I')
+            .replace('ı', 'I')
+            .uppercase(Locale.ROOT)
+        val cleaned = asciiNormalized.filter { it in 'A'..'Z' || it in '0'..'9' }
         return if (cleaned.length > 6) cleaned.take(6) else cleaned
     }
 

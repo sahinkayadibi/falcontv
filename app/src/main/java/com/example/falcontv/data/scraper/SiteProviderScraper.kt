@@ -94,13 +94,23 @@ class SiteProviderScraper(
     private fun normalizeName(name: String): String =
         name.lowercase().filter(Char::isLetterOrDigit)
 
+    private fun isClassicDiziboxHost(host: String): Boolean {
+        val clean = host.lowercase().removePrefix("www.")
+        if (clean.isBlank() || clean.contains("diziboxen") || clean.contains("ddizibox")) return false
+        return clean.startsWith("dizibox.") || clean.contains("dizibox")
+    }
+
     private fun providerKind(provider: SiteProvider): ProviderKind {
         val norm = normalizeName(provider.name)
         val host = provider.mainUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+        val isPluginUrl = provider.mainUrl.trim().endsWith(".cs3", ignoreCase = true) ||
+            host.contains("githubusercontent.com") || host.contains("github.com")
         return when {
             norm == "inatbox" || norm == "inattv" || host.contains("diziboxen") -> ProviderKind.INATBOX
             norm == "hdfilmcehennemi" || host.contains("hdfilmcehennemi") -> ProviderKind.HDFILM
-            norm == "dizibox" || norm == "ddizibox" || (host.contains("dizibox") && !host.contains("diziboxen")) -> ProviderKind.DIZIBOX
+            !isPluginUrl && host.contains("ddizibox") -> ProviderKind.OTHER
+            isClassicDiziboxHost(host) -> ProviderKind.DIZIBOX
+            (isPluginUrl || host.isBlank()) && (norm == "dizibox" || norm == "ddizibox") -> ProviderKind.DIZIBOX
             else -> ProviderKind.OTHER
         }
     }
@@ -411,11 +421,13 @@ class SiteProviderScraper(
             for (a in allLinks) {
                 val href = a.attr("abs:href")
                 val text = a.attr("data-title").trim()
-                    .ifBlank { a.text().trim() }
+                    .ifBlank { a.selectFirst("h1, h2, h3, h4, strong, .title, .name")?.text()?.trim().orEmpty() }
                     .ifBlank { a.attr("title").trim() }
+                    .ifBlank { a.selectFirst("img")?.attr("alt")?.trim()?.replace(Regex("""(?i)\s+(?:dizi|film)\s+izle$"""), "")?.trim().orEmpty() }
+                    .ifBlank { a.text().trim() }
                 val img = a.selectFirst("img")?.let {
                     it.absUrl("data-src").ifBlank { it.absUrl("data-lazy-src") }.ifBlank { it.absUrl("src") }
-                }.orEmpty()
+                }.orEmpty().let { if (it.contains("data:image")) "" else it }
 
                 val isContentPath = when (kind) {
                     ProviderKind.DIZIBOX -> href.contains("/diziler/") || href.contains("/dizi/") || href.contains("-sezon-")
@@ -428,13 +440,23 @@ class SiteProviderScraper(
                             href.contains("-izle")
                 }
                 if (text.length > 2 && isContentPath && !isIgnoredLink(href, text)) {
+                    val year = Regex("""\b((?:19|20)\d{2})\b""")
+                        .find(a.selectFirst("p, .year, .date, span.year")?.text().orEmpty())
+                        ?.groupValues?.getOrNull(1)
+                        .orEmpty()
+                    val cat = when {
+                        href.contains("/dizi/", ignoreCase = true) || href.contains("/diziler/", ignoreCase = true) || href.contains("/series/", ignoreCase = true) -> "Dizi"
+                        href.contains("/film/", ignoreCase = true) || href.contains("/filmler/", ignoreCase = true) || href.contains("/movie/", ignoreCase = true) -> "Film"
+                        else -> providerName
+                    }
                     items.add(
                         ContentItem(
                             title = text,
                             posterUrl = img,
                             detailUrl = href,
-                            category = providerName,
-                            providerName = providerName
+                            category = cat,
+                            providerName = providerName,
+                            year = year
                         )
                     )
                 }
@@ -579,36 +601,60 @@ class SiteProviderScraper(
                     reqBuilder.header("Cookie", cookie)
                 }
 
-                client.newCall(reqBuilder.build()).execute().use { response ->
-                    notifyIfDomainRedirected(searchUrl, response.request.url.toString())
-                    if (!response.isSuccessful) {
-                        val code = response.code
-                        if (isHdFilm && code == 404) {
-                            val legacyReq = Request.Builder()
-                                .url("$domain/search/")
-                                .post(FormBody.Builder().add("query", trimmedQuery).build())
-                                .header("User-Agent", ua ?: DEFAULT_USER_AGENT)
-                                .header("Accept", "application/json, text/javascript, */*; q=0.01")
-                                .header("X-Requested-With", "XMLHttpRequest")
-                                .header("Referer", "$domain/")
-                                .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
-                                .build()
-                            val legacyBody = client.newCall(legacyReq).execute().use { legacyResp ->
-                                if (legacyResp.isSuccessful) legacyResp.body?.string() ?: "" else null
+                try {
+                    client.newCall(reqBuilder.build()).execute().use { response ->
+                        notifyIfDomainRedirected(searchUrl, response.request.url.toString())
+                        if (!response.isSuccessful) {
+                            val code = response.code
+                            if (isHdFilm && code == 404) {
+                                val legacyReq = Request.Builder()
+                                    .url("$domain/search/")
+                                    .post(FormBody.Builder().add("query", trimmedQuery).build())
+                                    .header("User-Agent", ua ?: DEFAULT_USER_AGENT)
+                                    .header("Accept", "application/json, text/javascript, */*; q=0.01")
+                                    .header("X-Requested-With", "XMLHttpRequest")
+                                    .header("Referer", "$domain/")
+                                    .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
+                                    .build()
+                                val legacyBody = client.newCall(legacyReq).execute().use { legacyResp ->
+                                    if (legacyResp.isSuccessful) legacyResp.body?.string() ?: "" else null
+                                }
+                                if (!legacyBody.isNullOrBlank()) {
+                                    return@use legacyBody
+                                }
                             }
-                            if (!legacyBody.isNullOrBlank()) {
-                                return@use legacyBody
+                            if (kind == ProviderKind.DIZIBOX && code != 403 && code != 503) {
+                                val genericItems = searchGenericSite(provider, domain, trimmedQuery, ua, cookie)
+                                    .getOrNull()
+                                    .orEmpty()
+                                if (genericItems.isNotEmpty()) {
+                                    return@withContext Result.success(genericItems)
+                                }
+                                val fallbackItems = searchDiziboxViaCatalogFallback(provider, trimmedQuery, ua, cookie)
+                                if (fallbackItems != null) {
+                                    return@withContext Result.success(fallbackItems)
+                                }
                             }
+                            return@withContext Result.failure(Exception("Site araması başarısız: HTTP $code"))
                         }
-                        if (kind == ProviderKind.DIZIBOX && code != 403 && code != 503) {
-                            val fallbackItems = searchDiziboxViaCatalogFallback(provider, trimmedQuery, ua, cookie)
-                            if (fallbackItems != null) {
-                                return@withContext Result.success(fallbackItems)
-                            }
-                        }
-                        return@withContext Result.failure(Exception("Site araması başarısız: HTTP $code"))
+                        response.body?.string() ?: ""
                     }
-                    response.body?.string() ?: ""
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (kind == ProviderKind.DIZIBOX) {
+                        val genericItems = searchGenericSite(provider, domain, trimmedQuery, ua, cookie)
+                            .getOrNull()
+                            .orEmpty()
+                        if (genericItems.isNotEmpty()) {
+                            return@withContext Result.success(genericItems)
+                        }
+                        val fallbackItems = searchDiziboxViaCatalogFallback(provider, trimmedQuery, ua, cookie)
+                        if (!fallbackItems.isNullOrEmpty()) {
+                            return@withContext Result.success(fallbackItems)
+                        }
+                    }
+                    throw e
                 }
             }
 
@@ -650,7 +696,13 @@ class SiteProviderScraper(
                 }
             }
 
-            if (items.isEmpty() && kind == ProviderKind.DIZIBOX) {
+            if (items.isEmpty() && kind == ProviderKind.DIZIBOX && htmlFromWebView == null) {
+                val genericItems = searchGenericSite(provider, domain, trimmedQuery, ua, cookie)
+                    .getOrNull()
+                    .orEmpty()
+                if (genericItems.isNotEmpty()) {
+                    return@withContext Result.success(genericItems)
+                }
                 val fallback = searchDiziboxViaCatalogFallback(provider, trimmedQuery, ua, cookie)
                 if (!fallback.isNullOrEmpty()) {
                     return@withContext Result.success(fallback)
@@ -782,7 +834,12 @@ class SiteProviderScraper(
             tryAjaxPostSearch()?.let { return it }
         }
 
-        val candidateUrls = when {
+        val initialCandidates = when {
+            lowerDomain.contains("ddizibox") -> listOf(
+                "$domain/ara/oneri?q=$pathEncoded",
+                "$domain/ara?q=$encoded",
+                "$domain/api/v1/search?q=$encoded"
+            )
             lowerDomain.contains("dizipal") -> listOf(
                 "$domain/api/v1/search?q=$encoded",
                 "$domain/?s=$encoded",
@@ -804,25 +861,37 @@ class SiteProviderScraper(
             )
             else -> listOf(
                 "$domain/?s=$encoded",
+                "$domain/ara/oneri?q=$pathEncoded",
+                "$domain/ara?q=$encoded",
                 "$domain/api/v1/search?q=$encoded",
                 "$domain/arama/?s=$encoded",
                 "$domain/arama/$pathEncoded",
-                "$domain/ara?q=$encoded",
                 "$domain/search/?q=$encoded",
                 "$domain/search/$plusEncoded/",
                 "$domain/arama?q=$encoded"
             )
         }
+        val queue = ArrayDeque<String>(initialCandidates)
+        val triedUrls = mutableSetOf<String>()
         var lastError: Exception? = null
+        var fallbackUnmatchedItems: List<ContentItem>? = null
 
-        for (candidateUrl in candidateUrls) {
+        while (queue.isNotEmpty()) {
             if (hostUnreachable || timeoutCount >= 2 || System.currentTimeMillis() > deadlineMs) break
+            val candidateUrl = queue.removeFirst()
+            if (!triedUrls.add(candidateUrl)) continue
             try {
+                val isJsonEndpoint = candidateUrl.contains("/ara/oneri", ignoreCase = true) ||
+                    candidateUrl.contains("/api/", ignoreCase = true)
                 val reqBuilder = Request.Builder()
                     .url(candidateUrl)
                     .header("User-Agent", ua ?: DEFAULT_USER_AGENT)
                     .header("Accept-Language", "tr-TR,tr;q=0.9")
                     .header("Referer", "$domain/")
+                if (isJsonEndpoint) {
+                    reqBuilder.header("Accept", "application/json, text/javascript, */*; q=0.01")
+                    reqBuilder.header("X-Requested-With", "XMLHttpRequest")
+                }
                 if (!cookie.isNullOrBlank()) {
                     reqBuilder.header("Cookie", cookie)
                 }
@@ -838,8 +907,43 @@ class SiteProviderScraper(
                     continue
                 }
                 val parsed = parseGenericSearchHtml(body, finalUrl, domain, provider.name)
+                val trimmedBody = body.trimStart()
+                val isHtml = !trimmedBody.startsWith("{") && !trimmedBody.startsWith("[")
+
+                if (isHtml) {
+                    val discovered = discoverSearchEndpointsFromHtml(body, finalUrl, query)
+                    // Prioritize site-advertised search endpoints (JSON-LD SearchAction / <form>)
+                    // right at the front of the queue whenever we haven't tried them yet.
+                    for (url in discovered.asReversed()) {
+                        if (url !in triedUrls && url !in queue) {
+                            queue.addFirst(url)
+                        }
+                    }
+                }
+
                 if (parsed.isNotEmpty()) {
-                    return Result.success(parsed.distinctBy { it.detailUrl })
+                    val isEcho = isHtml && isLikelyHomepageEcho(
+                        html = body,
+                        requestUrl = candidateUrl,
+                        finalUrl = finalUrl,
+                        domain = domain,
+                        parsedItems = parsed,
+                        query = query
+                    )
+                    if (isEcho) {
+                        continue
+                    }
+                    val matching = parsed.filter { matchesSearchQueryLoosely(it.title, query) }
+                    if (matching.isNotEmpty() || !isRootQueryProbe(candidateUrl)) {
+                        val ranked = if (matching.isNotEmpty()) {
+                            (matching + parsed).distinctBy { it.detailUrl }
+                        } else {
+                            parsed.distinctBy { it.detailUrl }
+                        }
+                        return Result.success(ranked)
+                    } else if (fallbackUnmatchedItems == null) {
+                        fallbackUnmatchedItems = parsed.distinctBy { it.detailUrl }
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -864,7 +968,132 @@ class SiteProviderScraper(
             }
         }
 
+        if (!fallbackUnmatchedItems.isNullOrEmpty()) {
+            return Result.success(fallbackUnmatchedItems)
+        }
         return if (lastError != null) Result.failure(lastError) else Result.success(emptyList())
+    }
+
+    private fun isRootQueryProbe(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        val path = parsed.encodedPath.trim('/')
+        return path.isEmpty() && (!parsed.queryParameter("s").isNullOrBlank() || !parsed.queryParameter("q").isNullOrBlank())
+    }
+
+    internal fun matchesSearchQueryLoosely(title: String, query: String): Boolean {
+        val normTitle = ProviderContentMatcher.normalizeForFilter(title)
+        val normQuery = ProviderContentMatcher.normalizeForFilter(query)
+        if (normTitle.isBlank() || normQuery.isBlank()) return false
+        if (normTitle.contains(normQuery)) return true
+        val tokens = normQuery.split(' ').filter { it.length >= 2 }
+        if (tokens.isEmpty()) return false
+        val titleTokens = normTitle.split(' ').filter { it.isNotBlank() }
+        val matched = tokens.count { qt ->
+            normTitle.contains(qt) || (qt.length >= 3 && titleTokens.any { tt -> tt.startsWith(qt) })
+        }
+        return if (tokens.size == 1) matched == 1 else matched * 2 >= tokens.size
+    }
+
+    internal fun discoverSearchEndpointsFromHtml(
+        html: String,
+        pageUrl: String,
+        query: String
+    ): List<String> {
+        val discovered = linkedSetOf<String>()
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val pathEncoded = encoded.replace("+", "%20")
+
+        // 1. JSON-LD SearchAction urlTemplate (e.g. "https://ddizibox.icu/ara?q={search_term_string}")
+        val templateRegex = Regex(""""urlTemplate"\s*:\s*"([^"]+)"""")
+        for (match in templateRegex.findAll(html)) {
+            val rawTemplate = match.groupValues[1].replace("\\/", "/").trim()
+            if (rawTemplate.isBlank()) continue
+            val replaced = rawTemplate
+                .replace("{search_term_string}", encoded, ignoreCase = true)
+                .replace("{query}", encoded, ignoreCase = true)
+                .replace("{q}", encoded, ignoreCase = true)
+                .replace("{search}", encoded, ignoreCase = true)
+            if (replaced != rawTemplate) {
+                val resolved = resolveUrl(pageUrl, replaced)
+                if (resolved.startsWith("http")) {
+                    // If site advertises /ara?q=..., also check /ara/oneri?q=... JSON endpoint first
+                    val parsed = resolved.toHttpUrlOrNull()
+                    if (parsed != null && parsed.encodedPath.equals("/ara", ignoreCase = true)) {
+                        val origin = "${parsed.scheme}://${parsed.host}"
+                        discovered.add("$origin/ara/oneri?q=$pathEncoded")
+                    }
+                    discovered.add(resolved)
+                }
+            }
+        }
+
+        // 2. HTML search <form> elements with GET method and search input
+        runCatching {
+            val doc = Jsoup.parse(html, pageUrl)
+            val searchParamNames = setOf("q", "s", "query", "ara", "search", "keyword", "kelime", "arama")
+            for (form in doc.select("form")) {
+                val method = form.attr("method").trim()
+                if (method.isNotBlank() && !method.equals("get", ignoreCase = true)) continue
+                val input = form.select("input[name]").firstOrNull { inp ->
+                    val type = inp.attr("type").trim().lowercase()
+                    val name = inp.attr("name").trim().lowercase()
+                    type != "hidden" && type != "submit" && type != "button" &&
+                        (type == "search" || name in searchParamNames)
+                } ?: continue
+                val paramName = input.attr("name").trim()
+                val rawAction = form.attr("action").trim()
+                val actionUrl = if (rawAction.isBlank()) pageUrl else resolveUrl(pageUrl, rawAction)
+                val built = actionUrl.toHttpUrlOrNull()?.newBuilder()
+                    ?.setQueryParameter(paramName, query.trim())
+                    ?.build()
+                    ?.toString()
+                if (!built.isNullOrBlank()) {
+                    val parsed = built.toHttpUrlOrNull()
+                    if (parsed != null && parsed.encodedPath.equals("/ara", ignoreCase = true)) {
+                        val origin = "${parsed.scheme}://${parsed.host}"
+                        discovered.add("$origin/ara/oneri?q=$pathEncoded")
+                    }
+                    discovered.add(built)
+                }
+            }
+        }
+
+        return discovered.toList()
+    }
+
+    internal fun isLikelyHomepageEcho(
+        html: String,
+        requestUrl: String,
+        finalUrl: String,
+        domain: String,
+        parsedItems: List<ContentItem>,
+        query: String
+    ): Boolean {
+        if (parsedItems.isEmpty()) return false
+        if (parsedItems.any { matchesSearchQueryLoosely(it.title, query) }) return false
+
+        val cleanDomain = domain.trimEnd('/').lowercase()
+        val isRootProbe = isRootQueryProbe(requestUrl) ||
+            finalUrl.trimEnd('/').lowercase() == cleanDomain
+
+        if (!isRootProbe) return false
+
+        val doc = Jsoup.parse(html, finalUrl)
+        val canonical = doc.selectFirst("link[rel=canonical]")?.attr("abs:href")?.trimEnd('/')?.lowercase().orEmpty()
+        val canonicalIsHomepage = canonical.isNotBlank() &&
+            (canonical == cleanDomain || canonical.removePrefix("https://www.") == cleanDomain.removePrefix("https://"))
+
+        val pageTitleNorm = ProviderContentMatcher.normalizeForFilter(doc.title())
+        val queryNorm = ProviderContentMatcher.normalizeForFilter(query)
+        val titleMentionsSearch = pageTitleNorm.contains("arama") ||
+            pageTitleNorm.contains("search") ||
+            pageTitleNorm.contains("sonuc") ||
+            pageTitleNorm.contains("result") ||
+            (queryNorm.length >= 3 && pageTitleNorm.contains(queryNorm))
+
+        if (canonicalIsHomepage && !titleMentionsSearch) return true
+        if (parsedItems.size >= 10 && !titleMentionsSearch) return true
+        return false
     }
 
     internal fun buildDirectSlugCandidates(
@@ -994,6 +1223,8 @@ class SiteProviderScraper(
                         detailUrl.contains("/dizi/", ignoreCase = true) ||
                         detailUrl.contains("/diziler/", ignoreCase = true) ||
                         detailUrl.contains("/series/", ignoreCase = true) -> "Dizi"
+                    type.equals("anime", ignoreCase = true) ||
+                        detailUrl.contains("/anime/", ignoreCase = true) -> "Anime"
                     type.equals("film", ignoreCase = true) ||
                         type.equals("movie", ignoreCase = true) ||
                         detailUrl.contains("/film/", ignoreCase = true) ||
@@ -1014,8 +1245,10 @@ class SiteProviderScraper(
                 )
             }
 
-            // First check common container arrays/maps (data, results, items)
-            for (containerKey in listOf("data", "results", "items")) {
+            val skippedKeys = setOf("people", "actors", "cast", "oyuncular", "counts", "meta", "pagination")
+
+            // First check common container arrays/maps (data, results, items, movies, series, anime)
+            for (containerKey in listOf("data", "results", "items", "movies", "series", "anime", "films", "diziler", "filmler")) {
                 val container = rootObj.get(containerKey) ?: continue
                 when {
                     container.isJsonArray -> {
@@ -1033,7 +1266,8 @@ class SiteProviderScraper(
 
             // Classic DiziPal map: { "1234": { "title": "Gassal", "url": "/dizi/gassal", "type": "series" }, ... }
             if (items.isEmpty()) {
-                for ((_, value) in rootObj.entrySet()) {
+                for ((key, value) in rootObj.entrySet()) {
+                    if (key.lowercase() in skippedKeys) continue
                     if (value.isJsonObject) {
                         extractFromObject(value.asJsonObject)
                     } else if (value.isJsonArray) {
@@ -1141,7 +1375,7 @@ class SiteProviderScraper(
             }
             ProviderKind.HDFILM -> doc.select("div.poster-container, article, .film-box, .movie-item, .film-item, .poster-item, .card-movie, .item")
             ProviderKind.INATBOX, ProviderKind.OTHER -> doc.select(
-                "a.poster[href], article, div.post-item, div.episode-item, div.search-item, li.search-item, " +
+                "div.sx-item, a.poster[href], article, div.post-item, div.episode-item, div.search-item, li.search-item, " +
                     ".result-item, .search-result, .search-card, .content-card, .poster-item, .film-box, " +
                     ".movie-item, .series-item, .dizi-item, .anime-card, .entry, .post, .item, .card, " +
                     ".poster, .card-movie, .poster-container, .movie-box, .film-card, .movie"
@@ -1158,7 +1392,11 @@ class SiteProviderScraper(
             val title = linkEl.attr("data-title").trim()
                 .ifBlank { el.selectFirst("span.film-title, strong.poster-title, h3 a, h2.title, .title, .name, .film-title, .movie-title, h2, h3, h4")?.text()?.trim().orEmpty() }
                 .ifBlank { linkEl.attr("title").trim() }
-                .ifBlank { el.select("img").attr("alt").trim() }
+                .ifBlank {
+                    el.select("img").attr("alt").trim()
+                        .replace(Regex("""(?i)\s+(?:dizi|film)\s+izle$"""), "")
+                        .trim()
+                }
                 .ifBlank { linkEl.text().trim() }
             if (isIgnoredLink(detailUrl, title)) continue
 
@@ -1175,7 +1413,7 @@ class SiteProviderScraper(
                 else -> linkEl.attr("data-year").trim()
                     .ifBlank { el.attr("data-year").trim() }
                     .ifBlank {
-                        el.selectFirst(".year, .poster-year, .date, .meta, .custom-fields-container, .film-year, span.year, span.film-yil")?.text().orEmpty()
+                        el.selectFirst(".year, .poster-year, .date, .meta, .custom-fields-container, .film-year, span.year, span.film-yil, p")?.text().orEmpty()
                     }
             }
             val parsedYear = Regex("""\b((?:19|20)\d{2})\b""")
@@ -1259,12 +1497,7 @@ class SiteProviderScraper(
         cookie: String?
     ): List<ContentItem>? {
         val catalog = fetchCatalog(provider, ua, cookie).getOrNull() ?: return null
-        val normalizedQuery = query.lowercase()
-        val terms = normalizedQuery.split(Regex("\\s+")).filter { it.length >= 2 }
-        return catalog.filter { item ->
-            val title = item.title.lowercase()
-            title.contains(normalizedQuery) || (terms.isNotEmpty() && terms.all(title::contains))
-        }
+        return catalog.filter { item -> matchesSearchQueryLoosely(item.title, query) }
     }
 
     suspend fun fetchContentDetail(
@@ -1286,7 +1519,9 @@ class SiteProviderScraper(
                 }
             }
             val doc = Jsoup.parse(html, detailUrl)
-            val isDizibox = detailUrl.contains("dizibox", ignoreCase = true)
+            val isDizibox = detailUrl.contains("dizibox", ignoreCase = true) &&
+                !detailUrl.contains("ddizibox", ignoreCase = true) &&
+                !detailUrl.contains("diziboxen", ignoreCase = true)
             val isHdFilm = detailUrl.contains("hdfilmcehennemi", ignoreCase = true)
 
             val title = extractCleanDetailTitle(doc)
@@ -1615,13 +1850,14 @@ class SiteProviderScraper(
         val seasonUrlPattern = Regex("""(?i)(?:/sezon[-/]?\d{1,2}|[-/]\d{1,2}-sezon(?:-[^/"']+)?|[?&]season=\d{1,2}|[?&]sezon=\d{1,2})/?$""")
 
         fun consider(rawUrl: String) {
-            val resolved = resolveUrl(detailUrl, rawUrl.trim())
+            val cleanedRaw = rawUrl.trim().substringBefore('#')
+            val resolved = resolveUrl(detailUrl, cleanedRaw).substringBefore('#')
             if (!resolved.startsWith("http")) return
             val parsed = resolved.toHttpUrlOrNull() ?: return
             if (!baseHost.isNullOrBlank() &&
                 !parsed.host.lowercase().removePrefix("www.").equals(baseHost, ignoreCase = true)
             ) return
-            if (resolved.trimEnd('/').equals(detailUrl.trimEnd('/'), ignoreCase = true)) return
+            if (resolved.trimEnd('/').equals(detailUrl.substringBefore('#').trimEnd('/'), ignoreCase = true)) return
             val lower = resolved.lowercase()
             if (lower.contains("-bolum") || lower.contains("/bolum") || lower.contains("/episode")) return
             seasonUrls.add(resolved)
@@ -1635,14 +1871,14 @@ class SiteProviderScraper(
         }
 
         doc.select("a[href]").forEach { link ->
-            val url = link.attr("abs:href")
+            val url = link.attr("abs:href").substringBefore('#')
             if (seasonUrlPattern.containsMatchIn(url)) {
                 consider(url)
             }
         }
 
         doc.select("select option[value]").forEach { opt ->
-            val rawVal = opt.attr("value").trim()
+            val rawVal = opt.attr("value").trim().substringBefore('#')
             if (seasonUrlPattern.containsMatchIn(rawVal)) {
                 consider(rawVal)
             }

@@ -1,5 +1,6 @@
 package com.example.falcontv.data.sync
 
+import com.example.falcontv.data.scraper.ResilientDns
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,11 +11,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 /**
- * Pure HTTPS REST client for optional Cloud Sync (e.g. Firebase Realtime Database REST API).
+ * Pure HTTPS REST client for Cloud Sync (Firebase Realtime Database REST API).
  * Zero Google Play Services dependency — works identically on Phones, Android TV, and Amazon Firestick.
  */
 class CloudSyncClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
