@@ -1,0 +1,461 @@
+package com.example.falcontv.data.sync
+
+import com.google.gson.Gson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Zero-configuration same-Wi-Fi / LAN sync transport:
+ * - Embedded lightweight TCP HTTP server (`/sync`, `/health`)
+ * - UDP broadcast discovery responder & prober (port 45871)
+ * - Direct HTTP exchange via OkHttp (works on Phones, Android TV, and Amazon Firestick)
+ */
+class LanSyncTransport(
+    private val localDeviceId: String,
+    private val localDeviceName: String,
+    private val localDeviceType: String,
+    private val activeChannelIdsProvider: () -> Set<String>,
+    private val onIncomingEnvelope: (envelope: SyncEncryptedEnvelope, remoteHost: String) -> SyncEncryptedEnvelope?,
+    private val gson: Gson = Gson(),
+    private val preferredTcpPort: Int = DEFAULT_TCP_PORT,
+    private val discoveryUdpPort: Int = DEFAULT_UDP_PORT
+) {
+    private val isRunning = AtomicBoolean(false)
+    private var serverSocket: ServerSocket? = null
+    private var udpSocket: DatagramSocket? = null
+    private var tcpThread: Thread? = null
+    private var udpThread: Thread? = null
+
+    @Volatile
+    var listeningTcpPort: Int = 0
+        private set
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .build()
+
+    @Synchronized
+    fun start() {
+        if (isRunning.get()) return
+        isRunning.set(true)
+        startTcpServer()
+        startUdpResponder()
+    }
+
+    @Synchronized
+    fun stop() {
+        if (!isRunning.getAndSet(false)) return
+        runCatching { serverSocket?.close() }
+        runCatching { udpSocket?.close() }
+        serverSocket = null
+        udpSocket = null
+        listeningTcpPort = 0
+    }
+
+    private fun startTcpServer() {
+        val bound = runCatching {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(preferredTcpPort))
+            }
+        }.getOrElse {
+            runCatching {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(0))
+                }
+            }.getOrNull()
+        } ?: return
+
+        serverSocket = bound
+        listeningTcpPort = bound.localPort
+
+        tcpThread = Thread({
+            while (isRunning.get() && !bound.isClosed) {
+                val client = try {
+                    bound.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                Thread({
+                    handleTcpClient(client)
+                }, "FalconLanSync-Conn").apply { isDaemon = true }.start()
+            }
+        }, "FalconLanSync-TCP").apply { isDaemon = true; start() }
+    }
+
+    private fun handleTcpClient(socket: Socket) {
+        socket.use { conn ->
+            try {
+                conn.soTimeout = 6_000
+                val remoteHost = conn.inetAddress?.hostAddress.orEmpty()
+                val input = BufferedInputStream(conn.getInputStream())
+                val headerBytes = ByteArrayOutputStream()
+                var matched = 0
+                var totalHeader = 0
+                while (totalHeader < MAX_HEADER_BYTES) {
+                    val b = input.read()
+                    if (b == -1) break
+                    headerBytes.write(b)
+                    totalHeader++
+                    matched = when {
+                        matched == 0 && b == '\r'.code -> 1
+                        matched == 1 && b == '\n'.code -> 2
+                        matched == 2 && b == '\r'.code -> 3
+                        matched == 3 && b == '\n'.code -> 4
+                        b == '\r'.code -> 1
+                        else -> 0
+                    }
+                    if (matched == 4) break
+                }
+
+                val headerText = headerBytes.toString(StandardCharsets.UTF_8.name())
+                val lines = headerText.split("\r\n")
+                val requestLine = lines.firstOrNull().orEmpty()
+                val parts = requestLine.split(" ")
+                val method = parts.getOrNull(0).orEmpty().uppercase()
+                val path = parts.getOrNull(1).orEmpty().substringBefore('?')
+
+                if (method == "GET" && path == "/health") {
+                    val info = """{"status":"ok","deviceId":"${escapeJson(localDeviceId)}","deviceName":"${escapeJson(localDeviceName)}","port":$listeningTcpPort}"""
+                    writeHttpResponse(conn, 200, "OK", info)
+                    return
+                }
+
+                if (method != "POST" || path != "/sync") {
+                    writeHttpResponse(conn, 404, "Not Found", """{"error":"not_found"}""")
+                    return
+                }
+
+                var contentLength = 0
+                for (i in 1 until lines.size) {
+                    val line = lines[i]
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        val key = line.substring(0, colon).trim()
+                        if (key.equals("Content-Length", ignoreCase = true)) {
+                            contentLength = line.substring(colon + 1).trim().toIntOrNull() ?: 0
+                            break
+                        }
+                    }
+                }
+
+                if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
+                    writeHttpResponse(conn, 400, "Bad Request", """{"error":"invalid_length"}""")
+                    return
+                }
+
+                val bodyBuffer = ByteArray(contentLength)
+                var readTotal = 0
+                while (readTotal < contentLength) {
+                    val n = input.read(bodyBuffer, readTotal, contentLength - readTotal)
+                    if (n == -1) break
+                    readTotal += n
+                }
+                if (readTotal < contentLength) {
+                    writeHttpResponse(conn, 400, "Bad Request", """{"error":"incomplete_body"}""")
+                    return
+                }
+
+                val bodyJson = String(bodyBuffer, StandardCharsets.UTF_8)
+                val incoming = runCatching {
+                    gson.fromJson(bodyJson, SyncEncryptedEnvelope::class.java)
+                }.getOrNull()
+
+                if (incoming == null || incoming.channelId.isBlank()) {
+                    writeHttpResponse(conn, 400, "Bad Request", """{"error":"invalid_envelope"}""")
+                    return
+                }
+
+                val reply = onIncomingEnvelope(incoming, remoteHost)
+                if (reply == null) {
+                    writeHttpResponse(conn, 401, "Unauthorized", """{"error":"channel_or_key_mismatch"}""")
+                } else {
+                    writeHttpResponse(conn, 200, "OK", gson.toJson(reply))
+                }
+            } catch (_: Exception) {
+                runCatching {
+                    writeHttpResponse(conn, 500, "Internal Server Error", """{"error":"sync_failed"}""")
+                }
+            }
+        }
+    }
+
+    private fun writeHttpResponse(socket: Socket, code: Int, reason: String, jsonBody: String) {
+        val bodyBytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.UTF_8)
+
+        val out = socket.getOutputStream()
+        out.write(headers)
+        out.write(bodyBytes)
+        out.flush()
+    }
+
+    private fun startUdpResponder() {
+        val socket = runCatching {
+            DatagramSocket(null).apply {
+                reuseAddress = true
+                broadcast = true
+                bind(InetSocketAddress(discoveryUdpPort))
+                soTimeout = 1_500
+            }
+        }.getOrNull() ?: return
+
+        udpSocket = socket
+        udpThread = Thread({
+            val buf = ByteArray(1024)
+            while (isRunning.get() && !socket.isClosed) {
+                try {
+                    val packet = DatagramPacket(buf, buf.size)
+                    socket.receive(packet)
+                    val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
+                    if (!msg.startsWith(DISCOVER_PREFIX)) continue
+                    val parts = msg.split('|')
+                    val requestedChannel = parts.getOrNull(1).orEmpty().trim()
+                    val requesterId = parts.getOrNull(2).orEmpty().trim()
+                    if (requestedChannel.isBlank() || requesterId == localDeviceId) continue
+
+                    val activeChannels = activeChannelIdsProvider()
+                    if (requestedChannel in activeChannels && listeningTcpPort > 0) {
+                        val safeName = localDeviceName.replace("|", " ").trim().ifBlank { "Falcon TV" }
+                        val safeType = localDeviceType.replace("|", " ").trim().ifBlank { "Android" }
+                        val responsePayload = "$PEER_PREFIX|$requestedChannel|$localDeviceId|$safeName|$safeType|$listeningTcpPort"
+                        val respBytes = responsePayload.toByteArray(StandardCharsets.UTF_8)
+                        val respPacket = DatagramPacket(
+                            respBytes,
+                            respBytes.size,
+                            packet.address,
+                            packet.port
+                        )
+                        socket.send(respPacket)
+                    }
+                } catch (_: SocketTimeoutException) {
+                    // loop and check isRunning
+                } catch (_: Exception) {
+                    if (!isRunning.get()) break
+                }
+            }
+        }, "FalconLanSync-UDP").apply { isDaemon = true; start() }
+    }
+
+    /**
+     * Discovers all Falcon TV peers on the same Wi-Fi/LAN that are hosting [channelId].
+     */
+    suspend fun discoverPeers(
+        channelId: String,
+        timeoutMs: Long = 1_800L
+    ): List<LanPeerEndpoint> = withContext(Dispatchers.IO) {
+        if (channelId.isBlank()) return@withContext emptyList()
+        val found = LinkedHashMap<String, LanPeerEndpoint>()
+        val probeBytes = "$DISCOVER_PREFIX|$channelId|$localDeviceId".toByteArray(StandardCharsets.UTF_8)
+        val targets = collectBroadcastTargets()
+
+        var socket: DatagramSocket? = null
+        try {
+            socket = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 350
+            }
+
+            fun sendBurst() {
+                for (addr in targets) {
+                    runCatching {
+                        val packet = DatagramPacket(probeBytes, probeBytes.size, addr, discoveryUdpPort)
+                        socket.send(packet)
+                    }
+                }
+            }
+
+            sendBurst()
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var sentSecondBurst = false
+            val recvBuf = ByteArray(1024)
+
+            while (System.currentTimeMillis() < deadline) {
+                val now = System.currentTimeMillis()
+                if (!sentSecondBurst && deadline - now <= timeoutMs / 2) {
+                    sentSecondBurst = true
+                    sendBurst()
+                }
+                try {
+                    val packet = DatagramPacket(recvBuf, recvBuf.size)
+                    socket.receive(packet)
+                    val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
+                    if (!msg.startsWith(PEER_PREFIX)) continue
+                    val parts = msg.split('|')
+                    val peerChannel = parts.getOrNull(1).orEmpty()
+                    val peerId = parts.getOrNull(2).orEmpty()
+                    val peerName = parts.getOrNull(3).orEmpty().ifBlank { "Falcon TV" }
+                    val peerType = parts.getOrNull(4).orEmpty().ifBlank { "Android" }
+                    val peerPort = parts.getOrNull(5)?.toIntOrNull() ?: 0
+                    val peerHost = packet.address?.hostAddress.orEmpty()
+
+                    if (peerChannel == channelId &&
+                        peerId.isNotBlank() &&
+                        peerId != localDeviceId &&
+                        peerHost.isNotBlank() &&
+                        peerPort in 1..65535
+                    ) {
+                        found[peerId] = LanPeerEndpoint(
+                            deviceId = peerId,
+                            deviceName = peerName,
+                            deviceType = peerType,
+                            host = peerHost,
+                            port = peerPort,
+                            channelId = peerChannel
+                        )
+                    }
+                } catch (_: SocketTimeoutException) {
+                    // keep waiting until deadline
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        } catch (_: Exception) {
+            // Return whatever was discovered
+        } finally {
+            runCatching { socket?.close() }
+        }
+
+        found.values.toList()
+    }
+
+    /**
+     * Performs an encrypted two-way HTTP snapshot exchange with a discovered or manual LAN peer.
+     */
+    suspend fun exchangeWithPeer(
+        host: String,
+        port: Int,
+        outgoingEnvelope: SyncEncryptedEnvelope
+    ): Result<SyncEncryptedEnvelope> = withContext(Dispatchers.IO) {
+        val cleanHost = host.trim()
+        val effectivePort = if (port in 1..65535) port else DEFAULT_TCP_PORT
+        if (cleanHost.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Geçersiz cihaz adresi."))
+        }
+        val url = "http://$cleanHost:$effectivePort/sync"
+        val body = gson.toJson(outgoingEnvelope).toRequestBody(JSON_MEDIA_TYPE)
+        val req = Request.Builder()
+            .url(url)
+            .post(body)
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val hint = if (resp.code == 401) {
+                        "Eşleştirme kodu veya şifre eşleşmedi."
+                    } else {
+                        "Cihaz yanıt vermedi (HTTP ${resp.code})."
+                    }
+                    throw IllegalStateException(hint)
+                }
+                val parsed = gson.fromJson(respBody, SyncEncryptedEnvelope::class.java)
+                    ?: throw IllegalStateException("Geçersiz eşitleme yanıtı.")
+                if (parsed.cipherTextBase64.isBlank() || parsed.ivBase64.isBlank()) {
+                    throw IllegalStateException("Eksik eşitleme paketi.")
+                }
+                parsed
+            }
+        }
+    }
+
+    private fun collectBroadcastTargets(): List<InetAddress> {
+        val result = LinkedHashSet<InetAddress>()
+        runCatching { result.add(InetAddress.getByName("255.255.255.255")) }
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                for (ifAddr in nif.interfaceAddresses) {
+                    val bcast = ifAddr.broadcast
+                    if (bcast is Inet4Address) {
+                        result.add(bcast)
+                    }
+                }
+            }
+        }
+        return result.toList()
+    }
+
+    private fun escapeJson(value: String): String {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
+
+    companion object {
+        const val DEFAULT_UDP_PORT = 45871
+        const val DEFAULT_TCP_PORT = 45872
+        private const val DISCOVER_PREFIX = "FALCON_DISCOVER_V1"
+        private const val PEER_PREFIX = "FALCON_PEER_V1"
+        private const val MAX_HEADER_BYTES = 16 * 1024
+        private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun getLocalIpv4Address(): String {
+            return runCatching {
+                val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching ""
+                var fallback = ""
+                while (interfaces.hasMoreElements()) {
+                    val nif = interfaces.nextElement()
+                    if (!nif.isUp || nif.isLoopback) continue
+                    val addresses = nif.inetAddresses
+                    while (addresses.hasMoreElements()) {
+                        val addr = addresses.nextElement()
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            val ip = addr.hostAddress.orEmpty()
+                            if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                                return@runCatching ip
+                            }
+                            if (fallback.isBlank()) fallback = ip
+                        }
+                    }
+                }
+                fallback
+            }.getOrDefault("")
+        }
+
+        fun parseManualHostAndPort(rawInput: String): Pair<String, Int>? {
+            val cleaned = rawInput.trim()
+                .removePrefix("http://")
+                .removePrefix("https://")
+                .substringBefore('/')
+                .trim()
+            if (cleaned.isBlank()) return null
+            val colonIdx = cleaned.lastIndexOf(':')
+            return if (colonIdx > 0 && cleaned.indexOf(':') == colonIdx) {
+                val host = cleaned.substring(0, colonIdx).trim()
+                val port = cleaned.substring(colonIdx + 1).trim().toIntOrNull() ?: DEFAULT_TCP_PORT
+                if (host.isBlank()) null else host to port
+            } else {
+                cleaned to DEFAULT_TCP_PORT
+            }
+        }
+    }
+}

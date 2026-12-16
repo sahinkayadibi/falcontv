@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+
+    <!-- Iconic HBO Max Deep Royal Violet Gradient Background -->
+    <path android:pathData="M0,0h120v120h-120z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="120"
+                android:endY="120"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#190845" android:offset="0.0" />
+                <item android:color="#4C1D95" android:offset="0.52" />
+                <item android:color="#8B2CF5" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft Signature Radial Purple Glow -->
+    <path
+        android:fillColor="#A855F7"
+        android:fillAlpha="0.32"
+        android:pathData="M60,18 A42,42 0 1,1 59.99,18 Z" />
+
+    <!-- ===== HBO (Upper Row, Bold Geometric) ===== -->
+    <!-- H -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M23,28 H30.5 V40.5 H40.5 V28 H48 V57 H40.5 V46.8 H30.5 V57 H23 Z" />
+
+    <!-- B -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M52,28 H65.5 C71.2,28 74.8,31.1 74.8,35.6 C74.8,38.8 72.9,41.1 70,42 C73.7,42.8 76,45.6 76,49.4 C76,54.3 72,57 65.8,57 H52 Z M59.3,33.6 V39.8 H64.6 C66.8,39.8 68,38.6 68,36.7 C68,34.8 66.8,33.6 64.6,33.6 Z M59.3,44.8 V51.4 H65.2 C67.7,51.4 69.1,50.1 69.1,48.1 C69.1,46 67.7,44.8 65.2,44.8 Z" />
+
+    <!-- O (Iconic HBO ring with center dot) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M91.5,27.5 C99.8,27.5 106,33.9 106,42.5 C106,51.1 99.8,57.5 91.5,57.5 C83.2,57.5 77,51.1 77,42.5 C77,33.9 83.2,27.5 91.5,27.5 Z M91.5,34.3 C87,34.3 83.8,37.8 83.8,42.5 C83.8,47.2 87,50.7 91.5,50.7 C96,50.7 99.2,47.2 99.2,42.5 C99.2,37.8 96,34.3 91.5,34.3 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M91.5,37.8 A4.7,4.7 0 1,1 91.49,37.8 Z" />
+
+    <!-- ===== MAX (Lower Row, Crisp Bold) ===== -->
+    <!-- M -->
+    <path
+        android:fillColor="#F5F3FF"
+        android:pathData="M21,67 H28.2 L35,79.5 L41.8,67 H49 V92 H42.6 V77.6 L36.8,88.2 H33.2 L27.4,77.6 V92 H21 Z" />
+
+    <!-- A -->
+    <path
+        android:fillColor="#F5F3FF"
+        android:fillType="evenOdd"
+        android:pathData="M60.5,67 H67.3 L76.6,92 H69.7 L68,86.9 H59.8 L58.1,92 H51.2 Z M61.4,81.6 H66.4 L63.9,73.8 Z" />
+
+    <!-- X -->
+    <path
+        android:fillColor="#F5F3FF"
+        android:pathData="M78,67 H85.4 L90.6,75.4 L95.8,67 H103.2 L94.6,79.3 L103.8,92 H96.3 L90.6,83.2 L84.9,92 H77.4 L86.6,79.3 Z" />
+</vector>

@@ -1,0 +1,593 @@
+package com.example.falcontv.data.model
+
+enum class BottomNavTab {
+    HOME,
+    MOVIES,
+    SERIES,
+    LIVE_TV,
+    PLATFORMS
+}
+
+data class GenreCategory(
+    val id: Int,
+    val name: String
+)
+
+data class LiveTvChannel(
+    val id: String,
+    val name: String,
+    val category: String,
+    val logoUrl: String,
+    val streamUrl: String,
+    val accentHex: Long = 0xFF8B5CF6
+) {
+    fun toContentItem(): ContentItem = ContentItem(
+        id = id,
+        title = name,
+        posterUrl = logoUrl,
+        detailUrl = streamUrl,
+        category = category,
+        providerName = "Canlı TV"
+    )
+}
+
+data class StreamingPlatform(
+    val id: String,
+    val name: String,
+    val category: String,
+    val logoUrl: String,
+    val brandColorHex: Long,
+    val accentTextColorHex: Long = 0xFFFFFFFF,
+    val shortMark: String,
+    val tmdbWatchProviderId: Int? = null,
+    val tmdbNetworkId: Int? = null,
+    val watchRegion: String = "TR",
+    val inatBoxCategoryName: String? = null,
+    val fallbackSearchQueries: List<String> = emptyList()
+)
+
+data class HeroBannerItem(
+    val id: String,
+    val tmdbId: Int,
+    val title: String,
+    val originalTitle: String = "",
+    val overview: String,
+    val backdropUrl: String,
+    val posterUrl: String,
+    val rating: Double,
+    val year: String,
+    val durationLabel: String = "",
+    val primaryGenre: String = "",
+    val badgeLabel: String = "TREND #1 • FİLM",
+    val detailUrl: String,
+    val isMovie: Boolean = true
+) {
+    fun toContentItem(): ContentItem = ContentItem(
+        id = id,
+        title = title,
+        posterUrl = posterUrl.ifBlank { backdropUrl },
+        detailUrl = detailUrl,
+        category = primaryGenre.ifBlank { if (isMovie) "Film" else "Dizi" },
+        providerName = "TMDb",
+        year = year
+    )
+}
+
+object DiscoveryCatalogs {
+
+    val DEFAULT_MOVIE_GENRES: List<GenreCategory> = listOf(
+        GenreCategory(0, "Tümü"),
+        GenreCategory(28, "Aksiyon"),
+        GenreCategory(35, "Komedi"),
+        GenreCategory(18, "Dram"),
+        GenreCategory(878, "Bilim Kurgu"),
+        GenreCategory(27, "Korku"),
+        GenreCategory(53, "Gerilim"),
+        GenreCategory(16, "Animasyon"),
+        GenreCategory(12, "Macera"),
+        GenreCategory(80, "Suç"),
+        GenreCategory(14, "Fantastik"),
+        GenreCategory(10749, "Romantik"),
+        GenreCategory(99, "Belgesel"),
+        GenreCategory(10751, "Aile")
+    )
+
+    val DEFAULT_SERIES_GENRES: List<GenreCategory> = listOf(
+        GenreCategory(0, "Tümü"),
+        GenreCategory(10759, "Aksiyon & Macera"),
+        GenreCategory(18, "Dram"),
+        GenreCategory(35, "Komedi"),
+        GenreCategory(10765, "Bilim Kurgu & Fantazi"),
+        GenreCategory(80, "Suç"),
+        GenreCategory(9648, "Gizem"),
+        GenreCategory(16, "Animasyon"),
+        GenreCategory(99, "Belgesel"),
+        GenreCategory(10751, "Aile"),
+        GenreCategory(10768, "Savaş & Politik")
+    )
+
+    val LIVE_TV_CATEGORIES: List<String> = listOf(
+        "Tümü",
+        "Ulusal",
+        "Haber",
+        "Spor",
+        "Belgesel",
+        "Çocuk",
+        "Müzik",
+        "Sinema"
+    )
+
+    val DEFAULT_LIVE_TV_CHANNELS: List<LiveTvChannel> = listOf(
+        // Ulusal
+        LiveTvChannel(
+            id = "tv_trt1",
+            name = "TRT 1",
+            category = "Ulusal",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-1-logo.png",
+            streamUrl = "https://tv-trt1.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFFE11D48
+        ),
+        LiveTvChannel(
+            id = "tv_atv",
+            name = "ATV",
+            category = "Ulusal",
+            logoUrl = "https://i.imgur.com/8K4wK3L.png",
+            streamUrl = "https://trkvz-live.daioncdn.net/atv/atv.m3u8",
+            accentHex = 0xFF0EA5E9
+        ),
+        LiveTvChannel(
+            id = "tv_kanald",
+            name = "Kanal D",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3c/Kanal_D_logo.svg/240px-Kanal_D_logo.svg.png",
+            streamUrl = "https://demiroren-live.daioncdn.net/kanald/kanald.m3u8",
+            accentHex = 0xFF2563EB
+        ),
+        LiveTvChannel(
+            id = "tv_showtv",
+            name = "Show TV",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Show_TV_logo.svg/240px-Show_TV_logo.svg.png",
+            streamUrl = "https://ciner-live.daioncdn.net/showtv/showtv.m3u8",
+            accentHex = 0xFFDC2626
+        ),
+        LiveTvChannel(
+            id = "tv_startv",
+            name = "Star TV",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/5/50/Star_TV_logo.svg/240px-Star_TV_logo.svg.png",
+            streamUrl = "https://dogus-live.daioncdn.net/startv/startv.m3u8",
+            accentHex = 0xFF7C3AED
+        ),
+        LiveTvChannel(
+            id = "tv_now",
+            name = "NOW",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/5/56/NOW_Turkey_logo.svg/240px-NOW_Turkey_logo.svg.png",
+            streamUrl = "https://uycyyuuzyh.turknet.ercdn.net/nphindgytw/nowtv/nowtv.m3u8",
+            accentHex = 0xFFEF4444
+        ),
+        LiveTvChannel(
+            id = "tv_tv8",
+            name = "TV8",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3e/TV8_logo.svg/240px-TV8_logo.svg.png",
+            streamUrl = "https://tv8-live.daioncdn.net/tv8/tv8.m3u8",
+            accentHex = 0xFF0284C7
+        ),
+        LiveTvChannel(
+            id = "tv_kanal7",
+            name = "Kanal 7",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c8/Kanal_7_logo.svg/240px-Kanal_7_logo.svg.png",
+            streamUrl = "https://kanal7-live.daioncdn.net/kanal7/kanal7.m3u8",
+            accentHex = 0xFF1D4ED8
+        ),
+        LiveTvChannel(
+            id = "tv_beyaztv",
+            name = "Beyaz TV",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/5/53/Beyaz_TV_logo.svg/240px-Beyaz_TV_logo.svg.png",
+            streamUrl = "https://beyaztv-live.daioncdn.net/beyaztv/beyaztv.m3u8",
+            accentHex = 0xFF6366F1
+        ),
+        LiveTvChannel(
+            id = "tv_360",
+            name = "360 TV",
+            category = "Ulusal",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/360_TV_logo.svg/240px-360_TV_logo.svg.png",
+            streamUrl = "https://turkmedya-live.ercdn.net/tv360/tv360.m3u8",
+            accentHex = 0xFF14B8A6
+        ),
+        // Haber
+        LiveTvChannel(
+            id = "tv_trthaber",
+            name = "TRT Haber",
+            category = "Haber",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-haber-logo.png",
+            streamUrl = "https://tv-trthaber.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFFDC2626
+        ),
+        LiveTvChannel(
+            id = "tv_ntv",
+            name = "NTV",
+            category = "Haber",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b5/NTV_logo.svg/240px-NTV_logo.svg.png",
+            streamUrl = "https://dogus-live.daioncdn.net/ntv/ntv.m3u8",
+            accentHex = 0xFF0369A1
+        ),
+        LiveTvChannel(
+            id = "tv_cnnturk",
+            name = "CNN Türk",
+            category = "Haber",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/6/66/CNN_T%C3%BCrk_logo.svg/240px-CNN_T%C3%BCrk_logo.svg.png",
+            streamUrl = "https://demiroren-live.daioncdn.net/cnnturk/cnnturk.m3u8",
+            accentHex = 0xFFB91C1C
+        ),
+        LiveTvChannel(
+            id = "tv_haberturk",
+            name = "Habertürk",
+            category = "Haber",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/0/07/Habert%C3%BCrk_TV_logo.svg/240px-Habert%C3%BCrk_TV_logo.svg.png",
+            streamUrl = "https://ciner-live.daioncdn.net/haberturktv/haberturktv.m3u8",
+            accentHex = 0xFF991B1B
+        ),
+        LiveTvChannel(
+            id = "tv_ahaber",
+            name = "A Haber",
+            category = "Haber",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/4/45/A_Haber_logo.svg/240px-A_Haber_logo.svg.png",
+            streamUrl = "https://trkvz-live.daioncdn.net/ahaber/ahaber.m3u8",
+            accentHex = 0xFFEA580C
+        ),
+        LiveTvChannel(
+            id = "tv_bloomberght",
+            name = "Bloomberg HT",
+            category = "Haber",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/5/56/Bloomberg_HT_logo.svg/240px-Bloomberg_HT_logo.svg.png",
+            streamUrl = "https://ciner-live.daioncdn.net/bloomberght/bloomberght.m3u8",
+            accentHex = 0xFF4F46E5
+        ),
+        LiveTvChannel(
+            id = "tv_trtworld",
+            name = "TRT World",
+            category = "Haber",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-world-logo.png",
+            streamUrl = "https://tv-trtworld.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFF0891B2
+        ),
+        // Spor
+        LiveTvChannel(
+            id = "tv_trtspor",
+            name = "TRT Spor",
+            category = "Spor",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-spor-logo.png",
+            streamUrl = "https://tv-trtspor1.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFF16A34A
+        ),
+        LiveTvChannel(
+            id = "tv_trtsporyildiz",
+            name = "TRT Spor Yıldız",
+            category = "Spor",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-spor-yildiz-logo.png",
+            streamUrl = "https://tv-trtspor2.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFF15803D
+        ),
+        LiveTvChannel(
+            id = "tv_aspor",
+            name = "A Spor",
+            category = "Spor",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f2/A_Spor_logo.svg/240px-A_Spor_logo.svg.png",
+            streamUrl = "https://trkvz-live.daioncdn.net/aspor/aspor.m3u8",
+            accentHex = 0xFF059669
+        ),
+        LiveTvChannel(
+            id = "tv_htspor",
+            name = "HT Spor",
+            category = "Spor",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/0/07/Habert%C3%BCrk_TV_logo.svg/240px-Habert%C3%BCrk_TV_logo.svg.png",
+            streamUrl = "https://ciner-live.daioncdn.net/htspor/htspor.m3u8",
+            accentHex = 0xFF10B981
+        ),
+        // Belgesel
+        LiveTvChannel(
+            id = "tv_trtbelgesel",
+            name = "TRT Belgesel",
+            category = "Belgesel",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-belgesel-logo.png",
+            streamUrl = "https://tv-trtbelgesel.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFFCA8A04
+        ),
+        LiveTvChannel(
+            id = "tv_trt2",
+            name = "TRT 2",
+            category = "Belgesel",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-2-logo.png",
+            streamUrl = "https://tv-trt2.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFFD97706
+        ),
+        LiveTvChannel(
+            id = "tv_dmax",
+            name = "DMAX",
+            category = "Belgesel",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d3/DMAX_logo.svg/240px-DMAX_logo.svg.png",
+            streamUrl = "https://dogus-live.daioncdn.net/dmax/dmax.m3u8",
+            accentHex = 0xFFEA580C
+        ),
+        LiveTvChannel(
+            id = "tv_tlc",
+            name = "TLC",
+            category = "Belgesel",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/7/74/TLC_Logo.svg/240px-TLC_Logo.svg.png",
+            streamUrl = "https://dogus-live.daioncdn.net/tlc/tlc.m3u8",
+            accentHex = 0xFFE11D48
+        ),
+        // Çocuk
+        LiveTvChannel(
+            id = "tv_trtcocuk",
+            name = "TRT Çocuk",
+            category = "Çocuk",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-cocuk-logo.png",
+            streamUrl = "https://tv-trtcocuk.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFFF59E0B
+        ),
+        LiveTvChannel(
+            id = "tv_minikago",
+            name = "Minika GO",
+            category = "Çocuk",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/1/10/Minika_GO_logo.svg/240px-Minika_GO_logo.svg.png",
+            streamUrl = "https://trkvz-live.daioncdn.net/minikago/minikago.m3u8",
+            accentHex = 0xFF06B6D4
+        ),
+        LiveTvChannel(
+            id = "tv_minikacocuk",
+            name = "Minika Çocuk",
+            category = "Çocuk",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0a/Minika_%C3%87ocuk_logo.svg/240px-Minika_%C3%87ocuk_logo.svg.png",
+            streamUrl = "https://trkvz-live.daioncdn.net/minikacocuk/minikacocuk.m3u8",
+            accentHex = 0xFFEC4899
+        ),
+        // Müzik
+        LiveTvChannel(
+            id = "tv_trtmuzik",
+            name = "TRT Müzik",
+            category = "Müzik",
+            logoUrl = "https://cdn-i.pr.trt.com.tr/trttv/2021/05/03/trt-muzik-logo.png",
+            streamUrl = "https://tv-trtmuzik.medya.trt.com.tr/master.m3u8",
+            accentHex = 0xFF9333EA
+        ),
+        LiveTvChannel(
+            id = "tv_kralpop",
+            name = "Kral Pop TV",
+            category = "Müzik",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Kral_Pop_TV_logo.svg/240px-Kral_Pop_TV_logo.svg.png",
+            streamUrl = "https://dogus-live.daioncdn.net/kralpoptv/kralpoptv.m3u8",
+            accentHex = 0xFFDB2777
+        ),
+        // Sinema
+        LiveTvChannel(
+            id = "tv_tv2",
+            name = "teve2",
+            category = "Sinema",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7c/Teve2_logo.svg/240px-Teve2_logo.svg.png",
+            streamUrl = "https://demiroren-live.daioncdn.net/teve2/teve2.m3u8",
+            accentHex = 0xFF8B5CF6
+        ),
+        LiveTvChannel(
+            id = "tv_a2",
+            name = "a2",
+            category = "Sinema",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/20/A2_TV_logo.svg/240px-A2_TV_logo.svg.png",
+            streamUrl = "https://trkvz-live.daioncdn.net/a2tv/a2tv.m3u8",
+            accentHex = 0xFFF97316
+        )
+    )
+
+    val PLATFORM_CATEGORIES: List<String> = listOf(
+        "Tümü",
+        "Global",
+        "Yerli",
+        "Sinema & Sanat",
+        "Spor"
+    )
+
+    val DEFAULT_PLATFORMS: List<StreamingPlatform> = listOf(
+        StreamingPlatform(
+            id = "netflix",
+            name = "Netflix",
+            category = "Global",
+            logoUrl = "https://image.tmdb.org/t/p/original/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg",
+            brandColorHex = 0xFFE50914,
+            shortMark = "N",
+            tmdbWatchProviderId = 8,
+            tmdbNetworkId = 213,
+            inatBoxCategoryName = "Netflix"
+        ),
+        StreamingPlatform(
+            id = "disney_plus",
+            name = "Disney+",
+            category = "Global",
+            logoUrl = "https://image.tmdb.org/t/p/original/97yvRBw1GzX7fXprcF80er19ot.jpg",
+            brandColorHex = 0xFF113CCF,
+            shortMark = "D+",
+            tmdbWatchProviderId = 337,
+            tmdbNetworkId = 2739,
+            inatBoxCategoryName = "Disney+"
+        ),
+        StreamingPlatform(
+            id = "prime_video",
+            name = "Amazon Prime Video",
+            category = "Global",
+            logoUrl = "https://image.tmdb.org/t/p/original/dQeAar5H991VYporEjUspolDarG.jpg",
+            brandColorHex = 0xFF00A8E1,
+            shortMark = "prime",
+            tmdbWatchProviderId = 119,
+            tmdbNetworkId = 1024,
+            inatBoxCategoryName = "Amazon Prime"
+        ),
+        StreamingPlatform(
+            id = "max",
+            name = "Max (HBO)",
+            category = "Global",
+            logoUrl = "https://image.tmdb.org/t/p/original/fksCUZ9QDWZMUwL2LgMtLckROUN.jpg",
+            brandColorHex = 0xFF002BE7,
+            shortMark = "max",
+            tmdbWatchProviderId = 1899,
+            tmdbNetworkId = 49,
+            watchRegion = "US",
+            inatBoxCategoryName = "HBO Max"
+        ),
+        StreamingPlatform(
+            id = "apple_tv",
+            name = "Apple TV+",
+            category = "Global",
+            logoUrl = "https://image.tmdb.org/t/p/original/2E03IAZsX4ZaUqM7tXlctEPMGWS.jpg",
+            brandColorHex = 0xFF1C1C1E,
+            shortMark = "tv+",
+            tmdbWatchProviderId = 350,
+            tmdbNetworkId = 2552,
+            watchRegion = "US"
+        ),
+        StreamingPlatform(
+            id = "blutv",
+            name = "HBO Max (BluTV)",
+            category = "Yerli",
+            logoUrl = "",
+            brandColorHex = 0xFF3A1382,
+            shortMark = "HBO MAX",
+            tmdbWatchProviderId = 341,
+            tmdbNetworkId = 2890,
+            inatBoxCategoryName = "HBO Max",
+            fallbackSearchQueries = listOf(
+                "Prens", "Behzat Ç.", "Saygı", "İlk ve Son", "Alef",
+                "Bozkır", "Börü", "Yeşilçam", "Doğu", "Magarsus", "Kıyma", "Çekiç ve Gül",
+                "The Last of Us", "House of the Dragon"
+            )
+        ),
+        StreamingPlatform(
+            id = "exxen",
+            name = "EXXEN",
+            category = "Yerli",
+            logoUrl = "",
+            brandColorHex = 0xFFFFCB05,
+            accentTextColorHex = 0xFF111111,
+            shortMark = "EXXEN",
+            tmdbWatchProviderId = 1791,
+            tmdbNetworkId = 4438,
+            inatBoxCategoryName = "EXXEN",
+            fallbackSearchQueries = listOf(
+                "Gibi", "Leyla ile Mecnun", "Konuşanlar", "Sadece Arkadaşız",
+                "Hükümsüz", "Şeref Bey", "Vahşi Şeyler", "Sihirli Annem",
+                "Aşk Kumardır", "Ölüm Zamanı", "İlginç Bazı Olaylar", "Yetiş Zeynep"
+            )
+        ),
+        StreamingPlatform(
+            id = "gain",
+            name = "GAİN",
+            category = "Yerli",
+            logoUrl = "",
+            brandColorHex = 0xFFE11D48,
+            shortMark = "GAİN",
+            tmdbWatchProviderId = 1861,
+            tmdbNetworkId = 4796,
+            inatBoxCategoryName = "Gain",
+            fallbackSearchQueries = listOf(
+                "Ayak İşleri", "10 Bin Adım", "Mahsun J", "Ru", "Aslında Özgürsün",
+                "Hamlet", "Şahsiyet", "Doğu", "Etkileyici", "Cezailer", "Arın", "Esas Oğlan"
+            )
+        ),
+        StreamingPlatform(
+            id = "tabii",
+            name = "tabii",
+            category = "Yerli",
+            logoUrl = "",
+            brandColorHex = 0xFF00C48C,
+            accentTextColorHex = 0xFF061B15,
+            shortMark = "tabii",
+            tmdbNetworkId = 6502,
+            inatBoxCategoryName = "Tabii",
+            fallbackSearchQueries = listOf(
+                "Gassal", "Mevlana Celaleddin-i Rumi", "Kudüs Fatihi Selahaddin Eyyubi",
+                "Mehmed: Fetihler Sultanı", "Yeşil Deniz: Milenyum", "Modern Doğu Masalları",
+                "Şebeke", "Hay Sultan", "Teşkilat", "Gönül Dağı", "Son Gün", "Hür",
+                "Altay", "Akif", "Küçük Dahi İbn-i Sina", "Tozkoparan İskender"
+            )
+        ),
+        StreamingPlatform(
+            id = "mubi",
+            name = "MUBI",
+            category = "Sinema & Sanat",
+            logoUrl = "https://image.tmdb.org/t/p/original/fj9Y8iIMFUC6952HwxbGixTQPb7.jpg",
+            brandColorHex = 0xFF001489,
+            shortMark = "MUBI",
+            tmdbWatchProviderId = 11,
+            inatBoxCategoryName = "MUBI Filmleri"
+        ),
+        StreamingPlatform(
+            id = "paramount_plus",
+            name = "Paramount+",
+            category = "Global",
+            logoUrl = "https://image.tmdb.org/t/p/original/h5DcR0J2EESLitnhR8xLG1QymTE.jpg",
+            brandColorHex = 0xFF0064FF,
+            shortMark = "P+",
+            tmdbWatchProviderId = 531,
+            tmdbNetworkId = 4330,
+            watchRegion = "US"
+        ),
+        StreamingPlatform(
+            id = "tod",
+            name = "TOD / beIN",
+            category = "Spor",
+            logoUrl = "",
+            brandColorHex = 0xFF4B1D8C,
+            shortMark = "TOD",
+            tmdbWatchProviderId = null,
+            fallbackSearchQueries = listOf(
+                "Erkek Severse", "Hayaller ve Hayatlar", "Var Bunlar", "Sorgu",
+                "Zamanın Kapıları", "Fandom", "Oğlum", "Aile", "Dune", "Oppenheimer",
+                "Interstellar", "Gladyatör", "Sarmaşık Zamanı", "Aşka Düşman"
+            )
+        )
+    )
+
+    fun applyPlatformOrder(
+        platforms: List<StreamingPlatform>,
+        savedOrderIds: List<String>
+    ): List<StreamingPlatform> {
+        if (savedOrderIds.isEmpty()) return platforms
+        val byId = platforms.associateBy { it.id }
+        val ordered = mutableListOf<StreamingPlatform>()
+        val used = mutableSetOf<String>()
+        for (id in savedOrderIds) {
+            val match = byId[id]
+            if (match != null && used.add(id)) {
+                ordered.add(match)
+            }
+        }
+        for (p in platforms) {
+            if (used.add(p.id)) {
+                ordered.add(p)
+            }
+        }
+        return ordered
+    }
+
+    fun movePlatform(
+        platforms: List<StreamingPlatform>,
+        fromIndex: Int,
+        toIndex: Int
+    ): List<StreamingPlatform> {
+        if (fromIndex == toIndex) return platforms
+        if (fromIndex !in platforms.indices || toIndex !in platforms.indices) return platforms
+        val mutable = platforms.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return mutable
+    }
+
+    fun resolveGenreName(genreIds: List<Int>?, isMovie: Boolean): String {
+        val list = if (isMovie) DEFAULT_MOVIE_GENRES else DEFAULT_SERIES_GENRES
+        val firstId = genreIds?.firstOrNull() ?: return if (isMovie) "Film" else "Dizi"
+        return list.firstOrNull { it.id == firstId }?.name ?: if (isMovie) "Film" else "Dizi"
+    }
+}

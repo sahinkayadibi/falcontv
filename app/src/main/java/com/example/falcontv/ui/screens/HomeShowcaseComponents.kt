@@ -1,0 +1,1155 @@
+package com.example.falcontv.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.falcontv.R
+import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.HeroBannerItem
+import com.example.falcontv.data.model.LiveTvChannel
+import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.StreamingPlatform
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
+import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Üst çubuk:
+ * - Solda: Uygulama logosunun üstünde 3 çizgi (menü ikonu)
+ * - Ortada: Arama kutusu
+ * - Sağda: Kaydettiklerim kısayolu
+ */
+@Composable
+fun FalconTopHeaderBar(
+    searchQuery: String,
+    searchPlaceholder: String,
+    isMyListActive: Boolean,
+    savedCount: Int,
+    onOpenDrawer: () -> Unit,
+    onSearchQueryChanged: (String) -> Unit,
+    onToggleMyList: () -> Unit,
+    menuButtonFocusRequester: FocusRequester = remember { FocusRequester() },
+    onMenuFocusChanged: (Boolean) -> Unit = {},
+    onSearchFocusChanged: (Boolean) -> Unit = {}
+) {
+    val focusManager = LocalFocusManager.current
+    var isMenuFocused by remember { mutableStateOf(false) }
+    var isSearchFocused by remember { mutableStateOf(false) }
+    var isMyListFocused by remember { mutableStateOf(false) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Uygulama Logosu + Üzerinde 3 Çizgi Menü İkonu
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .scale(if (isMenuFocused) 1.08f else 1f)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .border(
+                        width = if (isMenuFocused) 2.5.dp else 1.dp,
+                        color = if (isMenuFocused) {
+                            Color.White
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        },
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                    .focusRequester(menuButtonFocusRequester)
+                    .onFocusChanged { state ->
+                        isMenuFocused = state.isFocused
+                        onMenuFocusChanged(state.isFocused)
+                    }
+                    .clickable { onOpenDrawer() },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "Falcon TV Menü",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.52f)
+                            else Color.Black.copy(alpha = 0.42f)
+                        )
+                )
+                Icon(
+                    imageVector = Icons.Default.Menu,
+                    contentDescription = "Menüyü Aç",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            // Arama Kutusu
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = if (isSearchFocused) 2.dp else 1.dp,
+                    color = when {
+                        isSearchFocused -> Color.White
+                        searchQuery.isNotEmpty() -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    }
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = searchPlaceholder,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChanged,
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    isSearchFocused = state.isFocused
+                                    onSearchFocusChanged(state.isFocused)
+                                }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type == KeyEventType.KeyDown) {
+                                        when (keyEvent.key) {
+                                            Key.DirectionLeft -> {
+                                                if (searchQuery.isEmpty()) {
+                                                    menuButtonFocusRequester.requestFocus()
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            Key.DirectionRight -> {
+                                                if (searchQuery.isEmpty()) {
+                                                    focusManager.moveFocus(FocusDirection.Right)
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            Key.DirectionDown -> {
+                                                focusManager.moveFocus(FocusDirection.Down)
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChanged("") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Temizle",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Kaydettiklerim Butonu
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .scale(if (isMyListFocused) 1.08f else 1f)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        if (isMyListActive) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    )
+                    .border(
+                        width = if (isMyListFocused) 2.5.dp else 1.dp,
+                        color = when {
+                            isMyListFocused -> Color.White
+                            isMyListActive -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        },
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                    .onFocusChanged { isMyListFocused = it.isFocused }
+                    .clickable { onToggleMyList() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isMyListActive) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    contentDescription = "Kaydettiklerim",
+                    tint = if (isMyListActive || isMyListFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp)
+                )
+                if (savedCount > 0 && !isMyListActive) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 6.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Ekli tasarıma uygun büyük trend film kart şeridi (kaydırılabilir + ok butonlu + alt nokta göstergeli).
+ */
+@Composable
+fun HeroMovieCarousel(
+    items: List<HeroBannerItem>,
+    savedKeySet: Set<String>,
+    onPlayNow: (HeroBannerItem) -> Unit,
+    onOpenDetails: (HeroBannerItem) -> Unit,
+    onToggleSave: (HeroBannerItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (items.isEmpty()) {
+        // Yüklenirken sade yer tutucu kart
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .height(340.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        return
+    }
+
+    val pagerState = rememberPagerState(pageCount = { items.size })
+    val scope = rememberCoroutineScope()
+
+    // Kullanıcı dokunmadığında 7 saniyede bir otomatik geçiş
+    LaunchedEffect(pagerState.settledPage, items.size) {
+        if (items.size > 1) {
+            delay(7000)
+            val next = (pagerState.currentPage + 1) % items.size
+            pagerState.animateScrollToPage(next)
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            pageSpacing = 12.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) { page ->
+            val hero = items[page]
+            val isSaved = WatchProgressHelper.extractContentKey(hero.detailUrl) in savedKeySet
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(352.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF141620))
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                    .clickable { onOpenDetails(hero) }
+            ) {
+                // Arka Plan Görseli
+                AsyncImage(
+                    model = hero.backdropUrl.ifBlank { hero.posterUrl },
+                    contentDescription = hero.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Alt Kısım Koyu Gradyan
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Black.copy(alpha = 0.18f),
+                                    0.38f to Color.Black.copy(alpha = 0.32f),
+                                    0.68f to Color(0xFF0E1016).copy(alpha = 0.86f),
+                                    1.0f to Color(0xFF0B0D12).copy(alpha = 0.97f)
+                                )
+                            )
+                        )
+                )
+
+                // Sağ Üst Önceki / Sonraki Ok Butonları
+                if (items.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clickable {
+                                    val prev = if (pagerState.currentPage == 0) items.lastIndex else pagerState.currentPage - 1
+                                    scope.launch { pagerState.animateScrollToPage(prev) }
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "Önceki",
+                                tint = Color.White,
+                                modifier = Modifier.padding(6.dp)
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clickable {
+                                    val next = (pagerState.currentPage + 1) % items.size
+                                    scope.launch { pagerState.animateScrollToPage(next) }
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "Sonraki",
+                                tint = Color.White,
+                                modifier = Modifier.padding(6.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Alt İçerik Alanı (Rozetler, Başlık, Özet, Aksiyon Butonları)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                ) {
+                    // Metadata Etiket Şeridi
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item(key = "badge") {
+                            HeroMetaPill(
+                                text = hero.badgeLabel,
+                                highlighted = true
+                            )
+                        }
+                        if (hero.rating > 0.0) {
+                            item(key = "rating") {
+                                HeroMetaPill(
+                                    text = "★ ${String.format(Locale.US, "%.1f", hero.rating)}"
+                                )
+                            }
+                        }
+                        if (hero.year.isNotBlank()) {
+                            item(key = "year") {
+                                HeroMetaPill(text = hero.year)
+                            }
+                        }
+                        if (hero.durationLabel.isNotBlank()) {
+                            item(key = "duration") {
+                                HeroMetaPill(text = hero.durationLabel)
+                            }
+                        }
+                        if (hero.primaryGenre.isNotBlank()) {
+                            item(key = "genre") {
+                                HeroMetaPill(text = hero.primaryGenre)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = hero.title,
+                        color = Color.White,
+                        fontSize = 24.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = hero.overview,
+                        color = Color.White.copy(alpha = 0.80f),
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Aksiyon Butonları: Hemen İzle | Detaylar | Kaydet
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onPlayNow(hero) },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF7ED89A),
+                                contentColor = Color(0xFF0A2414)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(46.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Hemen İzle",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { onOpenDetails(hero) },
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.White.copy(alpha = 0.12f),
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .height(46.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Detaylar",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                maxLines = 1
+                            )
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isSaved) {
+                                Color(0xFF7ED89A).copy(alpha = 0.24f)
+                            } else {
+                                Color.White.copy(alpha = 0.12f)
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSaved) Color(0xFF7ED89A) else Color.White.copy(alpha = 0.24f)
+                            ),
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clickable { onToggleSave(hero) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSaved) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd,
+                                    contentDescription = if (isSaved) "Kaydedildi" else "Kaydet",
+                                    tint = if (isSaved) Color(0xFF7ED89A) else Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Alt Sayfa Gösterge Noktaları
+        if (items.size > 1) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(items.size) { index ->
+                    val isSelected = pagerState.currentPage == index
+                    Box(
+                        modifier = Modifier
+                            .height(5.dp)
+                            .width(if (isSelected) 24.dp else 6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (isSelected) Color(0xFFE05263)
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            )
+                            .clickable {
+                                scope.launch { pagerState.animateScrollToPage(index) }
+                            }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroMetaPill(
+    text: String,
+    highlighted: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.45f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (highlighted) Color.White.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.16f)
+        )
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+/**
+ * Ana Sayfa keşif akışı:
+ * 1. Trend Film Kart Şeridi
+ * 2. İzlemeye Devam Et
+ * 3. Başlıca Film İçerikleri
+ * 4. Başlıca Dizi İçerikleri
+ * 5. Başlıca TV Kanalları
+ * 6. Platform İçerikleri
+ * 7. (Varsa) Aktif Site Kaynağı içerikleri
+ */
+@Composable
+fun HomeShowcaseFeed(
+    heroItems: List<HeroBannerItem>,
+    continueWatchingItems: List<WatchProgress>,
+    featuredMovies: List<ContentItem>,
+    featuredSeries: List<ContentItem>,
+    liveTvChannels: List<LiveTvChannel>,
+    orderedPlatforms: List<StreamingPlatform>,
+    selectedHomePlatform: StreamingPlatform?,
+    homePlatformItems: List<ContentItem>,
+    isHomePlatformLoading: Boolean,
+    activeProvider: SiteProvider?,
+    providerCatalogItems: List<ContentItem>,
+    favoriteKeySet: Set<String>,
+    savedKeySet: Set<String>,
+    onPlayHeroNow: (HeroBannerItem) -> Unit,
+    onOpenHeroDetails: (HeroBannerItem) -> Unit,
+    onToggleSaveHero: (HeroBannerItem) -> Unit,
+    onResumeWatchProgress: (WatchProgress) -> Unit,
+    onRemoveContinueWatching: (WatchProgress) -> Unit,
+    onOpenMoviesTab: () -> Unit,
+    onOpenSeriesTab: () -> Unit,
+    onOpenLiveTvTab: () -> Unit,
+    onOpenPlatformsTab: () -> Unit,
+    onSelectHomePlatform: (StreamingPlatform) -> Unit,
+    onPlayLiveTvChannel: (LiveTvChannel) -> Unit,
+    onContentItemSelected: (ContentItem) -> Unit,
+    onToggleFavorite: (ContentItem) -> Unit,
+    onOpenProviderManager: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
+    ) {
+        // 1. Trend Film Kart Şeridi
+        item(key = "home_hero_carousel") {
+            HeroMovieCarousel(
+                items = heroItems,
+                savedKeySet = savedKeySet,
+                onPlayNow = onPlayHeroNow,
+                onOpenDetails = onOpenHeroDetails,
+                onToggleSave = onToggleSaveHero
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        // 2. İzlemeye Devam Et Videoları
+        item(key = "home_continue_watching") {
+            HomeSectionHeader(
+                title = "İzlemeye Devam Et",
+                trailingLabel = if (continueWatchingItems.isNotEmpty()) "${continueWatchingItems.size} içerik" else null,
+                onSeeAll = null
+            )
+            if (continueWatchingItems.isEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Yarım bıraktığınız film ve diziler burada görünür.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(
+                        continueWatchingItems,
+                        key = { idx, it -> "home_cw_${idx}_${it.contentKey}_${it.episodeKey}" }
+                    ) { _, progress ->
+                        ContinueWatchingCard(
+                            progress = progress,
+                            onClick = { onResumeWatchProgress(progress) },
+                            onRemove = { onRemoveContinueWatching(progress) }
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        // 3. Başlıca Film İçerikleri (Alt menü 2. sekme)
+        item(key = "home_featured_movies") {
+            HomeSectionHeader(
+                title = "Başlıca Filmler",
+                onSeeAll = onOpenMoviesTab
+            )
+            if (featuredMovies.isEmpty()) {
+                HomeRowLoadingPlaceholder()
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(
+                        featuredMovies.take(16),
+                        key = { idx, it -> "hm_${idx}_${it.id}_${it.detailUrl}" }
+                    ) { _, item ->
+                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                        FalconPosterCard(
+                            contentItem = item,
+                            isFavorite = isFav,
+                            onClick = { onContentItemSelected(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            modifier = Modifier.width(115.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        // 4. Başlıca Dizi İçerikleri (Alt menü 3. sekme)
+        item(key = "home_featured_series") {
+            HomeSectionHeader(
+                title = "Başlıca Diziler",
+                onSeeAll = onOpenSeriesTab
+            )
+            if (featuredSeries.isEmpty()) {
+                HomeRowLoadingPlaceholder()
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(
+                        featuredSeries.take(16),
+                        key = { idx, it -> "hs_${idx}_${it.id}_${it.detailUrl}" }
+                    ) { _, item ->
+                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                        FalconPosterCard(
+                            contentItem = item,
+                            isFavorite = isFav,
+                            onClick = { onContentItemSelected(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            modifier = Modifier.width(115.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        // 5. Başlıca TV Kanalları (Alt menü 4. sekme)
+        item(key = "home_live_tv") {
+            HomeSectionHeader(
+                title = "Başlıca TV Kanalları",
+                onSeeAll = onOpenLiveTvTab
+            )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(liveTvChannels.take(14), key = { "htv_${it.id}" }) { channel ->
+                    HomeLiveTvMiniCard(
+                        channel = channel,
+                        onClick = { onPlayLiveTvChannel(channel) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        // 6. Platform İçerikleri (Alt menü 5. sekme)
+        item(key = "home_platforms") {
+            HomeSectionHeader(
+                title = "Platform İçerikleri",
+                onSeeAll = onOpenPlatformsTab
+            )
+            // Kullanıcının sıraladığı platform logoları
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(orderedPlatforms, key = { "hplat_${it.id}" }) { platform ->
+                    val isSelected = selectedHomePlatform?.id == platform.id
+                    HomePlatformLogoChip(
+                        platform = platform,
+                        isSelected = isSelected,
+                        onClick = { onSelectHomePlatform(platform) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (isHomePlatformLoading) {
+                HomeRowLoadingPlaceholder()
+            } else if (homePlatformItems.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(
+                        homePlatformItems.take(16),
+                        key = { idx, it -> "hpi_${idx}_${it.id}_${it.detailUrl}" }
+                    ) { _, item ->
+                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                        FalconPosterCard(
+                            contentItem = item,
+                            isFavorite = isFav,
+                            onClick = { onContentItemSelected(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            modifier = Modifier.width(115.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        // 7. Aktif Site Kaynağı Vitrini (varsa)
+        if (activeProvider != null && providerCatalogItems.isNotEmpty()) {
+            item(key = "home_active_provider_showcase") {
+                HomeSectionHeader(
+                    title = "Kaynak: ${activeProvider.name}",
+                    trailingLabel = "Değiştir",
+                    onSeeAll = onOpenProviderManager
+                )
+                val distinctProviderItems = remember(providerCatalogItems) {
+                    providerCatalogItems
+                        .distinctBy { it.detailUrl.trim().lowercase().ifBlank { it.title } }
+                        .take(16)
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(
+                        distinctProviderItems,
+                        key = { idx, it -> "hsrc_${idx}_${it.detailUrl}_${it.title}" }
+                    ) { _, item ->
+                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                        FalconPosterCard(
+                            contentItem = item,
+                            isFavorite = isFav,
+                            onClick = { onContentItemSelected(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            modifier = Modifier.width(115.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSectionHeader(
+    title: String,
+    trailingLabel: String? = null,
+    onSeeAll: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (onSeeAll != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onSeeAll() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = trailingLabel ?: "Tümü",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Tümü",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        } else if (!trailingLabel.isNullOrBlank()) {
+            Text(
+                text = trailingLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeRowLoadingPlaceholder() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(120.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(26.dp),
+            strokeWidth = 2.5.dp
+        )
+    }
+}
+
+@Composable
+private fun HomeLiveTvMiniCard(
+    channel: LiveTvChannel,
+    onClick: () -> Unit
+) {
+    var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
+    val accent = Color(channel.accentHex)
+
+    Surface(
+        modifier = Modifier
+            .width(126.dp)
+            .clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(accent.copy(alpha = 0.9f), accent.copy(alpha = 0.55f))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!logoLoaded) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Tv,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = channel.name.take(6).uppercase(),
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                if (channel.logoUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(if (logoLoaded) Color.White.copy(alpha = 0.94f) else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = channel.logoUrl,
+                            contentDescription = channel.name,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { logoLoaded = true },
+                            onError = { logoLoaded = false },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(6.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(7.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444))
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = channel.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomePlatformLogoChip(
+    platform: StreamingPlatform,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    var logoLoaded by remember(platform.logoUrl) { mutableStateOf(false) }
+    val brandBg = Color(platform.brandColorHex)
+    val brandText = Color(platform.accentTextColorHex)
+
+    val localLogoRes = when (platform.id) {
+        "tod" -> R.drawable.logo_bein_tod
+        "blutv" -> R.drawable.logo_hbo_max
+        else -> null
+    }
+
+    Box(
+        modifier = Modifier
+            .size(width = 64.dp, height = 54.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(brandBg)
+            .border(
+                width = if (isSelected) 2.5.dp else 1.dp,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        if (localLogoRes != null) {
+            Image(
+                painter = painterResource(id = localLogoRes),
+                contentDescription = platform.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            if (!logoLoaded) {
+                Text(
+                    text = platform.shortMark,
+                    color = brandText,
+                    fontWeight = FontWeight.Black,
+                    fontSize = if (platform.shortMark.length <= 2) 18.sp else 12.sp,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+            if (platform.logoUrl.isNotBlank()) {
+                AsyncImage(
+                    model = platform.logoUrl,
+                    contentDescription = platform.name,
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { logoLoaded = true },
+                    onError = { logoLoaded = false },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}

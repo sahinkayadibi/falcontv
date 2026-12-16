@@ -1,0 +1,335 @@
+package com.example.falcontv.data.sync
+
+import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.PairedDevice
+import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.scraper.SiteDomainHelper
+import java.util.Locale
+
+/**
+ * Deterministic, conflict-free merge logic for Falcon TV user data across devices.
+ * Pure Kotlin (no Android framework calls) so it is 100% unit-testable.
+ */
+object SyncMerger {
+
+    private const val MAX_WATCH_PROGRESS_ENTRIES = 80
+    private const val MAX_TOMBSTONE_ENTRIES = 250
+
+    fun canonicalContentKey(item: ContentItem): String {
+        val extracted = WatchProgressHelper.extractContentKey(item.detailUrl)
+        return extracted.ifBlank { item.detailUrl.trim().lowercase(Locale.ROOT) }
+    }
+
+    fun merge(
+        local: SyncSnapshot,
+        remote: SyncSnapshot,
+        localDeviceId: String = local.deviceId
+    ): SyncSnapshot {
+        val now = maxOf(local.updatedAt, remote.updatedAt, System.currentTimeMillis())
+
+        val (mergedFavorites, mergedFavAdded, mergedFavDeleted) = mergeContentLists(
+            localItems = local.favorites,
+            localAddedAt = local.favoriteAddedAt,
+            localDeletedAt = local.favoriteDeletedAt,
+            localFallbackTs = local.updatedAt,
+            remoteItems = remote.favorites,
+            remoteAddedAt = remote.favoriteAddedAt,
+            remoteDeletedAt = remote.favoriteDeletedAt,
+            remoteFallbackTs = remote.updatedAt
+        )
+
+        val (mergedSaved, mergedSavedAdded, mergedSavedDeleted) = mergeContentLists(
+            localItems = local.savedItems,
+            localAddedAt = local.savedAddedAt,
+            localDeletedAt = local.savedDeletedAt,
+            localFallbackTs = local.updatedAt,
+            remoteItems = remote.savedItems,
+            remoteAddedAt = remote.savedAddedAt,
+            remoteDeletedAt = remote.savedDeletedAt,
+            remoteFallbackTs = remote.updatedAt
+        )
+
+        val (mergedWatchProgress, mergedWatchDeleted) = mergeWatchProgress(
+            localList = local.watchProgress,
+            localDeleted = local.watchProgressDeletedAt,
+            remoteList = remote.watchProgress,
+            remoteDeleted = remote.watchProgressDeletedAt
+        )
+
+        val mergedCustomSites = mergeCustomSiteProviders(
+            localSites = local.customSiteProviders,
+            remoteSites = remote.customSiteProviders
+        )
+
+        val mergedDomainOverrides = mergeStringMaps(
+            localMap = local.domainOverrides,
+            localTs = local.updatedAt,
+            remoteMap = remote.domainOverrides,
+            remoteTs = remote.updatedAt
+        )
+
+        val mergedNameOverrides = mergeStringMaps(
+            localMap = local.nameOverrides,
+            localTs = local.updatedAt,
+            remoteMap = remote.nameOverrides,
+            remoteTs = remote.updatedAt
+        )
+
+        val mergedDevices = mergePairedDevices(
+            localDevices = local.pairedDevices,
+            remoteDevices = remote.pairedDevices,
+            localDeviceId = localDeviceId
+        )
+
+        return SyncSnapshot(
+            schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
+            deviceId = localDeviceId.ifBlank { local.deviceId },
+            deviceName = local.deviceName,
+            deviceType = local.deviceType,
+            updatedAt = now,
+            favorites = mergedFavorites,
+            favoriteAddedAt = trimTombstones(mergedFavAdded),
+            favoriteDeletedAt = trimTombstones(mergedFavDeleted),
+            savedItems = mergedSaved,
+            savedAddedAt = trimTombstones(mergedSavedAdded),
+            savedDeletedAt = trimTombstones(mergedSavedDeleted),
+            watchProgress = mergedWatchProgress,
+            watchProgressDeletedAt = trimTombstones(mergedWatchDeleted),
+            customSiteProviders = mergedCustomSites,
+            domainOverrides = mergedDomainOverrides,
+            nameOverrides = mergedNameOverrides,
+            pairedDevices = mergedDevices
+        )
+    }
+
+    private fun mergeContentLists(
+        localItems: List<ContentItem>,
+        localAddedAt: Map<String, Long>,
+        localDeletedAt: Map<String, Long>,
+        localFallbackTs: Long,
+        remoteItems: List<ContentItem>,
+        remoteAddedAt: Map<String, Long>,
+        remoteDeletedAt: Map<String, Long>,
+        remoteFallbackTs: Long
+    ): Triple<List<ContentItem>, Map<String, Long>, Map<String, Long>> {
+        val localByKey = LinkedHashMap<String, ContentItem>()
+        localItems.forEach { item ->
+            val key = canonicalContentKey(item)
+            if (key.isNotBlank() && !localByKey.containsKey(key)) {
+                localByKey[key] = item
+            }
+        }
+        val remoteByKey = LinkedHashMap<String, ContentItem>()
+        remoteItems.forEach { item ->
+            val key = canonicalContentKey(item)
+            if (key.isNotBlank() && !remoteByKey.containsKey(key)) {
+                remoteByKey[key] = item
+            }
+        }
+
+        val allKeys = LinkedHashSet<String>().apply {
+            addAll(localByKey.keys)
+            addAll(remoteByKey.keys)
+            addAll(localAddedAt.keys)
+            addAll(remoteAddedAt.keys)
+            addAll(localDeletedAt.keys)
+            addAll(remoteDeletedAt.keys)
+        }
+
+        val mergedAdded = HashMap<String, Long>()
+        val mergedDeleted = HashMap<String, Long>()
+        val activeEntries = ArrayList<Pair<Long, ContentItem>>()
+
+        val safeLocalFallback = if (localFallbackTs > 0L) localFallbackTs else 1L
+        val safeRemoteFallback = if (remoteFallbackTs > 0L) remoteFallbackTs else 1L
+
+        for (key in allKeys) {
+            val localItem = localByKey[key]
+            val remoteItem = remoteByKey[key]
+
+            val localAdd = localAddedAt[key] ?: if (localItem != null) safeLocalFallback else 0L
+            val remoteAdd = remoteAddedAt[key] ?: if (remoteItem != null) safeRemoteFallback else 0L
+            val bestAdd = maxOf(localAdd, remoteAdd)
+            if (bestAdd > 0L) mergedAdded[key] = bestAdd
+
+            val localDel = localDeletedAt[key] ?: 0L
+            val remoteDel = remoteDeletedAt[key] ?: 0L
+            val bestDel = maxOf(localDel, remoteDel)
+            if (bestDel > 0L) mergedDeleted[key] = bestDel
+
+            // Item stays active unless a strictly newer delete tombstone supersedes the add timestamp
+            if (bestAdd > 0L && bestAdd >= bestDel) {
+                val chosen = when {
+                    localItem != null && remoteItem == null -> localItem
+                    localItem == null && remoteItem != null -> remoteItem
+                    localItem != null && remoteItem != null -> {
+                        if (remoteAdd > localAdd) preferRicherContentItem(remoteItem, localItem)
+                        else preferRicherContentItem(localItem, remoteItem)
+                    }
+                    else -> null
+                }
+                if (chosen != null) {
+                    activeEntries.add(bestAdd to chosen)
+                }
+            }
+        }
+
+        val sortedItems = activeEntries
+            .sortedByDescending { it.first }
+            .map { it.second }
+
+        return Triple(sortedItems, mergedAdded, mergedDeleted)
+    }
+
+    private fun preferRicherContentItem(primary: ContentItem, fallback: ContentItem): ContentItem {
+        return primary.copy(
+            posterUrl = primary.posterUrl.ifBlank { fallback.posterUrl },
+            year = primary.year.ifBlank { fallback.year },
+            category = primary.category.ifBlank { fallback.category },
+            providerName = primary.providerName.ifBlank { fallback.providerName }
+        )
+    }
+
+    private fun mergeWatchProgress(
+        localList: List<WatchProgress>,
+        localDeleted: Map<String, Long>,
+        remoteList: List<WatchProgress>,
+        remoteDeleted: Map<String, Long>
+    ): Pair<List<WatchProgress>, Map<String, Long>> {
+        val mergedDeleted = HashMap<String, Long>()
+        (localDeleted.keys + remoteDeleted.keys).forEach { key ->
+            val maxTs = maxOf(localDeleted[key] ?: 0L, remoteDeleted[key] ?: 0L)
+            if (maxTs > 0L) mergedDeleted[key] = maxTs
+        }
+
+        val byEpisodeKey = HashMap<String, WatchProgress>()
+
+        fun consider(entry: WatchProgress) {
+            val epKey = entry.episodeKey.ifBlank { WatchProgressHelper.normalizeEpisodeKey(entry.episodeUrl) }
+            if (epKey.isBlank() || entry.durationMs <= 0L) return
+            val contentKey = entry.contentKey.ifBlank {
+                WatchProgressHelper.extractContentKey(entry.episodeUrl, entry.contentDetailUrl)
+            }
+            val deletedAt = mergedDeleted[contentKey] ?: 0L
+            if (deletedAt > entry.lastWatchedAt) return
+
+            val normalized = entry.copy(episodeKey = epKey, contentKey = contentKey)
+            val existing = byEpisodeKey[epKey]
+            if (existing == null) {
+                byEpisodeKey[epKey] = normalized
+            } else {
+                val incomingWins = normalized.lastWatchedAt > existing.lastWatchedAt ||
+                    (normalized.lastWatchedAt == existing.lastWatchedAt && normalized.positionMs > existing.positionMs)
+                if (incomingWins) {
+                    byEpisodeKey[epKey] = normalized.copy(
+                        posterUrl = normalized.posterUrl.ifBlank { existing.posterUrl },
+                        backdropUrl = normalized.backdropUrl.ifBlank { existing.backdropUrl },
+                        episodeTitle = normalized.episodeTitle.ifBlank { existing.episodeTitle },
+                        episodeCode = normalized.episodeCode.ifBlank { existing.episodeCode }
+                    )
+                }
+            }
+        }
+
+        localList.forEach(::consider)
+        remoteList.forEach(::consider)
+
+        val sorted = byEpisodeKey.values
+            .sortedByDescending { it.lastWatchedAt }
+            .take(MAX_WATCH_PROGRESS_ENTRIES)
+
+        return sorted to mergedDeleted
+    }
+
+    private fun mergeCustomSiteProviders(
+        localSites: List<SiteProvider>,
+        remoteSites: List<SiteProvider>
+    ): List<SiteProvider> {
+        val byHost = LinkedHashMap<String, SiteProvider>()
+
+        fun keyFor(site: SiteProvider): String {
+            val host = SiteDomainHelper.extractHostDisplay(site.mainUrl).lowercase(Locale.ROOT)
+            return host.ifBlank { site.mainUrl.trim().lowercase(Locale.ROOT) }
+        }
+
+        localSites.filter { it.isCustom }.forEach { site ->
+            val key = keyFor(site)
+            if (key.isNotBlank()) byHost[key] = site
+        }
+        remoteSites.filter { it.isCustom }.forEach { site ->
+            val key = keyFor(site)
+            if (key.isNotBlank() && !byHost.containsKey(key)) {
+                byHost[key] = site
+            }
+        }
+        return byHost.values.toList()
+    }
+
+    private fun mergeStringMaps(
+        localMap: Map<String, String>,
+        localTs: Long,
+        remoteMap: Map<String, String>,
+        remoteTs: Long
+    ): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        if (remoteTs > localTs) {
+            result.putAll(localMap)
+            result.putAll(remoteMap)
+        } else {
+            result.putAll(remoteMap)
+            result.putAll(localMap)
+        }
+        return result
+    }
+
+    private fun mergePairedDevices(
+        localDevices: List<PairedDevice>,
+        remoteDevices: List<PairedDevice>,
+        localDeviceId: String
+    ): List<PairedDevice> {
+        val byId = LinkedHashMap<String, PairedDevice>()
+
+        fun upsert(device: PairedDevice) {
+            if (device.id.isBlank()) return
+            // Skip legacy placeholder ID if a real device already exists
+            val existing = byId[device.id]
+            val normalized = device.copy(isCurrentDevice = device.id == localDeviceId)
+            if (existing == null) {
+                byId[device.id] = normalized
+            } else {
+                val newer = if (normalized.lastSyncedAt >= existing.lastSyncedAt) normalized else existing
+                val older = if (newer === normalized) existing else normalized
+                byId[device.id] = newer.copy(
+                    isCurrentDevice = device.id == localDeviceId,
+                    name = newer.name.ifBlank { older.name },
+                    deviceType = newer.deviceType.ifBlank { older.deviceType },
+                    pairingCode = newer.pairingCode.ifBlank { older.pairingCode },
+                    lastHost = newer.lastHost.ifBlank { older.lastHost },
+                    lastPort = if (newer.lastPort > 0) newer.lastPort else older.lastPort,
+                    pairedAt = maxOf(newer.pairedAt, older.pairedAt),
+                    lastSyncedAt = maxOf(newer.lastSyncedAt, older.lastSyncedAt)
+                )
+            }
+        }
+
+        localDevices.forEach(::upsert)
+        remoteDevices.forEach(::upsert)
+
+        return byId.values
+            .sortedWith(
+                compareByDescending<PairedDevice> { it.isCurrentDevice }
+                    .thenByDescending { it.lastSyncedAt }
+                    .thenByDescending { it.pairedAt }
+            )
+    }
+
+    private fun trimTombstones(map: Map<String, Long>): Map<String, Long> {
+        if (map.size <= MAX_TOMBSTONE_ENTRIES) return map
+        return map.entries
+            .sortedByDescending { it.value }
+            .take(MAX_TOMBSTONE_ENTRIES)
+            .associate { it.key to it.value }
+    }
+}

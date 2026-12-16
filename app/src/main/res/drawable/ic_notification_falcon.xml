@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+
+    <group
+        android:translateX="-23"
+        android:translateY="-24">
+        <!-- Upper Swept Wing & Head -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M27,31 C43,27 60,31 73,41 C78,45 82,49 84,52 C79,53 74,52 69,49 C64,46 56,43 47,44 L59,49 C50,49 40,46 31,42 Z" />
+
+        <!-- Crest & Beak -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M35,44 C49,42 63,46 75,53 L83,54 C79,57 73,59 67,58 C61,57 54,54 46,55 L34,52 Z" />
+
+        <!-- Middle Wing Blade -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M29,56 C41,54 55,56 69,60 C60,66 49,71 37,74 L44,64 Z" />
+
+        <!-- Tail Sweep -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M36,76 C48,74 60,69 72,62 C64,71 52,79 34,82 Z" />
+    </group>
+</vector>

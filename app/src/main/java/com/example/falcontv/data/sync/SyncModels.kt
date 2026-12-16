@@ -1,0 +1,82 @@
+package com.example.falcontv.data.sync
+
+import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.PairedDevice
+import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.WatchProgress
+
+/**
+ * Full user state exchanged between paired Falcon TV devices (Phone <-> Fire TV / Android TV).
+ */
+data class SyncSnapshot(
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val deviceType: String = "Android",
+    val updatedAt: Long = System.currentTimeMillis(),
+    val favorites: List<ContentItem> = emptyList(),
+    val favoriteAddedAt: Map<String, Long> = emptyMap(),
+    val favoriteDeletedAt: Map<String, Long> = emptyMap(),
+    val savedItems: List<ContentItem> = emptyList(),
+    val savedAddedAt: Map<String, Long> = emptyMap(),
+    val savedDeletedAt: Map<String, Long> = emptyMap(),
+    val watchProgress: List<WatchProgress> = emptyList(),
+    val watchProgressDeletedAt: Map<String, Long> = emptyMap(),
+    val customSiteProviders: List<SiteProvider> = emptyList(),
+    val domainOverrides: Map<String, String> = emptyMap(),
+    val nameOverrides: Map<String, String> = emptyMap(),
+    val pairedDevices: List<PairedDevice> = emptyList()
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 1
+    }
+}
+
+/**
+ * Encrypted wire envelope sent over LAN HTTP or optional HTTPS Cloud REST endpoint.
+ */
+data class SyncEncryptedEnvelope(
+    val version: Int = 1,
+    val channelId: String = "",
+    val senderDeviceId: String = "",
+    val senderDeviceName: String = "",
+    val senderDeviceType: String = "",
+    val senderPort: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val ivBase64: String = "",
+    val cipherTextBase64: String = ""
+)
+
+data class LanPeerEndpoint(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceType: String,
+    val host: String,
+    val port: Int,
+    val channelId: String
+)
+
+data class SyncOutcome(
+    val syncedPeers: Int,
+    val syncedViaCloud: Boolean,
+    val syncedViaLan: Boolean,
+    val favoritesCount: Int,
+    val savedCount: Int,
+    val watchProgressCount: Int,
+    val customSitesCount: Int,
+    val peerNames: List<String> = emptyList(),
+    val summaryMessage: String
+)
+
+sealed class SyncStatusState {
+    data object Idle : SyncStatusState()
+    data class Syncing(val message: String) : SyncStatusState()
+    data class Success(
+        val summary: String,
+        val syncedAt: Long = System.currentTimeMillis(),
+        val viaLan: Boolean = false,
+        val viaCloud: Boolean = false
+    ) : SyncStatusState()
+    data class Info(val message: String) : SyncStatusState()
+    data class Error(val message: String) : SyncStatusState()
+}
