@@ -1,7 +1,57 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+// =========================================================================
+// YENI SURUM YAYINLAMAK ICIN SADECE BU SATIRI DEGISTIRIP PUSH EDIN.
+// versionCode otomatik hesaplanir ve GitHub Actions imzali Release APK yayinlar.
+// =========================================================================
+val appVersionName = "6.3"
+
+fun computeVersionCode(versionName: String): Int {
+    val parts = versionName
+        .trim()
+        .removePrefix("v")
+        .removePrefix("V")
+        .substringBefore('-')
+        .substringBefore('+')
+        .split('.')
+        .mapNotNull { Regex("""\d+""").find(it)?.value?.toIntOrNull() }
+    val major = parts.getOrElse(0) { 0 }
+    val minor = parts.getOrElse(1) { 0 }
+    val patch = parts.getOrElse(2) { 0 }
+    return maxOf(6, major * 10_000 + minor * 100 + patch)
+}
+
+val appVersionCode = computeVersionCode(appVersionName)
+
+val keystoreProperties = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(envName: String, propName: String): String? =
+    System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: keystoreProperties.getProperty(propName)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStorePath = signingProp("FALCON_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingProp("FALCON_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingProp("FALCON_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingProp("FALCON_KEY_PASSWORD", "keyPassword")
+val releaseStoreFile = releaseStorePath?.let { path ->
+    val direct = File(path)
+    if (direct.isAbsolute) direct else rootProject.file(path)
+}?.takeIf { it.isFile }
+val hasReleaseSigning = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
 
 android {
     namespace = "com.example.falcontv"
@@ -13,14 +63,30 @@ android {
         applicationId = "com.example.falcontv"
         minSdk = 24
         targetSdk = 37
-        versionCode = 5
-        versionName = "6.2"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             isShrinkResources = false
             proguardFiles(
@@ -36,6 +102,15 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+tasks.register("printVersionInfo") {
+    val vName = appVersionName
+    val vCode = appVersionCode
+    doLast {
+        println("VERSION_NAME=$vName")
+        println("VERSION_CODE=$vCode")
     }
 }
 

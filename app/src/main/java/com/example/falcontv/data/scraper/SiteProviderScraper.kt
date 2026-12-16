@@ -12,6 +12,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -39,8 +42,13 @@ data class ExtractedStream(
 class SiteProviderScraper(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .dns(ResilientDns)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        })
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 ) {
@@ -3530,58 +3538,67 @@ class SiteProviderScraper(
         }
 
         // 1. Modern hdfilmcehennemi.nl source buttons: fetch all /video/{id}/ endpoints IN PARALLEL
+        // with a tight per-button timeout so one slow mirror never stalls video startup.
         val altButtons = parseHdFilmAlternativeButtons(doc)
+        val fastApiClient = client.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
         val buttonIframeResults = coroutineScope {
             altButtons.map { (videoId, langLabel, playerLabel) ->
                 async(Dispatchers.IO) {
                     val found = mutableListOf<Triple<String, String, String>>()
-                    try {
-                        val apiUrl = "$origin/video/$videoId/"
-                        val apiReq = Request.Builder()
-                            .url(apiUrl)
-                            .header("User-Agent", ua)
-                            .header("X-Requested-With", "fetch")
-                            .header("Accept", "*/*")
-                            .header("Content-Type", "application/json")
-                            .header("Referer", episodeUrl)
-                            .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
-                            .build()
-                        val body = client.newCall(apiReq).execute().use { resp ->
-                            if (!resp.isSuccessful) return@use ""
-                            resp.body?.string() ?: ""
-                        }
-                        if (body.isNotBlank()) {
-                            val htmlChunk = try {
-                                val root = JsonParser.parseString(body).asJsonObject
-                                root.getAsJsonObject("data")?.get("html")?.asString
-                                    ?: root.get("html")?.asString
-                                    ?: body
-                            } catch (_: Exception) {
-                                body
+                    withTimeoutOrNull(3_500L) {
+                        try {
+                            val apiUrl = "$origin/video/$videoId/"
+                            val apiReq = Request.Builder()
+                                .url(apiUrl)
+                                .header("User-Agent", ua)
+                                .header("X-Requested-With", "fetch")
+                                .header("Accept", "*/*")
+                                .header("Content-Type", "application/json")
+                                .header("Referer", episodeUrl)
+                                .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
+                                .build()
+                            val body = fastApiClient.executeCancellable(apiReq).use { resp ->
+                                if (!resp.isSuccessful) return@use ""
+                                resp.body?.string() ?: ""
                             }
-                            val iframeDoc = Jsoup.parse(htmlChunk, episodeUrl)
-                            for (frame in iframeDoc.select("iframe")) {
-                                val rawSrc = frame.attr("data-src")
-                                    .ifBlank { frame.attr("data-lazy-src") }
-                                    .ifBlank { frame.attr("src") }
-                                    .replace("\\/", "/")
-                                    .replace("{rapidrame_id}", "")
-                                    .trim()
-                                if (rawSrc.isBlank() || rawSrc.contains("youtube", ignoreCase = true)) continue
-                                val resolved = resolveUrl(episodeUrl, rawSrc)
-                                if (resolved.startsWith("http")) {
-                                    val effectivePlayer = if (isCloseEmbedUrl(resolved)) "Close"
-                                    else if (resolved.contains("/rplayer/", ignoreCase = true)) "Rapidrame"
-                                    else playerLabel
-                                    found.add(Triple("vid_$videoId", effectivePlayer, resolved))
-                                    extractQueryParam(resolved, "rapidrame_id")?.let { rid ->
-                                        found.add(Triple("rplayer_$rid", "Rapidrame", "$origin/rplayer/$rid/"))
+                            if (body.isNotBlank()) {
+                                val htmlChunk = try {
+                                    val root = JsonParser.parseString(body).asJsonObject
+                                    root.getAsJsonObject("data")?.get("html")?.asString
+                                        ?: root.get("html")?.asString
+                                        ?: body
+                                } catch (_: Exception) {
+                                    body
+                                }
+                                val iframeDoc = Jsoup.parse(htmlChunk, episodeUrl)
+                                for (frame in iframeDoc.select("iframe")) {
+                                    val rawSrc = frame.attr("data-src")
+                                        .ifBlank { frame.attr("data-lazy-src") }
+                                        .ifBlank { frame.attr("src") }
+                                        .replace("\\/", "/")
+                                        .replace("{rapidrame_id}", "")
+                                        .trim()
+                                    if (rawSrc.isBlank() || rawSrc.contains("youtube", ignoreCase = true)) continue
+                                    val resolved = resolveUrl(episodeUrl, rawSrc)
+                                    if (resolved.startsWith("http")) {
+                                        val effectivePlayer = if (isCloseEmbedUrl(resolved)) "Close"
+                                        else if (resolved.contains("/rplayer/", ignoreCase = true)) "Rapidrame"
+                                        else playerLabel
+                                        found.add(Triple("vid_$videoId", effectivePlayer, resolved))
+                                        extractQueryParam(resolved, "rapidrame_id")?.let { rid ->
+                                            found.add(Triple("rplayer_$rid", "Rapidrame", "$origin/rplayer/$rid/"))
+                                        }
                                     }
                                 }
                             }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Continue with other buttons
                         }
-                    } catch (_: Exception) {
-                        // Continue with other buttons
                     }
                     langLabel to found
                 }

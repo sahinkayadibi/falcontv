@@ -248,6 +248,7 @@ class AppUpdateManager(private val context: Context) {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(com.example.falcontv.data.scraper.ResilientDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
