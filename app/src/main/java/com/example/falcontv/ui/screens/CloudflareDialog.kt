@@ -7,7 +7,9 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
@@ -23,10 +26,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +46,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.falcontv.data.scraper.CloudflarePageInspector
 import com.example.falcontv.data.scraper.SiteDomainHelper
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -46,8 +57,19 @@ fun CloudflareDialog(
     onResolved: (cookie: String, userAgent: String, html: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     val handler = remember { Handler(Looper.getMainLooper()) }
     val hostLabel = remember(url) { SiteDomainHelper.extractHostDisplay(url) }
+    val closeFocusRequester = remember { FocusRequester() }
+    var webViewMissingError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            delay(100)
+            closeFocusRequester.safeRequestFocus()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -73,6 +95,7 @@ fun CloudflareDialog(
                     .fillMaxWidth()
                     .background(Color(0xFF161B22))
                     .statusBarsPadding()
+                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 8.dp)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -94,7 +117,12 @@ fun CloudflareDialog(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .focusRequester(closeFocusRequester)
+                        .tvFocusHighlight(shape = CircleShape)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Kapat",
@@ -103,89 +131,117 @@ fun CloudflareDialog(
                 }
             }
 
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                factory = { context ->
-                WebView(context).apply {
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        // Keep native WebView User-Agent so Client Hints match Cloudflare verification
-                    }
-                    val nativeUa = settings.userAgentString
-                    val cookieManager = CookieManager.getInstance()
-                    cookieManager.setAcceptCookie(true)
-                    cookieManager.setAcceptThirdPartyCookies(this, true)
-
-                    var resolved = false
-                    var currentLoadedUrl = url
-
-                    lateinit var pollForResolution: Runnable
-                    pollForResolution = Runnable {
-                        if (resolved || !isAttachedToWindow) return@Runnable
-
-                        val cookieHeader = listOfNotNull(
-                            cookieManager.getCookie(currentLoadedUrl),
-                            cookieManager.getCookie(url)
-                        ).firstOrNull { it.isNotBlank() }
-
-                        evaluateJavascript(
-                            "(function(){return JSON.stringify({title:document.title||'',text:document.body?document.body.innerText:'',html:document.documentElement?document.documentElement.outerHTML:''});})()"
-                        ) { value ->
-                            if (resolved || value == null || value == "null") {
-                                if (!resolved && isAttachedToWindow) {
-                                    handler.postDelayed(pollForResolution, 500L)
+            if (webViewMissingError != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = webViewMissingError.orEmpty(),
+                        color = Color.White,
+                        fontSize = 14.sp
+                    )
+                }
+            } else {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    factory = { ctx ->
+                        try {
+                            WebView(ctx).apply {
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                 }
-                                return@evaluateJavascript
-                            }
-                            try {
-                                val jsonText = JSONTokener(value).nextValue() as? String ?: return@evaluateJavascript
-                                val page = JSONObject(jsonText)
-                                val title = page.optString("title")
-                                val body = page.optString("text")
-                                val html = page.optString("html")
-                                val challengeVisible = CloudflarePageInspector.isChallengePage(title, body, html)
-                                val readyRealPage = CloudflarePageInspector.isReadyRealPage(title, body, html)
-                                val hasClearanceCookie = cookieHeader
-                                    ?.split(";")
-                                    ?.any { it.trim().startsWith("cf_clearance=") } == true
+                                val nativeUa = settings.userAgentString
+                                val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull()
+                                cookieManager?.setAcceptCookie(true)
+                                cookieManager?.setAcceptThirdPartyCookies(this, true)
 
-                                if (!challengeVisible && (readyRealPage || hasClearanceCookie)) {
-                                    resolved = true
-                                    handler.removeCallbacks(pollForResolution)
-                                    cookieManager.flush()
-                                    onResolved(cookieHeader.orEmpty(), nativeUa, html)
-                                } else {
-                                    handler.postDelayed(pollForResolution, 500L)
+                                var resolved = false
+                                var currentLoadedUrl = url
+
+                                lateinit var pollForResolution: Runnable
+                                pollForResolution = Runnable {
+                                    if (resolved || !isAttachedToWindow) return@Runnable
+
+                                    val cookieHeader = listOfNotNull(
+                                        runCatching { cookieManager?.getCookie(currentLoadedUrl) }.getOrNull(),
+                                        runCatching { cookieManager?.getCookie(url) }.getOrNull()
+                                    ).firstOrNull { it.isNotBlank() }
+
+                                    evaluateJavascript(
+                                        "(function(){return JSON.stringify({title:document.title||'',text:document.body?document.body.innerText:'',html:document.documentElement?document.documentElement.outerHTML:''});})()"
+                                    ) { value ->
+                                        if (resolved || value == null || value == "null") {
+                                            if (!resolved && isAttachedToWindow) {
+                                                handler.postDelayed(pollForResolution, 500L)
+                                            }
+                                            return@evaluateJavascript
+                                        }
+                                        try {
+                                            val jsonText = JSONTokener(value).nextValue() as? String ?: return@evaluateJavascript
+                                            val page = JSONObject(jsonText)
+                                            val title = page.optString("title")
+                                            val body = page.optString("text")
+                                            val html = page.optString("html")
+                                            val challengeVisible = CloudflarePageInspector.isChallengePage(title, body, html)
+                                            val readyRealPage = CloudflarePageInspector.isReadyRealPage(title, body, html)
+                                            val hasClearanceCookie = cookieHeader
+                                                ?.split(";")
+                                                ?.any { it.trim().startsWith("cf_clearance=") } == true
+
+                                            if (!challengeVisible && (readyRealPage || hasClearanceCookie)) {
+                                                resolved = true
+                                                handler.removeCallbacks(pollForResolution)
+                                                runCatching { cookieManager?.flush() }
+                                                onResolved(cookieHeader.orEmpty(), nativeUa, html)
+                                            } else {
+                                                handler.postDelayed(pollForResolution, 500L)
+                                            }
+                                        } catch (_: Exception) {
+                                            handler.postDelayed(pollForResolution, 500L)
+                                        }
+                                    }
                                 }
-                            } catch (_: Exception) {
-                                handler.postDelayed(pollForResolution, 500L)
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                        super.onPageFinished(view, loadedUrl)
+                                        if (!loadedUrl.isNullOrBlank()) {
+                                            currentLoadedUrl = loadedUrl
+                                        }
+                                        handler.removeCallbacks(pollForResolution)
+                                        handler.postDelayed(pollForResolution, 200L)
+                                    }
+                                }
+                                loadUrl(url)
                             }
+                        } catch (t: Throwable) {
+                            webViewMissingError = "Bu TV cihazında WebView bileşeni başlatılamadı (${t.localizedMessage ?: "WebView eksik"})."
+                            FrameLayout(ctx)
+                        }
+                    },
+                    onRelease = { view ->
+                        handler.removeCallbacksAndMessages(null)
+                        val webView = view as? WebView ?: return@AndroidView
+                        try {
+                            webView.stopLoading()
+                            webView.loadUrl("about:blank")
+                            webView.removeAllViews()
+                            webView.destroy()
+                        } catch (_: Throwable) {
                         }
                     }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                            super.onPageFinished(view, loadedUrl)
-                            if (!loadedUrl.isNullOrBlank()) {
-                                currentLoadedUrl = loadedUrl
-                            }
-                            handler.removeCallbacks(pollForResolution)
-                            handler.postDelayed(pollForResolution, 200L)
-                        }
-                    }
-                    loadUrl(url)
-                }
-            },
-                onRelease = { webView ->
-                    handler.removeCallbacksAndMessages(null)
-                    webView.stopLoading()
-                    webView.destroy()
-                }
-            )
+                )
+            }
         }
     }
 }

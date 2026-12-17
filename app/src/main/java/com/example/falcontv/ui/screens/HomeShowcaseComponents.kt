@@ -47,6 +47,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -87,6 +88,8 @@ fun FalconTopHeaderBar(
     onMenuFocusChanged: (Boolean) -> Unit = {},
     onSearchFocusChanged: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     val focusManager = LocalFocusManager.current
     var isMenuFocused by remember { mutableStateOf(false) }
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -100,6 +103,7 @@ fun FalconTopHeaderBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 12.dp, vertical = 6.dp)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -215,7 +219,7 @@ fun FalconTopHeaderBar(
                                         when (keyEvent.key) {
                                             Key.DirectionLeft -> {
                                                 if (searchQuery.isEmpty()) {
-                                                    menuButtonFocusRequester.requestFocus()
+                                                    menuButtonFocusRequester.safeRequestFocus()
                                                     true
                                                 } else {
                                                     false
@@ -244,7 +248,9 @@ fun FalconTopHeaderBar(
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
                             onClick = { onSearchQueryChanged("") },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier
+                                .size(28.dp)
+                                .tvFocusHighlight(shape = CircleShape)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -411,6 +417,7 @@ fun HeroMovieCarousel(
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                             modifier = Modifier
                                 .size(34.dp)
+                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                 .clickable {
                                     val prev = if (pagerState.currentPage == 0) items.lastIndex else pagerState.currentPage - 1
                                     scope.launch { pagerState.animateScrollToPage(prev) }
@@ -429,6 +436,7 @@ fun HeroMovieCarousel(
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                             modifier = Modifier
                                 .size(34.dp)
+                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                 .clickable {
                                     val next = (pagerState.currentPage + 1) % items.size
                                     scope.launch { pagerState.animateScrollToPage(next) }
@@ -528,6 +536,12 @@ fun HeroMovieCarousel(
                             modifier = Modifier
                                 .weight(1.1f)
                                 .height(46.dp)
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(16.dp),
+                                    borderColor = Color.White,
+                                    borderWidth = 2.5.dp,
+                                    scaleOnFocus = 1.04f
+                                )
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PlayArrow,
@@ -555,6 +569,10 @@ fun HeroMovieCarousel(
                             modifier = Modifier
                                 .weight(0.95f)
                                 .height(46.dp)
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(16.dp),
+                                    scaleOnFocus = 1.04f
+                                )
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Info,
@@ -583,6 +601,7 @@ fun HeroMovieCarousel(
                             ),
                             modifier = Modifier
                                 .size(46.dp)
+                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                                 .clickable { onToggleSave(hero) }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -954,8 +973,13 @@ private fun HomeSectionHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
+                    .tvFocusHighlight(
+                        shape = RoundedCornerShape(16.dp),
+                        scaleOnFocus = 1.06f,
+                        focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    )
                     .clickable { onSeeAll() }
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = trailingLabel ?: "Tümü",
@@ -1008,6 +1032,7 @@ private fun HomeLiveTvMiniCard(
     Surface(
         modifier = Modifier
             .width(126.dp)
+            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.05f)
             .clickable { onClick() },
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
@@ -1118,6 +1143,7 @@ private fun HomePlatformLogoChip(
                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(14.dp)
             )
+            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.08f)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {

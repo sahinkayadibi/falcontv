@@ -5,8 +5,10 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -23,6 +25,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
@@ -30,6 +34,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.update.UpdateNotificationHelper
@@ -48,6 +53,9 @@ import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
 import com.example.falcontv.ui.screens.SplashAnimationOverlay
+import com.example.falcontv.ui.screens.isTelevisionDevice
+import com.example.falcontv.ui.screens.safeRequestFocus
+import com.example.falcontv.ui.screens.tvFocusHighlight
 import com.example.falcontv.ui.theme.FalcontvTheme
 import com.example.falcontv.ui.theme.ProvideFalconStrings
 import com.example.falcontv.ui.viewmodel.MainViewModel
@@ -199,15 +207,20 @@ fun FalconTvApp(
         }
     }
 
-    LaunchedEffect(showSplashOverlay, appSettings.autoCheckUpdates, hasNotificationPermission) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    val isTvDevice = remember(context) { isTelevisionDevice(context) }
+
+    LaunchedEffect(showSplashOverlay, appSettings.autoCheckUpdates, hasNotificationPermission, isTvDevice) {
+        if (!isTvDevice &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !showSplashOverlay &&
             appSettings.autoCheckUpdates &&
             !hasNotificationPermission &&
             !hasPromptedNotificationPermission
         ) {
             hasPromptedNotificationPermission = true
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -216,14 +229,19 @@ fun FalconTvApp(
 
     // Kullanıcının Ayarlar -> Ekran Yönü tercihini (Dikey / Yatay / Otomatik) gerçek zamanlı uygula
     // Oynatıcı açıkken ekran yönü kontrolünü VideoPlayerScreen / WebPlayerScreen yönetir.
+    // TV ve Fire TV Stick cihazlarda ekran yönü hiçbir zaman dikeye (PORTRAIT) zorlanmaz.
     val isPlayerOpen = currentPlaying != null || playingWebPage != null
-    LaunchedEffect(appSettings.orientationMode, isPlayerOpen) {
+    LaunchedEffect(appSettings.orientationMode, isPlayerOpen, isTvDevice) {
         if (isPlayerOpen) return@LaunchedEffect
         val hostActivity = context as? Activity ?: return@LaunchedEffect
-        val targetOrientation = when (appSettings.orientationMode) {
-            AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            AppOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            AppOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val targetOrientation = if (isTvDevice) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            when (appSettings.orientationMode) {
+                AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                AppOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                AppOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
         if (hostActivity.requestedOrientation != targetOrientation) {
             hostActivity.requestedOrientation = targetOrientation
@@ -275,11 +293,6 @@ fun FalconTvApp(
                 }
 
                 if (currentPlaying != null) {
-                    // Intercept back button when player is active
-                    BackHandler(enabled = true) {
-                        viewModel.dismissPlayer()
-                    }
-
                     val adjacentEpisodes = remember(currentPlaying, selectedContentDetail) {
                         viewModel.findAdjacentEpisodesForCurrentPlayback()
                     }
@@ -345,9 +358,6 @@ fun FalconTvApp(
                         onBack = { viewModel.dismissPlayer() }
                     )
     } else if (playingWebPage != null) {
-        BackHandler(enabled = true) {
-            viewModel.dismissWebPlayer()
-        }
         WebPlayerScreen(
             title = playingWebPage!!.first,
             webUrl = playingWebPage!!.second,
@@ -607,13 +617,20 @@ fun FalconTvApp(
                 onShowSplashAnimationChange = { viewModel.setShowSplashAnimation(it) },
                 onAutoCheckUpdatesChange = { enabled ->
                     viewModel.setAutoCheckUpdates(enabled)
-                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (!isTvDevice &&
+                        enabled &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !hasNotificationPermission
+                    ) {
+                        runCatching {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     }
                 },
                 onRequestNotificationPermission = {
                     val hostActivity = context as? Activity
-                    val canShowRuntimePrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    val canShowRuntimePrompt = !isTvDevice &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         hostActivity != null &&
                         (
                             !hasPromptedNotificationPermission ||
@@ -624,12 +641,32 @@ fun FalconTvApp(
                             )
                     if (canShowRuntimePrompt) {
                         hasPromptedNotificationPermission = true
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
                         runCatching {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    } else {
+                        val launchedNotificationSettings = runCatching {
                             context.startActivity(
                                 UpdateNotificationHelper.buildAppNotificationSettingsIntent(context)
                             )
+                        }.isSuccess
+                        if (!launchedNotificationSettings) {
+                            val openedAppDetails = runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.isSuccess
+                            if (!openedAppDetails) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -655,6 +692,11 @@ fun FalconTvApp(
         }
 
         providerPlaybackOptions?.let { options ->
+            val firstOptionFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(options.size) {
+                delay(80L)
+                firstOptionFocusRequester.safeRequestFocus()
+            }
             AlertDialog(
                 onDismissRequest = { viewModel.dismissProviderPlaybackOptions() },
                 title = { Text("Oynatma Kaynağı Seç") },
@@ -664,7 +706,13 @@ fun FalconTvApp(
                             val option = options[index]
                             TextButton(
                                 onClick = { viewModel.playFromProvider(option) },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (index == 0) Modifier.focusRequester(firstOptionFocusRequester)
+                                        else Modifier
+                                    )
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             ) {
                                 Text(option.providerName, modifier = Modifier.weight(1f))
                                 Text("Oynat")
@@ -674,7 +722,10 @@ fun FalconTvApp(
                 },
                 confirmButton = {},
                 dismissButton = {
-                    TextButton(onClick = { viewModel.dismissProviderPlaybackOptions() }) {
+                    TextButton(
+                        onClick = { viewModel.dismissProviderPlaybackOptions() },
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                    ) {
                         Text("Kapat")
                     }
                 }
@@ -684,6 +735,11 @@ fun FalconTvApp(
         // App Exit Confirmation Dialog
         if (showExitDialog) {
             val activity = (context as? Activity)
+            val cancelFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                delay(80L)
+                cancelFocusRequester.safeRequestFocus()
+            }
             AlertDialog(
                 onDismissRequest = { showExitDialog = false },
                 title = { Text("Uygulamadan Çıkış") },
@@ -694,13 +750,19 @@ fun FalconTvApp(
                             showExitDialog = false
                             activity?.finish()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                     ) {
                         Text("Çık")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showExitDialog = false }) {
+                    TextButton(
+                        onClick = { showExitDialog = false },
+                        modifier = Modifier
+                            .focusRequester(cancelFocusRequester)
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    ) {
                         Text("İptal")
                     }
                 },

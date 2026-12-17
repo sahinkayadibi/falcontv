@@ -7,6 +7,10 @@ import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -14,6 +18,7 @@ import android.util.Log
 import android.view.LayoutInflater
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -22,6 +27,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -69,12 +75,22 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -87,7 +103,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.falcontv.DeviceMemoryProfile
 import com.example.falcontv.ui.screens.FalconLoadingBadge
+import com.example.falcontv.ui.screens.isTelevisionDevice
+import com.example.falcontv.ui.screens.safeRequestFocus
+import com.example.falcontv.ui.screens.tvDpadTextFieldNavigation
+import com.example.falcontv.ui.screens.tvFocusHighlight
+import com.example.falcontv.ui.screens.tvSafeOverscanPadding
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem as ExoMediaItem
@@ -482,6 +504,9 @@ fun VideoPlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val isLowRamDevice = remember(context) { DeviceMemoryProfile.isLowMemoryDevice(context) }
+    val focusManager = LocalFocusManager.current
     val activity = remember(context) { context.findPlayerActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
@@ -506,6 +531,20 @@ fun VideoPlayerScreen(
     var autoFailoverBanner by remember(mediaItem.id) { mutableStateOf<String?>(null) }
     val failedSourceIds = remember(mediaItem.id) { mutableStateListOf<String>() }
     var isLandscape by remember(mediaItem.id) { mutableStateOf(true) }
+
+    // Background lifecycle release / restore state (prevents holding decoders & buffers when ON_STOP fires)
+    var isStoppedInBackground by remember { mutableStateOf(false) }
+    var backgroundRestoreTrigger by remember { mutableIntStateOf(0) }
+    var savedBackgroundPositionMs by remember(mediaItem.id) { mutableLongStateOf(mediaItem.startPositionMs) }
+    var wasPlayingBeforeBackground by remember { mutableStateOf(true) }
+
+    // TV & D-Pad Focus Requesters + auto-hide interaction counter
+    val rootPlayerFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    val retryButtonFocusRequester = remember { FocusRequester() }
+    val skipPillFocusRequester = remember { FocusRequester() }
+    var isSkipPillFocused by remember { mutableStateOf(false) }
+    var controlsInteractionNonce by remember { mutableIntStateOf(0) }
 
     // Gesture Volume (right half) & Brightness (left half) state
     val audioManager = remember(context) {
@@ -560,16 +599,21 @@ fun VideoPlayerScreen(
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
             activity?.window?.let { win ->
+                win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val lp = win.attributes
                 if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
                     lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                     win.attributes = lp
                 }
             }
-            activity?.requestedOrientation = when (latestAppOrientationMode) {
-                AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                AppOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                AppOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation = if (isTv) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                when (latestAppOrientationMode) {
+                    AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    AppOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    AppOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
             }
         }
     }
@@ -955,15 +999,30 @@ fun VideoPlayerScreen(
         }
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 500,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_500
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        val loadControl = if (isLowRamDevice) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 10_000,
+                    /* maxBufferMs = */ 22_000,
+                    /* bufferForPlaybackMs = */ 750,
+                    /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                )
+                .setTargetBufferBytes(16 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBackBuffer(0, false)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 45_000,
+                    /* bufferForPlaybackMs = */ 500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_500
+                )
+                .setTargetBufferBytes(48 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
 
         return ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
@@ -984,15 +1043,28 @@ fun VideoPlayerScreen(
     var activeExoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var activeStreamUrl by remember { mutableStateOf("") }
     var lastAppliedRetry by remember { mutableIntStateOf(-1) }
+    var lastAppliedBackgroundRestore by remember { mutableIntStateOf(0) }
     var lastAppliedSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var activeListener by remember { mutableStateOf<Player.Listener?>(null) }
 
-    // Create/replace primary player on initial load, manual source switch, external subtitle attach, or explicit retry
-    LaunchedEffect(resolvedStreamUrl, mediaItem.subtitles, retryTrigger) {
+    // Create/replace primary player on initial load, manual source switch, external subtitle attach, explicit retry, or ON_START restore
+    LaunchedEffect(
+        resolvedStreamUrl,
+        mediaItem.subtitles,
+        retryTrigger,
+        backgroundRestoreTrigger,
+        isStoppedInBackground
+    ) {
+        if (isStoppedInBackground || resolvedStreamUrl.isBlank()) {
+            return@LaunchedEffect
+        }
+        val isRestoringFromBackground = activeExoPlayer == null &&
+            backgroundRestoreTrigger > lastAppliedBackgroundRestore
         if (activeExoPlayer != null &&
             activeStreamUrl == resolvedStreamUrl &&
             lastAppliedRetry == retryTrigger &&
-            lastAppliedSubtitles == mediaItem.subtitles
+            lastAppliedSubtitles == mediaItem.subtitles &&
+            !isRestoringFromBackground
         ) {
             return@LaunchedEffect
         }
@@ -1008,12 +1080,20 @@ fun VideoPlayerScreen(
         activeVideoWidth = 0
         activeVideoHeight = 0
 
-        val resumePosOnRebuild = if (activeStreamUrl == resolvedStreamUrl && (retryTrigger > 0 || isSubtitleReload)) {
-            (previousPlayer?.currentPosition ?: currentPositionMs).coerceAtLeast(latestMediaItem.startPositionMs)
-        } else {
-            latestMediaItem.startPositionMs
+        val resumePosOnRebuild = when {
+            isRestoringFromBackground && activeStreamUrl == resolvedStreamUrl -> {
+                savedBackgroundPositionMs.coerceAtLeast(latestMediaItem.startPositionMs)
+            }
+            activeStreamUrl == resolvedStreamUrl && (retryTrigger > 0 || isSubtitleReload) -> {
+                (previousPlayer?.currentPosition ?: currentPositionMs).coerceAtLeast(latestMediaItem.startPositionMs)
+            }
+            else -> latestMediaItem.startPositionMs
         }
-        val wasPlayingBeforeRebuild = previousPlayer?.playWhenReady ?: true
+        val wasPlayingBeforeRebuild = if (isRestoringFromBackground) {
+            wasPlayingBeforeBackground
+        } else {
+            previousPlayer?.playWhenReady ?: true
+        }
         val newPlayer = buildConfiguredExoPlayer(
             item = latestMediaItem,
             streamUrl = resolvedStreamUrl,
@@ -1025,6 +1105,7 @@ fun VideoPlayerScreen(
 
         activeStreamUrl = resolvedStreamUrl
         lastAppliedRetry = retryTrigger
+        lastAppliedBackgroundRestore = backgroundRestoreTrigger
         lastAppliedSubtitles = mediaItem.subtitles
         activeListener = listener
         activeExoPlayer = newPlayer
@@ -1036,10 +1117,11 @@ fun VideoPlayerScreen(
     }
 
     // Seamless background pre-buffer & hot-swap when a higher-quality source arrives from another site.
-    // The currently playing stream NEVER pauses or buffers while the candidate prepares muted in the background.
-    LaunchedEffect(pendingQualityUpgrade?.streamUrl) {
+    // On low-RAM TV Boxes / Fire TV Sticks (<= ~2 GB RAM), concurrent dual MediaCodec decoders are skipped to prevent OOM.
+    LaunchedEffect(pendingQualityUpgrade?.streamUrl, isStoppedInBackground) {
         val upgradeItem = pendingQualityUpgrade ?: return@LaunchedEffect
-        if (upgradeItem.streamUrl.isBlank() || upgradeItem.streamUrl == activeStreamUrl) {
+        if (isStoppedInBackground) return@LaunchedEffect
+        if (isLowRamDevice || upgradeItem.streamUrl.isBlank() || upgradeItem.streamUrl == activeStreamUrl) {
             latestOnSeamlessQualityUpgradeFailed()
             return@LaunchedEffect
         }
@@ -1205,42 +1287,127 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto hide controls after 4 seconds (paused while a settings modal is open)
-    LaunchedEffect(areControlsVisible, isPlaying, activeModal) {
+    // Auto hide controls (6s on TV for comfortable D-Pad navigation, 4s on touch; resets on every interaction)
+    LaunchedEffect(areControlsVisible, isPlaying, activeModal, controlsInteractionNonce) {
         if (areControlsVisible && isPlaying && activeModal == PlayerSettingsModal.NONE) {
-            delay(4000)
+            delay(if (isTv) 6_000L else 4_000L)
             areControlsVisible = false
         }
     }
 
+    // Keep TV / phone screen awake while actively playing, buffering, or switching stream source
+    val shouldKeepScreenOn = !isStoppedInBackground &&
+        errorMessage == null &&
+        (isPlaying || isBuffering || isSwitchingSource)
+    LaunchedEffect(shouldKeepScreenOn, activity) {
+        val win = activity?.window ?: return@LaunchedEffect
+        if (shouldKeepScreenOn) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Automatically recover playback if Wi-Fi / Ethernet reconnects while sitting on an error screen
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                activity?.runOnUiThread {
+                    if (!isStoppedInBackground && errorMessage != null && resolvedStreamUrl.isNotBlank()) {
+                        Log.i("FalconTV", "Network restored while in player error state; auto-retrying stream")
+                        errorMessage = null
+                        autoRetryAttemptedForUrl = ""
+                        isBuffering = true
+                        retryTrigger++
+                    }
+                }
+            }
+        }
+        val registered = if (cm != null) {
+            runCatching {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, callback)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        onDispose {
+            if (registered && cm != null) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
+    // Full lifecycle management: releases ExoPlayer & hardware MediaCodec completely in ON_STOP (background/screen off)
+    // and seamlessly restores playback at the saved timestamp on ON_START.
     DisposableEffect(lifecycleOwner) {
-        var wasPlayingBeforePause = false
+        val releaseActivePlayerInstance = {
+            val player = activeExoPlayer
+            val listener = activeListener
+            if (player != null) {
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val dur = player.duration.coerceAtLeast(0L)
+                if (pos > 0L) {
+                    savedBackgroundPositionMs = pos
+                    currentPositionMs = pos
+                }
+                if (hasReachedReady && dur > 0L && pos >= 5_000L) {
+                    latestOnProgressUpdate(pos, dur)
+                }
+                listener?.let { runCatching { player.removeListener(it) } }
+                runCatching { player.release() }
+            }
+            activeListener = null
+            activeExoPlayer = null
+        }
+
         val saveSnapshot = {
             val player = activeExoPlayer
             if (player != null && hasReachedReady) {
                 val dur = player.duration.coerceAtLeast(0L)
                 val pos = player.currentPosition.coerceAtLeast(0L)
+                if (pos > 0L) {
+                    savedBackgroundPositionMs = pos
+                }
                 if (dur > 0L && pos >= 5_000L) {
                     latestOnProgressUpdate(pos, dur)
                 }
             }
         }
+
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     saveSnapshot()
-                    wasPlayingBeforePause = activeExoPlayer?.playWhenReady == true
-                    activeExoPlayer?.pause()
+                    activeExoPlayer?.let { player ->
+                        wasPlayingBeforeBackground = player.playWhenReady
+                        player.pause()
+                    }
+                    activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isStoppedInBackground = true
+                    activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    releaseActivePlayerInstance()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (isStoppedInBackground) {
+                        isStoppedInBackground = false
+                        backgroundRestoreTrigger++
+                    }
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (wasPlayingBeforePause) {
-                        activeExoPlayer?.play()
+                    val player = activeExoPlayer
+                    if (player != null && wasPlayingBeforeBackground && !player.isPlaying) {
+                        player.play()
                     }
                 }
                 Lifecycle.Event.ON_DESTROY -> {
-                    saveSnapshot()
-                    activeExoPlayer?.release()
-                    activeExoPlayer = null
+                    releaseActivePlayerInstance()
                 }
                 else -> {}
             }
@@ -1248,10 +1415,36 @@ fun VideoPlayerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
-            saveSnapshot()
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             lifecycleOwner.lifecycle.removeObserver(observer)
-            activeExoPlayer?.release()
-            activeExoPlayer = null
+            releaseActivePlayerInstance()
+        }
+    }
+
+    // Layered Back Button flow:
+    // 1) Close open settings modal -> 2) Close visible HUD controls -> 3) Exit player
+    BackHandler(enabled = true) {
+        when {
+            activeModal != PlayerSettingsModal.NONE -> {
+                activeModal = PlayerSettingsModal.NONE
+            }
+            areControlsVisible && errorMessage == null -> {
+                areControlsVisible = false
+            }
+            else -> {
+                onBack()
+            }
+        }
+    }
+
+    // Keep D-Pad focus anchored at all times (Error Retry -> Play/Pause when HUD opens -> Root player when HUD hides)
+    LaunchedEffect(areControlsVisible, activeModal, errorMessage) {
+        if (activeModal != PlayerSettingsModal.NONE) return@LaunchedEffect
+        delay(60L)
+        when {
+            errorMessage != null -> retryButtonFocusRequester.safeRequestFocus()
+            areControlsVisible -> playPauseFocusRequester.safeRequestFocus()
+            else -> rootPlayerFocusRequester.safeRequestFocus()
         }
     }
 
@@ -1291,10 +1484,164 @@ fun VideoPlayerScreen(
     val edgeGuardTopBottomPx = with(density) { 48.dp.toPx() }
     val edgeGuardSidePx = with(density) { 20.dp.toPx() }
 
+    // Precompute skip intro / credits availability so root key handler knows when floating skip pill is active
+    val isSeriesContent = isSeries || hasPreviousEpisode || hasNextEpisode
+    val introSkipSpec = PlayerPlaybackHelper.resolveIntroSkipSpec(
+        skipEnabled = playbackSettings.skipIntrosAndCredits,
+        hasReachedReady = hasReachedReady,
+        hasAlreadySkippedIntro = hasSkippedIntro,
+        isSeries = isSeriesContent,
+        currentPositionMs = currentPositionMs,
+        totalDurationMs = totalDurationMs
+    )
+    val showSkipCreditsButton = PlayerPlaybackHelper.shouldShowCreditsSkip(
+        skipEnabled = playbackSettings.skipIntrosAndCredits,
+        hasReachedReady = hasReachedReady,
+        hasAlreadySkippedCredits = hasSkippedCredits,
+        hasNextEpisode = hasNextEpisode,
+        currentPositionMs = currentPositionMs,
+        totalDurationMs = totalDurationMs
+    )
+    val isSkipPillVisible = (introSkipSpec != null || showSkipCreditsButton) &&
+        errorMessage == null &&
+        !isSwitchingSource
+
+    fun seekByDeltaMs(deltaMs: Long) {
+        activeExoPlayer?.let { p ->
+            val dur = p.duration.coerceAtLeast(0L)
+            val rawTarget = (p.currentPosition + deltaMs).coerceAtLeast(0L)
+            val boundedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+            currentPositionMs = boundedTarget
+            p.seekTo(boundedTarget)
+        }
+    }
+
+    fun togglePlayPauseFromRemote() {
+        activeExoPlayer?.let { p ->
+            qualityPulseTrigger++
+            if (p.isPlaying) {
+                p.pause()
+            } else {
+                p.play()
+            }
+        }
+        controlsInteractionNonce++
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(rootPlayerFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
+
+                // Reset auto-hide timer whenever user navigates with remote while HUD is visible
+                if (areControlsVisible) {
+                    controlsInteractionNonce++
+                }
+
+                when (keyEvent.key) {
+                    Key.MediaPlayPause, Key.Spacebar -> {
+                        togglePlayPauseFromRemote()
+                        true
+                    }
+                    Key.MediaPlay -> {
+                        activeExoPlayer?.play()
+                        qualityPulseTrigger++
+                        controlsInteractionNonce++
+                        true
+                    }
+                    Key.MediaPause, Key.MediaStop -> {
+                        activeExoPlayer?.pause()
+                        areControlsVisible = true
+                        controlsInteractionNonce++
+                        true
+                    }
+                    Key.MediaFastForward, Key.MediaSkipForward -> {
+                        seekByDeltaMs(10_000L)
+                        areControlsVisible = true
+                        controlsInteractionNonce++
+                        true
+                    }
+                    Key.MediaRewind, Key.MediaSkipBackward -> {
+                        seekByDeltaMs(-10_000L)
+                        areControlsVisible = true
+                        controlsInteractionNonce++
+                        true
+                    }
+                    Key.MediaNext -> {
+                        if (hasNextEpisode && !isSwitchingSource) {
+                            latestOnPlayNextEpisode()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.MediaPrevious -> {
+                        if (hasPreviousEpisode && !isSwitchingSource) {
+                            latestOnPlayPreviousEpisode()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.Menu, Key.Info -> {
+                        areControlsVisible = !areControlsVisible
+                        controlsInteractionNonce++
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (!areControlsVisible && errorMessage == null) {
+                            if (isSkipPillVisible && isSkipPillFocused) {
+                                false
+                            } else {
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                                true
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionLeft -> {
+                        if (!areControlsVisible && errorMessage == null) {
+                            seekByDeltaMs(-10_000L)
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (!areControlsVisible && errorMessage == null) {
+                            seekByDeltaMs(10_000L)
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        if (!areControlsVisible && errorMessage == null) {
+                            if (isSkipPillVisible && !isSkipPillFocused) {
+                                skipPillFocusRequester.safeRequestFocus()
+                            } else {
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
@@ -1419,14 +1766,17 @@ fun VideoPlayerScreen(
                 }
             }
     ) {
-        // Inflate TextureView-backed PlayerView so video renders directly inside Compose's draw hierarchy
-        // without SurfaceView hole-punching black-screen issues on Samsung One UI / Android 14+.
+        // Use hardware overlay SurfaceView on Android TV / Fire TV Stick for zero-copy decoding & lower RAM,
+        // while preserving TextureView on mobile devices to avoid Samsung One UI SurfaceView hole-punching issues.
+        val playerLayoutRes = if (isTv) R.layout.view_exo_player_tv else R.layout.view_exo_player
         AndroidView(
             factory = { ctx ->
                 val container = FrameLayout(ctx)
-                (LayoutInflater.from(ctx).inflate(R.layout.view_exo_player, container, false) as PlayerView).apply {
+                (LayoutInflater.from(ctx).inflate(playerLayoutRes, container, false) as PlayerView).apply {
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     player = activeExoPlayer
-                    keepScreenOn = isPlaying
+                    keepScreenOn = shouldKeepScreenOn
                     applySubtitleStyleToView(subtitleView, playbackSettings)
                 }
             },
@@ -1434,8 +1784,8 @@ fun VideoPlayerScreen(
                 if (view.player !== activeExoPlayer) {
                     view.player = activeExoPlayer
                 }
-                if (view.keepScreenOn != isPlaying) {
-                    view.keepScreenOn = isPlaying
+                if (view.keepScreenOn != shouldKeepScreenOn) {
+                    view.keepScreenOn = shouldKeepScreenOn
                 }
                 applySubtitleStyleToView(view.subtitleView, playbackSettings)
             },
@@ -1462,10 +1812,14 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
+                        .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Geri",
@@ -1505,9 +1859,11 @@ fun VideoPlayerScreen(
                             color = MaterialTheme.colorScheme.primary.copy(
                                 alpha = if (sourceCount > 1) 0.26f else 0.16f
                             ),
-                            modifier = Modifier.clickable {
-                                activeModal = PlayerSettingsModal.SOURCE
-                            }
+                            modifier = Modifier
+                                .tvFocusHighlight(shape = RoundedCornerShape(50), scaleOnFocus = 1.04f)
+                                .clickable {
+                                    activeModal = PlayerSettingsModal.SOURCE
+                                }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -1532,21 +1888,23 @@ fun VideoPlayerScreen(
                             }
                         }
                     }
-                    IconButton(
-                        onClick = {
-                            isLandscape = !isLandscape
-                            activity?.requestedOrientation = if (isLandscape) {
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            } else {
-                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    if (!isTv) {
+                        IconButton(
+                            onClick = {
+                                isLandscape = !isLandscape
+                                activity?.requestedOrientation = if (isLandscape) {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                }
                             }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ScreenRotation,
+                                contentDescription = if (isLandscape) "Dikey Konuma Geç" else "Yatay Konuma Geç",
+                                tint = Color.White
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ScreenRotation,
-                            contentDescription = if (isLandscape) "Dikey Konuma Geç" else "Yatay Konuma Geç",
-                            tint = Color.White
-                        )
                     }
                 }
 
@@ -1561,7 +1919,13 @@ fun VideoPlayerScreen(
                         IconButton(
                             onClick = { latestOnPlayPreviousEpisode() },
                             enabled = hasPreviousEpisode && !isSwitchingSource,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier
+                                .size(48.dp)
+                                .tvFocusHighlight(
+                                    shape = CircleShape,
+                                    scaleOnFocus = 1.12f,
+                                    focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                )
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipPrevious,
@@ -1573,18 +1937,22 @@ fun VideoPlayerScreen(
                     }
 
                     IconButton(
-                        onClick = {
-                            activeExoPlayer?.let { p ->
-                                p.seekTo((p.currentPosition - 10000).coerceAtLeast(0L))
-                            }
-                        },
-                        modifier = Modifier.size(48.dp)
+                        onClick = { seekByDeltaMs(-10_000L) },
+                        modifier = Modifier
+                            .size(52.dp)
+                            .tvFocusHighlight(
+                                shape = CircleShape,
+                                scaleOnFocus = 1.12f,
+                                focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                            )
                     ) {
                         Icon(
                             imageVector = Icons.Default.Replay10,
                             contentDescription = "10s Geri",
                             tint = Color.White,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .padding(4.dp)
+                                .fillMaxSize()
                         )
                     }
 
@@ -1592,16 +1960,15 @@ fun VideoPlayerScreen(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(66.dp)
+                            .focusRequester(playPauseFocusRequester)
+                            .tvFocusHighlight(
+                                shape = CircleShape,
+                                borderWidth = 3.dp,
+                                scaleOnFocus = 1.10f
+                            )
                             .clickable {
-                                activeExoPlayer?.let { p ->
-                                    qualityPulseTrigger++
-                                    if (p.isPlaying) {
-                                        p.pause()
-                                    } else {
-                                        p.play()
-                                    }
-                                }
+                                togglePlayPauseFromRemote()
                             }
                     ) {
                         Icon(
@@ -1615,18 +1982,22 @@ fun VideoPlayerScreen(
                     }
 
                     IconButton(
-                        onClick = {
-                            activeExoPlayer?.let { p ->
-                                p.seekTo((p.currentPosition + 10000).coerceAtMost(p.duration.coerceAtLeast(0L)))
-                            }
-                        },
-                        modifier = Modifier.size(48.dp)
+                        onClick = { seekByDeltaMs(10_000L) },
+                        modifier = Modifier
+                            .size(52.dp)
+                            .tvFocusHighlight(
+                                shape = CircleShape,
+                                scaleOnFocus = 1.12f,
+                                focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                            )
                     ) {
                         Icon(
                             imageVector = Icons.Default.Forward10,
                             contentDescription = "10s İleri",
                             tint = Color.White,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .padding(4.dp)
+                                .fillMaxSize()
                         )
                     }
 
@@ -1634,7 +2005,13 @@ fun VideoPlayerScreen(
                         IconButton(
                             onClick = { latestOnPlayNextEpisode() },
                             enabled = hasNextEpisode && !isSwitchingSource,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier
+                                .size(48.dp)
+                                .tvFocusHighlight(
+                                    shape = CircleShape,
+                                    scaleOnFocus = 1.12f,
+                                    focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                )
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SkipNext,
@@ -1652,6 +2029,7 @@ fun VideoPlayerScreen(
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
+                        .tvSafeOverscanPadding(isTv = isTv, horizontal = 22.dp, vertical = 12.dp)
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
@@ -1677,26 +2055,62 @@ fun VideoPlayerScreen(
 
                     if (totalDurationMs > 0) {
                         val maxRange = totalDurationMs.toFloat().coerceAtLeast(1f)
-                        Slider(
-                            value = displayedPositionMs.toFloat().coerceIn(0f, maxRange),
-                            onValueChange = { newValue ->
-                                scrubPositionMs = newValue.toLong().coerceIn(0L, totalDurationMs)
-                            },
-                            onValueChangeFinished = {
-                                val target = scrubPositionMs
-                                scrubPositionMs = null
-                                if (target != null) {
-                                    currentPositionMs = target
-                                    activeExoPlayer?.seekTo(target)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(10.dp),
+                                    scaleOnFocus = 1.0f,
+                                    focusedBackgroundColor = Color.White.copy(alpha = 0.10f)
+                                )
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (keyEvent.key) {
+                                        Key.DirectionLeft -> {
+                                            seekByDeltaMs(-10_000L)
+                                            controlsInteractionNonce++
+                                            true
+                                        }
+                                        Key.DirectionRight -> {
+                                            seekByDeltaMs(10_000L)
+                                            controlsInteractionNonce++
+                                            true
+                                        }
+                                        Key.DirectionUp -> {
+                                            focusManager.moveFocus(FocusDirection.Up)
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            focusManager.moveFocus(FocusDirection.Down)
+                                            true
+                                        }
+                                        else -> false
+                                    }
                                 }
-                            },
-                            valueRange = 0f..maxRange,
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Slider(
+                                value = displayedPositionMs.toFloat().coerceIn(0f, maxRange),
+                                onValueChange = { newValue ->
+                                    scrubPositionMs = newValue.toLong().coerceIn(0L, totalDurationMs)
+                                },
+                                onValueChangeFinished = {
+                                    val target = scrubPositionMs
+                                    scrubPositionMs = null
+                                    if (target != null) {
+                                        currentPositionMs = target
+                                        activeExoPlayer?.seekTo(target)
+                                    }
+                                },
+                                valueRange = 0f..maxRange,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                )
                             )
-                        )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1705,7 +2119,8 @@ fun VideoPlayerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1751,7 +2166,8 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 14.dp, end = if (areControlsVisible) 60.dp else 16.dp)
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                .padding(top = 14.dp, end = if (areControlsVisible && !isTv) 60.dp else 16.dp)
         ) {
             val badgeText = topRightQualityBadgeText.orEmpty()
             Surface(
@@ -1769,13 +2185,15 @@ fun VideoPlayerScreen(
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                     }
                 ),
-                modifier = Modifier.clickable {
-                    activeModal = if (videoQualities.isNotEmpty()) {
-                        PlayerSettingsModal.QUALITY
-                    } else {
-                        PlayerSettingsModal.SOURCE
+                modifier = Modifier
+                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+                    .clickable {
+                        activeModal = if (videoQualities.isNotEmpty()) {
+                            PlayerSettingsModal.QUALITY
+                        } else {
+                            PlayerSettingsModal.SOURCE
+                        }
                     }
-                }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1800,30 +2218,13 @@ fun VideoPlayerScreen(
         }
 
         // Skip Intro / Recap / Credits floating pill (Tek seferlik, ölçülü süre atlama)
-        val isSeriesContent = isSeries || hasPreviousEpisode || hasNextEpisode
-        val introSkipSpec = PlayerPlaybackHelper.resolveIntroSkipSpec(
-            skipEnabled = playbackSettings.skipIntrosAndCredits,
-            hasReachedReady = hasReachedReady,
-            hasAlreadySkippedIntro = hasSkippedIntro,
-            isSeries = isSeriesContent,
-            currentPositionMs = currentPositionMs,
-            totalDurationMs = totalDurationMs
-        )
-        val showSkipCreditsButton = PlayerPlaybackHelper.shouldShowCreditsSkip(
-            skipEnabled = playbackSettings.skipIntrosAndCredits,
-            hasReachedReady = hasReachedReady,
-            hasAlreadySkippedCredits = hasSkippedCredits,
-            hasNextEpisode = hasNextEpisode,
-            currentPositionMs = currentPositionMs,
-            totalDurationMs = totalDurationMs
-        )
-
-        if ((introSkipSpec != null || showSkipCreditsButton) && errorMessage == null && !isSwitchingSource) {
+        if (isSkipPillVisible) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
                     .padding(end = 20.dp, bottom = if (areControlsVisible) 118.dp else 28.dp)
             ) {
                 Row(
@@ -1834,12 +2235,15 @@ fun VideoPlayerScreen(
                         text = if (showSkipCreditsButton) {
                             "Jeneriği Atla • Sonraki Bölüm"
                         } else {
-                            introSkipSpec!!.label
+                            introSkipSpec?.label.orEmpty()
                         },
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
+                            .focusRequester(skipPillFocusRequester)
+                            .onFocusChanged { isSkipPillFocused = it.isFocused }
+                            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.04f)
                             .clickable {
                                 if (showSkipCreditsButton) {
                                     hasSkippedCredits = true
@@ -1850,7 +2254,7 @@ fun VideoPlayerScreen(
                                     activeExoPlayer?.seekTo(introSkipSpec.targetPositionMs)
                                 }
                             }
-                            .padding(vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     )
                     IconButton(
                         onClick = {
@@ -1860,7 +2264,9 @@ fun VideoPlayerScreen(
                                 hasSkippedIntro = true
                             }
                         },
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier
+                            .size(28.dp)
+                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -1986,7 +2392,10 @@ fun VideoPlayerScreen(
                                 autoRetryAttemptedForUrl = ""
                                 retryTrigger++
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .focusRequester(retryButtonFocusRequester)
+                                .tvFocusHighlight(shape = RoundedCornerShape(24.dp))
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
@@ -1999,7 +2408,8 @@ fun VideoPlayerScreen(
                             OutlinedButton(
                                 onClick = {
                                     activeModal = PlayerSettingsModal.SOURCE
-                                }
+                                },
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(24.dp))
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.SwapHoriz,
@@ -2356,7 +2766,13 @@ private fun PlayerActionPill(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = bgColor,
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(20.dp),
+                scaleOnFocus = 1.05f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
+            )
+            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -2380,12 +2796,25 @@ private fun PlayerActionPill(
     }
 }
 
+private val LocalSelectionDialogInitialFocus = compositionLocalOf<(() -> FocusRequester?)?> { null }
+
 @Composable
 private fun PlayerSelectionDialog(
     title: String,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val firstRowFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
+    var assignedFirstRow = false
+
+    LaunchedEffect(title) {
+        delay(80L)
+        if (!firstRowFocusRequester.safeRequestFocus()) {
+            closeFocusRequester.safeRequestFocus()
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -2407,7 +2836,13 @@ private fun PlayerSelectionDialog(
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .focusRequester(closeFocusRequester)
+                            .tvFocusHighlight(shape = CircleShape)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Kapat",
@@ -2419,12 +2854,23 @@ private fun PlayerSelectionDialog(
                     color = Color.White.copy(alpha = 0.12f),
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    content = content
-                )
+                CompositionLocalProvider(
+                    LocalSelectionDialogInitialFocus provides {
+                        if (!assignedFirstRow) {
+                            assignedFirstRow = true
+                            firstRowFocusRequester
+                        } else {
+                            null
+                        }
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        content = content
+                    )
+                }
             }
         }
     }
@@ -2447,12 +2893,20 @@ private fun SelectionRow(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val initialFocusProvider = LocalSelectionDialogInitialFocus.current
+    val rowFocusRequester = remember { initialFocusProvider?.invoke() }
     val bgColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(10.dp),
+                scaleOnFocus = 1.01f,
+                focusedBackgroundColor = Color.White.copy(alpha = 0.12f)
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2703,7 +3157,12 @@ private fun ExternalSubtitlePickerDialog(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .tvFocusHighlight(shape = CircleShape)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Kapat",
@@ -2715,11 +3174,16 @@ private fun ExternalSubtitlePickerDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Mode Tabs (OpenSubtitles / URL / Dosya)
+                val firstTabFocusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    delay(80L)
+                    firstTabFocusRequester.safeRequestFocus()
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ExternalSubtitleTab.entries.forEach { tab ->
+                    ExternalSubtitleTab.entries.forEachIndexed { index, tab ->
                         val active = selectedTab == tab
                         val icon = when (tab) {
                             ExternalSubtitleTab.OPENSUBTITLES -> Icons.Default.Search
@@ -2739,6 +3203,11 @@ private fun ExternalSubtitlePickerDialog(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .then(
+                                    if (index == 0) Modifier.focusRequester(firstTabFocusRequester)
+                                    else Modifier
+                                )
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable {
                                     selectedTab = tab
                                     errorMessage = null
@@ -2821,6 +3290,7 @@ private fun ExternalSubtitlePickerDialog(
 
                 when (selectedTab) {
                     ExternalSubtitleTab.OPENSUBTITLES -> {
+                        val focusManager = LocalFocusManager.current
                         // Search bar + optional Season/Episode fields
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2836,7 +3306,9 @@ private fun ExternalSubtitlePickerDialog(
                                 textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvDpadTextFieldNavigation(focusManager)
                             )
                             if (initialContext.isSeries || seasonText.isNotBlank() || episodeText.isNotBlank()) {
                                 OutlinedTextField(
@@ -2847,7 +3319,9 @@ private fun ExternalSubtitlePickerDialog(
                                     colors = inputColors,
                                     textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.width(54.dp)
+                                    modifier = Modifier
+                                        .width(54.dp)
+                                        .tvDpadTextFieldNavigation(focusManager)
                                 )
                                 OutlinedTextField(
                                     value = episodeText,
@@ -2857,14 +3331,17 @@ private fun ExternalSubtitlePickerDialog(
                                     colors = inputColors,
                                     textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.width(56.dp)
+                                    modifier = Modifier
+                                        .width(56.dp)
+                                        .tvDpadTextFieldNavigation(focusManager)
                                 )
                             }
                             Button(
                                 onClick = { triggerSearch() },
                                 enabled = !isSearching && downloadingId == null,
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             ) {
                                 if (isSearching) {
                                     CircularProgressIndicator(
@@ -2935,6 +3412,11 @@ private fun ExternalSubtitlePickerDialog(
                                                 color = Color.White.copy(alpha = 0.07f),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .tvFocusHighlight(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        scaleOnFocus = 1.01f,
+                                                        focusedBackgroundColor = Color.White.copy(alpha = 0.14f)
+                                                    )
                                                     .clickable(enabled = downloadingId == null) {
                                                         scope.launch {
                                                             downloadingId = item.id
@@ -3004,6 +3486,7 @@ private fun ExternalSubtitlePickerDialog(
                     }
 
                     ExternalSubtitleTab.DIRECT_URL -> {
+                        val focusManager = LocalFocusManager.current
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3028,7 +3511,9 @@ private fun ExternalSubtitlePickerDialog(
                                 singleLine = true,
                                 colors = inputColors,
                                 textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvDpadTextFieldNavigation(focusManager)
                             )
                             Button(
                                 onClick = {
@@ -3051,7 +3536,9 @@ private fun ExternalSubtitlePickerDialog(
                                 },
                                 enabled = !isAttachingExternal && externalUrl.isNotBlank(),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             ) {
                                 if (isAttachingExternal) {
                                     CircularProgressIndicator(
@@ -3091,10 +3578,15 @@ private fun ExternalSubtitlePickerDialog(
                             Spacer(modifier = Modifier.height(16.dp))
                             Button(
                                 onClick = {
-                                    documentPickerLauncher.launch(arrayOf("*/*"))
+                                    runCatching {
+                                        documentPickerLauncher.launch(arrayOf("*/*"))
+                                    }.onFailure {
+                                        errorMessage = "Bu TV cihazında sistem dosya seçicisi bulunamadı. OpenSubtitles araması veya URL Bağlantısı sekmesini kullanabilirsiniz."
+                                    }
                                 },
                                 enabled = !isAttachingExternal,
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                             ) {
                                 if (isAttachingExternal) {
                                     CircularProgressIndicator(

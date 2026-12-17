@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -111,7 +111,8 @@ fun GenrePosterTabContent(
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                         selectedLabelColor = Color.White
                     ),
-                    shape = RoundedCornerShape(20.dp)
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(20.dp))
                 )
             }
         }
@@ -164,7 +165,10 @@ fun GenrePosterTabContent(
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(14.dp))
-                            Button(onClick = onRetry) {
+                            Button(
+                                onClick = onRetry,
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                            ) {
                                 Text("Yeniden Dene")
                             }
                         }
@@ -414,7 +418,8 @@ fun LiveTvTabContent(
                 FilledTonalButton(
                     onClick = onOpenM3uManager,
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
@@ -439,7 +444,8 @@ fun LiveTvTabContent(
                     OutlinedButton(
                         onClick = { showFolderManagerSheet = true },
                         shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         Icon(
                             imageVector = Icons.Default.Folder,
@@ -466,7 +472,8 @@ fun LiveTvTabContent(
                         onClick = onRefreshRemoteM3u,
                         enabled = !isLoadingM3u,
                         shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         if (isLoadingM3u) {
                             CircularProgressIndicator(
@@ -576,6 +583,7 @@ fun LiveTvTabContent(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .zIndex(if (isDragging) 20f else 0f)
+                        .tvFocusHighlight(shape = RoundedCornerShape(20.dp))
                         .graphicsLayer {
                             translationX = if (isDragging) categoryDragOffsetX else 0f
                             scaleX = dragScale
@@ -621,7 +629,8 @@ fun LiveTvTabContent(
                     TextButton(
                         onClick = { pendingDeleteCategory = selectedCategory to selectedCategoryM3uCount },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
@@ -759,13 +768,17 @@ fun LiveTvTabContent(
                         onDeleteM3uChannel(target)
                         pendingDeleteChannel = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                 ) {
                     Text("Sil", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteChannel = null }) {
+                TextButton(
+                    onClick = { pendingDeleteChannel = null },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                ) {
                     Text("İptal")
                 }
             }
@@ -786,13 +799,17 @@ fun LiveTvTabContent(
                         onDeleteM3uCategory(catName)
                         pendingDeleteCategory = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                 ) {
                     Text("Klasörü Sil", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteCategory = null }) {
+                TextButton(
+                    onClick = { pendingDeleteCategory = null },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                ) {
                     Text("İptal")
                 }
             }
@@ -882,11 +899,9 @@ private fun M3uFolderManagerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
+    val focusManager = LocalFocusManager.current
+
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -918,7 +933,10 @@ private fun M3uFolderManagerSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Kapat",
@@ -938,14 +956,19 @@ private fun M3uFolderManagerSheet(
                 },
                 trailingIcon = {
                     if (folderSearch.isNotEmpty()) {
-                        IconButton(onClick = { folderSearch = "" }) {
+                        IconButton(
+                            onClick = { folderSearch = "" },
+                            modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                        ) {
                             Icon(Icons.Default.Close, contentDescription = "Temizle", modifier = Modifier.size(16.dp))
                         }
                     }
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvDpadTextFieldNavigation(focusManager)
             )
 
             if (excludedM3uCount > 0) {
@@ -979,7 +1002,8 @@ private fun M3uFolderManagerSheet(
                                 lastDeletedFolder = null
                                 onRestoreAll()
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Restore,
@@ -1143,7 +1167,8 @@ private fun M3uFolderManagerSheet(
                                         onClick = {
                                             lastDeletedFolder = folderName
                                             onDeleteFolder(folderName)
-                                        }
+                                        },
+                                        modifier = Modifier.tvFocusHighlight(shape = CircleShape)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
@@ -1178,6 +1203,11 @@ private fun LiveTvChannelListRow(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(14.dp),
+                scaleOnFocus = 1.01f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            )
             .clickable { onClick() },
         shape = RoundedCornerShape(14.dp),
         color = if (isDragging) {
@@ -1338,7 +1368,9 @@ private fun LiveTvChannelListRow(
             if (onDeleteChannel != null) {
                 IconButton(
                     onClick = onDeleteChannel,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .tvFocusHighlight(shape = CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
@@ -1351,7 +1383,9 @@ private fun LiveTvChannelListRow(
 
             IconButton(
                 onClick = onToggleFavorite,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier
+                    .size(36.dp)
+                    .tvFocusHighlight(shape = CircleShape)
             ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -1446,7 +1480,8 @@ fun PlatformsTabContent(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
                             selectedLabelColor = Color.White
                         ),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(20.dp))
                     )
                 }
             }
@@ -1564,7 +1599,10 @@ fun PlatformsTabContent(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    IconButton(onClick = { onSelectPlatform(null) }) {
+                    IconButton(
+                        onClick = { onSelectPlatform(null) },
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Seçimi Kapat",
@@ -1619,7 +1657,10 @@ fun PlatformsTabContent(
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
-                                Button(onClick = onRetryPlatformContent) {
+                                Button(
+                                    onClick = onRetryPlatformContent,
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                ) {
                                     Text("Yeniden Dene")
                                 }
                             }
@@ -1704,7 +1745,6 @@ private fun DraggablePlatformLogoGrid(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val currentPlatforms by rememberUpdatedState(platforms)
     val currentOnSelect by rememberUpdatedState(onSelectPlatform)
     val currentOnMove by rememberUpdatedState(onMovePlatform)
 
@@ -1727,21 +1767,6 @@ private fun DraggablePlatformLogoGrid(
     Box(
         modifier = modifier
             .onGloballyPositioned { containerCoords = it }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { tapPos ->
-                        val hitId = tileRects.entries.firstOrNull { (_, rect) ->
-                            rect.contains(tapPos)
-                        }?.key
-                        val tappedPlatform = hitId?.let { id ->
-                            currentPlatforms.firstOrNull { it.id == id }
-                        }
-                        if (tappedPlatform != null) {
-                            currentOnSelect(tappedPlatform)
-                        }
-                    }
-                )
-            }
             .pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { startPos ->
@@ -1807,6 +1832,7 @@ private fun DraggablePlatformLogoGrid(
                             platform = platform,
                             isSelected = isSelected,
                             isDragging = isDragging,
+                            onClick = { currentOnSelect(platform) },
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1.1f)
@@ -1844,6 +1870,7 @@ private fun PlatformLogoOnlyTile(
     platform: StreamingPlatform,
     isSelected: Boolean,
     isDragging: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var logoLoaded by remember(platform.logoUrl) { mutableStateOf(false) }
@@ -1865,9 +1892,16 @@ private fun PlatformLogoOnlyTile(
     Box(
         modifier = modifier
             .semantics { contentDescription = platform.name }
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(16.dp),
+                borderColor = Color.White,
+                borderWidth = 3.dp,
+                scaleOnFocus = 1.06f
+            )
             .clip(RoundedCornerShape(16.dp))
             .background(brandBg)
-            .border(borderWidth, borderColor, RoundedCornerShape(16.dp)),
+            .border(borderWidth, borderColor, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         if (localLogoRes != null) {

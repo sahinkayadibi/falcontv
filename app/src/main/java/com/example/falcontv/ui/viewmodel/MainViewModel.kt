@@ -1070,9 +1070,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openInstallPermissionSettings() {
-        val intent = appUpdateManager.buildInstallPermissionIntent() ?: return
-        runCatching {
-            getApplication<Application>().startActivity(intent)
+        val app = getApplication<Application>()
+        val primaryIntent = appUpdateManager.buildInstallPermissionIntent()
+        val launchedPrimary = primaryIntent != null && runCatching {
+            app.startActivity(primaryIntent)
+        }.isSuccess
+        if (launchedPrimary) return
+
+        // Amazon Fire OS / custom TV OS fallbacks where ACTION_MANAGE_UNKNOWN_APP_SOURCES may not exist
+        val fallbackIntents = listOf(
+            android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:${app.packageName}")
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            android.content.Intent(android.provider.Settings.ACTION_SETTINGS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        for (fallback in fallbackIntents) {
+            if (runCatching { app.startActivity(fallback) }.isSuccess) break
         }
     }
 

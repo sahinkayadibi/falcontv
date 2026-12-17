@@ -47,10 +47,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,12 +65,16 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,6 +98,10 @@ fun ContentDetailScreen(
     onClearStreamError: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val focusManager = LocalFocusManager.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val primaryPlayFocusRequester = remember { FocusRequester() }
     var episodeSearchQuery by remember { mutableStateOf("") }
     var isTrailerDialogOpen by remember { mutableStateOf(false) }
     var isTrailerFullscreen by remember { mutableStateOf(false) }
@@ -99,6 +110,39 @@ fun ContentDetailScreen(
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     val activity = remember(context) { context.findActivity() }
     var previousRequestedOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+
+    LaunchedEffect(detail.title, isTv) {
+        if (isTv) {
+            delay(100L)
+            primaryPlayFocusRequester.safeRequestFocus()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, isTrailerDialogOpen) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    trailerWebView?.let { wv ->
+                        runCatching {
+                            wv.evaluateJavascript(
+                                "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(e){}});",
+                                null
+                            )
+                            wv.onPause()
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    trailerWebView?.let { wv ->
+                        runCatching { wv.onResume() }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
 
@@ -321,6 +365,13 @@ fun ContentDetailScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp)
+                                .focusRequester(primaryPlayFocusRequester)
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(30.dp),
+                                    borderColor = Color(0xFF8B5CF6),
+                                    borderWidth = 3.dp,
+                                    scaleOnFocus = 1.03f
+                                )
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -360,6 +411,7 @@ fun ContentDetailScreen(
                                 color = Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(52.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                                     .clickable { onPlayFromBeginning(primaryEpisode) }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -419,6 +471,7 @@ fun ContentDetailScreen(
                                 color = if (isSaved) Color(0xFF8B5CF6) else Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
                                         val added = onToggleSaved()
                                         val msg = if (added) "${detail.title} Kaydettiklerim'e eklendi" else "${detail.title} Kaydettiklerim'den çıkarıldı"
@@ -449,6 +502,7 @@ fun ContentDetailScreen(
                                 color = if (isFavorite) Color(0xFFE11D48) else Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
                                         val added = onToggleFavorite()
                                         val msg = if (added) "${detail.title} Favorilerim'e eklendi" else "${detail.title} Favorilerim'den çıkarıldı"
@@ -479,6 +533,7 @@ fun ContentDetailScreen(
                                 color = Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable { isTrailerDialogOpen = true }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -501,6 +556,7 @@ fun ContentDetailScreen(
                                 color = if (isDownloaded) Color(0xFF10B981) else Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
                                         val isNew = onDownload()
                                         val msg = if (isNew) {
@@ -535,13 +591,22 @@ fun ContentDetailScreen(
                                 color = Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
-                                        val sendIntent = Intent().apply {
-                                            action = Intent.ACTION_SEND
-                                            putExtra(Intent.EXTRA_TEXT, "FalconTV'de harika bir içerik: ${detail.title}")
-                                            type = "text/plain"
+                                        runCatching {
+                                            val sendIntent = Intent().apply {
+                                                action = Intent.ACTION_SEND
+                                                putExtra(Intent.EXTRA_TEXT, "FalconTV'de harika bir içerik: ${detail.title}")
+                                                type = "text/plain"
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "FalconTV Paylaş"))
+                                        }.onFailure {
+                                            Toast.makeText(
+                                                context,
+                                                "Bu cihazda paylaşım uygulaması bulunamadı.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
                                         }
-                                        context.startActivity(Intent.createChooser(sendIntent, "FalconTV Paylaş"))
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -564,6 +629,7 @@ fun ContentDetailScreen(
                                 color = if (isHidden) Color(0xFF7C3AED) else Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
                                         val isNowHidden = onToggleHidden()
                                         if (isNowHidden) {
@@ -625,7 +691,9 @@ fun ContentDetailScreen(
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = if (isSelected) Color(0xFF8B5CF6) else Color(0xFF1E1E2C),
-                            modifier = Modifier.clickable { activeTab = tab }
+                            modifier = Modifier
+                                .tvFocusHighlight(shape = RoundedCornerShape(20.dp), scaleOnFocus = 1.05f)
+                                .clickable { activeTab = tab }
                         ) {
                             Text(
                                 text = tab,
@@ -670,7 +738,9 @@ fun ContentDetailScreen(
                                 items(episodesBySeason.keys.toList()) { season ->
                                     val isSelected = season == selectedSeason
                                     Surface(
-                                        modifier = Modifier.clickable { selectedSeason = season },
+                                        modifier = Modifier
+                                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
+                                            .clickable { selectedSeason = season },
                                         shape = RoundedCornerShape(14.dp),
                                         color = if (isSelected) Color(0xFF39352B) else Color.Transparent,
                                         border = androidx.compose.foundation.BorderStroke(
@@ -724,6 +794,7 @@ fun ContentDetailScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
+                                    .tvDpadTextFieldNavigation(focusManager)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                         }
@@ -745,6 +816,7 @@ fun ContentDetailScreen(
                                 Card(
                                     modifier = Modifier
                                         .width(260.dp)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.03f)
                                         .clickable(enabled = ep.url.isNotBlank()) { onPlayEpisode(ep) },
                                     colors = CardDefaults.cardColors(containerColor = Color(0xFF14141E)),
                                     shape = RoundedCornerShape(14.dp)
@@ -950,6 +1022,7 @@ fun ContentDetailScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
                                 .clickable { isTrailerDialogOpen = true },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = Color(0xFF14141E))
@@ -1034,6 +1107,7 @@ fun ContentDetailScreen(
                                 Card(
                                     modifier = Modifier
                                         .width(130.dp)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.04f)
                                         .clickable {
                                             onSelectSimilarContent?.invoke(similar)
                                         },
@@ -1113,9 +1187,11 @@ fun ContentDetailScreen(
         IconButton(
             onClick = onDismiss,
             modifier = Modifier
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
                 .padding(16.dp)
                 .statusBarsPadding()
                 .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
         ) {
             Icon(
                 Icons.AutoMirrored.Filled.ArrowBack,
@@ -1131,12 +1207,22 @@ fun ContentDetailScreen(
         }
 
         streamExtractError?.let { error ->
+            val okFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(error) {
+                delay(80L)
+                okFocusRequester.safeRequestFocus()
+            }
             AlertDialog(
                 onDismissRequest = onClearStreamError,
                 title = { Text("Oynatıcı Hatası") },
                 text = { Text(error) },
                 confirmButton = {
-                    TextButton(onClick = onClearStreamError) {
+                    TextButton(
+                        onClick = onClearStreamError,
+                        modifier = Modifier
+                            .focusRequester(okFocusRequester)
+                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                    ) {
                         Text("Tamam")
                     }
                 }
@@ -1145,6 +1231,13 @@ fun ContentDetailScreen(
 
         // In-app YouTube trailer player with a custom fullscreen surface.
         if (isTrailerDialogOpen) {
+            val trailerCloseFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(isTrailerFullscreen) {
+                if (!isTrailerFullscreen) {
+                    delay(80L)
+                    trailerCloseFocusRequester.safeRequestFocus()
+                }
+            }
             val trailerEmbedUrl = remember(detail) {
                 if (detail.trailerUrl.isNotBlank() && (detail.trailerUrl.contains("youtube.com") || detail.trailerUrl.contains("youtu.be"))) {
                     if (detail.trailerUrl.contains("embed/")) {
@@ -1173,7 +1266,9 @@ fun ContentDetailScreen(
                 fullscreenCallback = null
                 isTrailerFullscreen = false
                 activity?.let { host ->
-                    host.requestedOrientation = previousRequestedOrientation
+                    if (!isTv) {
+                        host.requestedOrientation = previousRequestedOrientation
+                    }
                     WindowInsetsControllerCompat(host.window, host.window.decorView)
                         .show(WindowInsetsCompat.Type.systemBars())
                 }
@@ -1215,7 +1310,7 @@ fun ContentDetailScreen(
                         Modifier.fillMaxSize()
                     } else {
                         Modifier
-                            .fillMaxWidth(0.96f)
+                            .fillMaxWidth(if (isTv) 0.84f else 0.96f)
                             .padding(8.dp)
                     }
                 ) {
@@ -1238,7 +1333,12 @@ fun ContentDetailScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                IconButton(onClick = { isTrailerDialogOpen = false }) {
+                                IconButton(
+                                    onClick = { isTrailerDialogOpen = false },
+                                    modifier = Modifier
+                                        .focusRequester(trailerCloseFocusRequester)
+                                        .tvFocusHighlight(shape = CircleShape)
+                                ) {
                                     Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
                                 }
                             }
@@ -1261,61 +1361,70 @@ fun ContentDetailScreen(
                                 factory = { ctx ->
                                     FrameLayout(ctx).apply {
                                         val container = this
-                                        val playerView = WebView(ctx).apply {
-                                            trailerWebView = this
-                                            layoutParams = FrameLayout.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                            )
-                                            settings.apply {
-                                                javaScriptEnabled = true
-                                                domStorageEnabled = true
-                                                mediaPlaybackRequiresUserGesture = false
-                                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                            }
-                                            webChromeClient = object : WebChromeClient() {
-                                                override fun onShowCustomView(
-                                                    view: View?,
-                                                    callback: CustomViewCallback?
-                                                ) {
-                                                    if (view == null) return
-                                                    (view.parent as? ViewGroup)?.removeView(view)
-                                                    container.addView(
-                                                        view,
-                                                        FrameLayout.LayoutParams(
-                                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        val playerView = try {
+                                            WebView(ctx)
+                                        } catch (_: Throwable) {
+                                            null
+                                        }
+                                        if (playerView != null) {
+                                            playerView.apply {
+                                                trailerWebView = this
+                                                layoutParams = FrameLayout.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                                settings.apply {
+                                                    javaScriptEnabled = true
+                                                    domStorageEnabled = true
+                                                    mediaPlaybackRequiresUserGesture = false
+                                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                                }
+                                                webChromeClient = object : WebChromeClient() {
+                                                    override fun onShowCustomView(
+                                                        view: View?,
+                                                        callback: CustomViewCallback?
+                                                    ) {
+                                                        if (view == null) return
+                                                        (view.parent as? ViewGroup)?.removeView(view)
+                                                        container.addView(
+                                                            view,
+                                                            FrameLayout.LayoutParams(
+                                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                                            )
                                                         )
-                                                    )
-                                                    trailerWebView?.visibility = View.GONE
-                                                    fullscreenVideoView = view
-                                                    fullscreenCallback = callback
-                                                    isTrailerFullscreen = true
-                                                    activity?.let { host ->
-                                                        previousRequestedOrientation = host.requestedOrientation
-                                                        host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                                        WindowInsetsControllerCompat(host.window, host.window.decorView)
-                                                            .hide(WindowInsetsCompat.Type.systemBars())
+                                                        trailerWebView?.visibility = View.GONE
+                                                        fullscreenVideoView = view
+                                                        fullscreenCallback = callback
+                                                        isTrailerFullscreen = true
+                                                        activity?.let { host ->
+                                                            if (!isTv) {
+                                                                previousRequestedOrientation = host.requestedOrientation
+                                                                host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                            }
+                                                            WindowInsetsControllerCompat(host.window, host.window.decorView)
+                                                                .hide(WindowInsetsCompat.Type.systemBars())
+                                                        }
+                                                    }
+
+                                                    override fun onHideCustomView() {
+                                                        leaveTrailerFullscreen()
                                                     }
                                                 }
-
-                                                override fun onHideCustomView() {
-                                                    leaveTrailerFullscreen()
-                                                }
+                                                webViewClient = WebViewClient()
                                             }
-                                            webViewClient = WebViewClient()
-                                        }
-                                        container.addView(
-                                            playerView,
-                                            FrameLayout.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            container.addView(
+                                                playerView,
+                                                FrameLayout.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
                                             )
-                                        )
-                                        playerView.loadUrl(
-                                            trailerEmbedUrl,
-                                            mapOf("Referer" to "https://com.example.falcontv/")
-                                        )
+                                            playerView.loadUrl(
+                                                trailerEmbedUrl,
+                                                mapOf("Referer" to "https://com.example.falcontv/")
+                                            )
+                                        }
                                     }
                                 },
                                 update = { container ->
@@ -1334,9 +1443,13 @@ fun ContentDetailScreen(
                                 },
                                 onRelease = { _ ->
                                     trailerWebView?.let { playerView ->
-                                        (playerView.parent as? ViewGroup)?.removeView(playerView)
-                                        playerView.stopLoading()
-                                        playerView.destroy()
+                                        runCatching {
+                                            playerView.stopLoading()
+                                            playerView.loadUrl("about:blank")
+                                            (playerView.parent as? ViewGroup)?.removeView(playerView)
+                                            playerView.removeAllViews()
+                                            playerView.destroy()
+                                        }
                                     }
                                     fullscreenVideoView?.let { videoView ->
                                         (videoView.parent as? ViewGroup)?.removeView(videoView)
@@ -1354,6 +1467,7 @@ fun ContentDetailScreen(
                                         .align(Alignment.TopEnd)
                                         .padding(12.dp)
                                         .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                        .tvFocusHighlight(shape = CircleShape)
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "Tam ekrandan çık", tint = Color.White)
                                 }

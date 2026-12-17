@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -23,7 +24,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.falcontv.data.model.UserM3uPlaylist
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,7 +59,9 @@ fun M3uPlaylistManagerSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val urlChipFocusRequester = remember { FocusRequester() }
 
     var inputMode by remember { mutableStateOf(M3uInputMode.URL) }
     var nameInput by remember { mutableStateOf("") }
@@ -65,6 +72,11 @@ fun M3uPlaylistManagerSheet(
     var feedbackSuccess by remember { mutableStateOf<String?>(null) }
 
     val busy = isLoading || isReadingFile
+
+    LaunchedEffect(Unit) {
+        delay(80L)
+        urlChipFocusRequester.safeRequestFocus()
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -105,11 +117,7 @@ fun M3uPlaylistManagerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -136,7 +144,10 @@ fun M3uPlaylistManagerSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Kapat",
@@ -188,7 +199,10 @@ fun M3uPlaylistManagerSheet(
                     },
                     leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("URL Ekle", fontSize = 12.sp, maxLines = 1) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(urlChipFocusRequester)
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                 )
                 FilterChip(
                     selected = inputMode == M3uInputMode.FILE,
@@ -198,7 +212,9 @@ fun M3uPlaylistManagerSheet(
                     },
                     leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Dosya", fontSize = 12.sp, maxLines = 1) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                 )
                 FilterChip(
                     selected = inputMode == M3uInputMode.TEXT,
@@ -208,7 +224,9 @@ fun M3uPlaylistManagerSheet(
                     },
                     leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Metin", fontSize = 12.sp, maxLines = 1) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                 )
             }
 
@@ -221,7 +239,9 @@ fun M3uPlaylistManagerSheet(
                 placeholder = { Text("Örn: Ev IPTV Listem") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvDpadTextFieldNavigation(focusManager)
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -242,7 +262,9 @@ fun M3uPlaylistManagerSheet(
                             autoCorrectEnabled = false
                         ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
@@ -263,7 +285,9 @@ fun M3uPlaylistManagerSheet(
                         },
                         enabled = !busy,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         if (busy) {
                             CircularProgressIndicator(
@@ -290,19 +314,25 @@ fun M3uPlaylistManagerSheet(
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = {
-                            filePickerLauncher.launch(
-                                arrayOf(
-                                    "audio/x-mpegurl",
-                                    "application/vnd.apple.mpegurl",
-                                    "application/x-mpegurl",
-                                    "text/plain",
-                                    "*/*"
+                            runCatching {
+                                filePickerLauncher.launch(
+                                    arrayOf(
+                                        "audio/x-mpegurl",
+                                        "application/vnd.apple.mpegurl",
+                                        "application/x-mpegurl",
+                                        "text/plain",
+                                        "*/*"
+                                    )
                                 )
-                            )
+                            }.onFailure {
+                                feedbackError = "Bu TV cihazında sistem dosya seçicisi bulunamadı. URL Ekle veya Metin sekmesini kullanabilirsiniz."
+                            }
                         },
                         enabled = !busy,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         if (busy) {
                             CircularProgressIndicator(
@@ -357,7 +387,9 @@ fun M3uPlaylistManagerSheet(
                         },
                         enabled = !busy,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
@@ -465,7 +497,8 @@ fun M3uPlaylistManagerSheet(
 
                                 Switch(
                                     checked = playlist.enabled,
-                                    onCheckedChange = { onToggleEnabled(playlist.id, it) }
+                                    onCheckedChange = { onToggleEnabled(playlist.id, it) },
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp))
                                 )
 
                                 if (playlist.isRemoteUrl) {
@@ -481,7 +514,8 @@ fun M3uPlaylistManagerSheet(
                                                 }
                                             }
                                         },
-                                        enabled = !busy
+                                        enabled = !busy,
+                                        modifier = Modifier.tvFocusHighlight(shape = CircleShape)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Refresh,
@@ -496,7 +530,8 @@ fun M3uPlaylistManagerSheet(
                                     onClick = {
                                         onDeletePlaylist(playlist.id)
                                         feedbackSuccess = "\"${playlist.name}\" silindi."
-                                    }
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,

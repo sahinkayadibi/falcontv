@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -86,6 +87,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -245,6 +247,8 @@ fun HomeScreen(
 
     var expandedDrawerSection by remember { mutableStateOf<String?>(null) }
 
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -838,7 +842,12 @@ fun HomeScreen(
             bottomBar = {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 4.dp
+                    tonalElevation = 4.dp,
+                    modifier = Modifier.tvSafeOverscanPadding(
+                        isTv = isTv,
+                        horizontal = 16.dp,
+                        vertical = 4.dp
+                    )
                 ) {
                     val navItems = listOf(
                         Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
@@ -895,6 +904,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleOnFocus = 1.01f)
                                 .clickable { onOpenProviderManager() },
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(10.dp)
@@ -931,7 +941,8 @@ fun HomeScreen(
                                 if (activeFolder != null) {
                                     TextButton(
                                         onClick = { viewModel.setActiveFolder(null) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp))
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -945,7 +956,8 @@ fun HomeScreen(
                                 } else if (activeProvider != null) {
                                     TextButton(
                                         onClick = { viewModel.clearActiveProvider() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp))
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
@@ -990,7 +1002,8 @@ fun HomeScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = Color.White
-                                    )
+                                    ),
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 )
                             }
                             item(key = "mylist_favorites") {
@@ -1001,7 +1014,8 @@ fun HomeScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = Color.White
-                                    )
+                                    ),
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 )
                             }
                             item(key = "mylist_downloads") {
@@ -1012,7 +1026,8 @@ fun HomeScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = Color.White
-                                    )
+                                    ),
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 )
                             }
                             item(key = "mylist_hidden") {
@@ -1023,7 +1038,8 @@ fun HomeScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = Color.White
-                                    )
+                                    ),
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 )
                             }
                         }
@@ -1660,6 +1676,10 @@ fun FolderCard(
             .height(120.dp)
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused }
+            .then(
+                if (isFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(16.dp))
+                else Modifier
+            )
             .clickable { onClick() },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -1746,6 +1766,10 @@ fun ChannelCard(
         modifier = modifier
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused }
+            .then(
+                if (isFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(12.dp))
+                else Modifier
+            )
             .clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -1835,6 +1859,10 @@ fun FalconPosterCard(
                 .height(175.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                .then(
+                    if (isFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(16.dp))
+                    else Modifier
+                )
         ) {
             if (contentItem.posterUrl.isNotBlank()) {
                 AsyncImage(
@@ -1887,9 +1915,18 @@ fun ContinueWatchingCard(
     onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
+    var isCardFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isCardFocused) 1.04f else 1f,
+        animationSpec = tween(durationMillis = 220),
+        label = "cw_scale"
+    )
+
     Column(
         modifier = Modifier
             .width(196.dp)
+            .scale(scale)
+            .onFocusChanged { isCardFocused = it.isFocused }
             .clickable { onClick() }
     ) {
         Box(
@@ -1898,6 +1935,10 @@ fun ContinueWatchingCard(
                 .height(114.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFF1A1A26))
+                .then(
+                    if (isCardFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(12.dp))
+                    else Modifier
+                )
         ) {
             val imageUrl = progress.backdropUrl.ifBlank { progress.posterUrl }
             if (imageUrl.isNotBlank()) {
@@ -1967,6 +2008,7 @@ fun ContinueWatchingCard(
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .size(24.dp)
+                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.15f)
                     .clickable { onRemove() }
             ) {
                 Icon(
@@ -2219,6 +2261,7 @@ private fun DownloadedItemCard(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
             .clickable { onClick() }
     ) {
         Row(
@@ -2305,7 +2348,10 @@ private fun DownloadedItemCard(
                     }
                 }
             }
-            IconButton(onClick = onDelete) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+            ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
                     contentDescription = "Sil",

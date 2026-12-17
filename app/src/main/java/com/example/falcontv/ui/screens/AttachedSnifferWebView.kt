@@ -1,5 +1,6 @@
 package com.example.falcontv.ui.screens
 
+import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -9,6 +10,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -27,7 +29,9 @@ import java.util.concurrent.atomic.AtomicReference
  * Window-Attached Sniffer WebView.
  * Being attached to the active Compose View hierarchy prevents Android OS
  * from throttling JavaScript, DOM timers, and AJAX requests.
+ * Focusability is disabled so the invisible 1x1 WebView never steals TV D-Pad focus.
  */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun AttachedSnifferWebView(
     pageUrl: String,
@@ -52,83 +56,97 @@ fun AttachedSnifferWebView(
     ) {
         AndroidView(
             factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(1, 1)
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        mediaPlaybackRequiresUserGesture = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        userAgentString = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-                    }
+                try {
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(1, 1)
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            userAgentString = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                        }
 
-                    val cookieManager = CookieManager.getInstance()
-                    cookieManager.setAcceptCookie(true)
-                    cookieManager.setAcceptThirdPartyCookies(this, true)
+                        val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull()
+                        cookieManager?.setAcceptCookie(true)
+                        cookieManager?.setAcceptThirdPartyCookies(this, true)
 
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): WebResourceResponse? {
-                            val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
 
-                            val lower = url.lowercase()
-                            if (isVideoStream(lower) && !BackgroundStreamSniffer.AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(lower)) {
-                                val cookies = cookieManager.getCookie(url) ?: cookieManager.getCookie(pageUrl)
-                                if (BackgroundStreamSniffer.isLikelyLowOrChildStream(url)) {
-                                    val score = BackgroundStreamSniffer.scoreStreamCandidateUrl(url)
-                                    val prev = bestLowResRef.get()
-                                    if (prev == null || score > prev.third) {
-                                        bestLowResRef.set(Triple(url, cookies, score))
-                                    }
-                                    val fallback = Runnable {
-                                        val best = bestLowResRef.get() ?: return@Runnable
-                                        if (detectedOnce.compareAndSet(false, true)) {
-                                            latestOnStreamDetected.value(best.first, best.second)
+                                val lower = url.lowercase()
+                                if (isVideoStream(lower) && !BackgroundStreamSniffer.AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(lower)) {
+                                    val cookies = runCatching {
+                                        cookieManager?.getCookie(url) ?: cookieManager?.getCookie(pageUrl)
+                                    }.getOrNull()
+                                    if (BackgroundStreamSniffer.isLikelyLowOrChildStream(url)) {
+                                        val score = BackgroundStreamSniffer.scoreStreamCandidateUrl(url)
+                                        val prev = bestLowResRef.get()
+                                        if (prev == null || score > prev.third) {
+                                            bestLowResRef.set(Triple(url, cookies, score))
+                                        }
+                                        val fallback = Runnable {
+                                            val best = bestLowResRef.get() ?: return@Runnable
+                                            if (detectedOnce.compareAndSet(false, true)) {
+                                                latestOnStreamDetected.value(best.first, best.second)
+                                            }
+                                        }
+                                        if (lowResTimerRef.compareAndSet(null, fallback)) {
+                                            mainHandler.postDelayed(fallback, 1_200L)
+                                        }
+                                    } else if (detectedOnce.compareAndSet(false, true)) {
+                                        lowResTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+                                        mainHandler.post {
+                                            latestOnStreamDetected.value(url, cookies)
                                         }
                                     }
-                                    if (lowResTimerRef.compareAndSet(null, fallback)) {
-                                        mainHandler.postDelayed(fallback, 1_200L)
-                                    }
-                                } else if (detectedOnce.compareAndSet(false, true)) {
-                                    lowResTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
-                                    mainHandler.post {
-                                        latestOnStreamDetected.value(url, cookies)
-                                    }
                                 }
+                                return super.shouldInterceptRequest(view, request)
                             }
-                            return super.shouldInterceptRequest(view, request)
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                view?.evaluateJavascript(
+                                    "(function() { " +
+                                    "var v = document.querySelector('video'); if (v) { v.play(); } " +
+                                    "var btn = document.querySelector('.play-button, #play-button, .play-icon, .vjs-big-play-button, #player, iframe'); " +
+                                    "if (btn) { btn.click(); } " +
+                                    "})();", null
+                                )
+                            }
                         }
 
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            view?.evaluateJavascript(
-                                "(function() { " +
-                                "var v = document.querySelector('video'); if (v) { v.play(); } " +
-                                "var btn = document.querySelector('.play-button, #play-button, .play-icon, .vjs-big-play-button, #player, iframe'); " +
-                                "if (btn) { btn.click(); } " +
-                                "})();", null
-                            )
-                        }
+                        tag = pageUrl
+                        loadUrl(pageUrl)
                     }
-
-                    tag = pageUrl
-                    loadUrl(pageUrl)
+                } catch (_: Throwable) {
+                    FrameLayout(ctx).apply {
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                    }
                 }
             },
-            update = { webView ->
+            update = { view ->
+                val webView = view as? WebView ?: return@AndroidView
                 if (webView.tag != pageUrl) {
                     webView.tag = pageUrl
                     webView.loadUrl(pageUrl)
                 }
             },
-            onRelease = { webView ->
+            onRelease = { view ->
+                val webView = view as? WebView ?: return@AndroidView
                 try {
                     webView.stopLoading()
                     webView.loadUrl("about:blank")
+                    webView.removeAllViews()
                     webView.destroy()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
         )

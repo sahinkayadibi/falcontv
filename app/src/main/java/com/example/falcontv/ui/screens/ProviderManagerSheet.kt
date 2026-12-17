@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
@@ -23,7 +25,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.scraper.SiteDomainHelper
+import kotlinx.coroutines.delay
 
 private val QUICK_TLDS = listOf(".nl", ".ws", ".pw", ".life", ".live", ".org", ".net", ".com", ".com.tr")
 
@@ -57,12 +63,14 @@ fun ProviderManagerSheet(
     var editingProvider by remember { mutableStateOf<SiteProvider?>(null) }
     var deletingProvider by remember { mutableStateOf<SiteProvider?>(null) }
     var showAddSiteDialog by remember { mutableStateOf(false) }
+    val allSourcesFocusRequester = remember { FocusRequester() }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
+    LaunchedEffect(Unit) {
+        delay(80L)
+        allSourcesFocusRequester.safeRequestFocus()
+    }
+
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -97,7 +105,9 @@ fun ProviderManagerSheet(
                     FilledTonalButton(
                         onClick = { showAddSiteDialog = true },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier
+                            .height(34.dp)
+                            .tvFocusHighlight(shape = RoundedCornerShape(17.dp))
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
@@ -113,9 +123,23 @@ fun ProviderManagerSheet(
                             onDismiss()
                             onOpenSourceSettings()
                         },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                     ) {
                         Text("Depolar", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .tvFocusHighlight(shape = CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -136,7 +160,8 @@ fun ProviderManagerSheet(
                 if (deletedCount > 0) {
                     TextButton(
                         onClick = onRestoreDeletedSites,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                     ) {
                         Icon(
                             imageVector = Icons.Default.Restore,
@@ -154,6 +179,11 @@ fun ProviderManagerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 10.dp)
+                    .focusRequester(allSourcesFocusRequester)
+                    .tvFocusHighlight(
+                        shape = RoundedCornerShape(12.dp),
+                        scaleOnFocus = 1.01f
+                    )
                     .clickable {
                         onSelectAllProviders()
                         onDismiss()
@@ -236,6 +266,7 @@ fun ProviderManagerSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -297,13 +328,17 @@ fun ProviderManagerSheet(
                         onDeleteCustomSite(target)
                         deletingProvider = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                 ) {
                     Text("Sil")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingProvider = null }) {
+                TextButton(
+                    onClick = { deletingProvider = null },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                ) {
                     Text("İptal")
                 }
             }
@@ -337,8 +372,7 @@ fun ProviderItemRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (provider.isEnabled) 1f else 0.55f)
-            .clickable { onSelect() },
+            .alpha(if (provider.isEnabled) 1f else 0.55f),
         shape = RoundedCornerShape(12.dp),
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant
     ) {
@@ -348,76 +382,92 @@ fun ProviderItemRow(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
+                    .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surface)
+                    .tvFocusHighlight(
+                        shape = RoundedCornerShape(8.dp),
+                        scaleOnFocus = 1.01f,
+                        focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    )
+                    .clickable { onSelect() }
+                    .padding(vertical = 2.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (provider.iconUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = provider.iconUrl,
-                        contentDescription = provider.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (provider.isCustom) Icons.Default.Language else Icons.Default.Extension,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .fillMaxSize(),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = provider.name,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        color = if (provider.isCustom) {
-                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f)
-                        } else {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                        },
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
-                        Text(
-                            text = if (provider.isCustom) "Özel" else "${provider.language} ${provider.version}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (provider.isCustom) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
+                    if (provider.iconUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = provider.iconUrl,
+                            contentDescription = provider.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (provider.isCustom) Icons.Default.Language else Icons.Default.Extension,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .padding(8.dp)
+                                .fillMaxSize(),
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
-                Text(
-                    text = displayHost,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = provider.name,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = if (provider.isCustom) {
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f)
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            },
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                text = if (provider.isCustom) "Özel" else "${provider.language} ${provider.version}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (provider.isCustom) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = displayHost,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             // Her kaynak düzenlenebilir
             if (isWebSite) {
                 IconButton(
                     onClick = onEditDomain,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier
+                        .size(34.dp)
+                        .tvFocusHighlight(shape = CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Edit,
@@ -431,7 +481,9 @@ fun ProviderItemRow(
             // Her kaynak silinebilir
             IconButton(
                 onClick = onDelete,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier
+                    .size(34.dp)
+                    .tvFocusHighlight(shape = CircleShape)
             ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
@@ -445,7 +497,9 @@ fun ProviderItemRow(
                 Switch(
                     checked = provider.isEnabled,
                     onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.padding(start = 2.dp)
+                    modifier = Modifier
+                        .padding(start = 2.dp)
+                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp))
                 )
             }
         }
@@ -461,6 +515,7 @@ private fun EditProviderDomainDialog(
     onSave: (newName: String, newUrlOrTld: String) -> Boolean,
     onReset: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
     var nameInput by remember(provider.name) { mutableStateOf(provider.name) }
     var input by remember(provider.mainUrl, currentUrl) { mutableStateOf(currentUrl) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -492,7 +547,9 @@ private fun EditProviderDomainDialog(
                     onValueChange = { nameInput = it },
                     label = { Text("Kaynak Adı") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvDpadTextFieldNavigation(focusManager)
                 )
 
                 Text(
@@ -511,7 +568,9 @@ private fun EditProviderDomainDialog(
                     placeholder = { Text(".ws veya https://...") },
                     singleLine = true,
                     isError = errorText != null,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvDpadTextFieldNavigation(focusManager)
                 )
 
                 // Quick one-tap TLD chips
@@ -527,7 +586,8 @@ private fun EditProviderDomainDialog(
                                 input = tld
                                 errorText = null
                             },
-                            label = { Text(tld, fontSize = 12.sp) }
+                            label = { Text(tld, fontSize = 12.sp) },
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp))
                         )
                     }
                 }
@@ -556,7 +616,8 @@ private fun EditProviderDomainDialog(
                     if (!onSave(nameInput, input)) {
                         errorText = "Geçerli bir uzantı (.ws gibi) veya web adresi girin."
                     }
-                }
+                },
+                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
             ) {
                 Text("Kaydet")
             }
@@ -564,11 +625,17 @@ private fun EditProviderDomainDialog(
         dismissButton = {
             Row {
                 if (hasOverride) {
-                    TextButton(onClick = onReset) {
+                    TextButton(
+                        onClick = onReset,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    ) {
                         Text("Varsayılan")
                     }
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                ) {
                     Text("İptal")
                 }
             }
@@ -581,6 +648,7 @@ private fun AddCustomSiteDialog(
     onDismiss: () -> Unit,
     onAdd: (name: String, url: String) -> Boolean
 ) {
+    val focusManager = LocalFocusManager.current
     var urlInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -619,7 +687,9 @@ private fun AddCustomSiteDialog(
                     placeholder = { Text("https://www.ornek-site.com") },
                     singleLine = true,
                     isError = errorText != null,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvDpadTextFieldNavigation(focusManager)
                 )
 
                 OutlinedTextField(
@@ -630,7 +700,9 @@ private fun AddCustomSiteDialog(
                         Text(derivedName.ifBlank { "Otomatik belirlenir" })
                     },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvDpadTextFieldNavigation(focusManager)
                 )
 
                 errorText?.let { err ->
@@ -648,13 +720,17 @@ private fun AddCustomSiteDialog(
                     if (!onAdd(nameInput, urlInput)) {
                         errorText = "Geçerli bir site adresi girin (ör. orneksite.com)."
                     }
-                }
+                },
+                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
             ) {
                 Text("Ekle")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+            ) {
                 Text("İptal")
             }
         }

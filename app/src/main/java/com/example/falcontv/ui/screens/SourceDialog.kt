@@ -1,39 +1,44 @@
 package com.example.falcontv.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Api
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Api
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-import android.net.Uri
+import com.example.falcontv.data.model.SavedRepo
+import kotlinx.coroutines.delay
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import com.example.falcontv.data.model.SavedRepo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,13 +53,24 @@ fun SourceDialog(
     var selectedMode by remember { mutableStateOf<String?>(null) }
     var repoTitleInput by remember { mutableStateOf("") }
     var repoUrlInput by remember { mutableStateOf("") }
-    
+    var pickerError by remember { mutableStateOf<String?>(null) }
+
     // Xtream states
     var xtreamBaseUrl by remember { mutableStateOf("") }
     var xtreamUsername by remember { mutableStateOf("") }
     var xtreamPassword by remember { mutableStateOf("") }
-    
+
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val firstOptionFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(selectedMode) {
+        pickerError = null
+        if (selectedMode == null) {
+            delay(80L)
+            firstOptionFocusRequester.safeRequestFocus()
+        }
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -72,7 +88,7 @@ fun SourceDialog(
                 onAddRepo("Yerel M3U Listesi", "file://${file.absolutePath}")
                 onDismiss()
             } catch (e: Exception) {
-                e.printStackTrace()
+                pickerError = "Dosya okunamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
             }
         }
     }
@@ -90,10 +106,16 @@ fun SourceDialog(
             if (selectedMode == null) {
                 // Main Options
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    SourceTypeButton("JSON KOD GİR", Icons.AutoMirrored.Filled.List) { selectedMode = "JSON KOD GİR" }
+                    SourceTypeButton(
+                        title = "JSON KOD GİR",
+                        icon = Icons.AutoMirrored.Filled.List,
+                        modifier = Modifier.focusRequester(firstOptionFocusRequester)
+                    ) { selectedMode = "JSON KOD GİR" }
                     SourceTypeButton("M3U URL", Icons.Default.Language) { selectedMode = "M3U URL" }
                     SourceTypeButton("Xtream API", Icons.Default.Api) { selectedMode = "Xtream API" }
                     SourceTypeButton("Stalker MAC", Icons.Default.Dns) { selectedMode = "Stalker MAC" }
@@ -118,11 +140,17 @@ fun SourceDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .tvFocusHighlight(
+                                            shape = RoundedCornerShape(10.dp),
+                                            scaleOnFocus = 1.01f,
+                                            focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        )
                                         .clickable {
                                             onSelectRepo(repo)
                                             onDismiss()
                                         }
-                                        .padding(vertical = 4.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -142,7 +170,8 @@ fun SourceDialog(
                                         )
                                     }
                                     IconButton(
-                                        onClick = { onDeleteRepo(repo.id) }
+                                        onClick = { onDeleteRepo(repo.id) },
+                                        modifier = Modifier.tvFocusHighlight(shape = CircleShape)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
@@ -157,7 +186,11 @@ fun SourceDialog(
                 }
             } else {
                 // Form based on mode
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = selectedMode ?: "",
                         style = MaterialTheme.typography.labelMedium,
@@ -168,11 +201,15 @@ fun SourceDialog(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     if (selectedMode == "Stalker MAC") {
-                        Text("Bu özellik şu an yapım aşamasındadır.",
-                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "Bu özellik şu an yapım aşamasındadır.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else if (selectedMode == "CİHAZDAN M3U YÜKLE") {
-                        Text("Cihazınızdaki .m3u veya .m3u8 dosyasını seçmek için aşağıdaki butona tıklayın.",
-                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "Cihazınızdaki .m3u veya .m3u8 dosyasını seçmek için aşağıdaki butona tıklayın.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else if (selectedMode == "Xtream API") {
                         OutlinedTextField(
                             value = repoTitleInput,
@@ -180,7 +217,9 @@ fun SourceDialog(
                             label = { Text("Başlık (Örn: Benim İptv)") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvDpadTextFieldNavigation(focusManager)
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
@@ -190,7 +229,9 @@ fun SourceDialog(
                             placeholder = { Text("http://example.com:8080") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvDpadTextFieldNavigation(focusManager)
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
@@ -199,7 +240,9 @@ fun SourceDialog(
                             label = { Text("Kullanıcı Adı (Username)") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvDpadTextFieldNavigation(focusManager)
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
@@ -208,7 +251,9 @@ fun SourceDialog(
                             label = { Text("Şifre (Password)") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvDpadTextFieldNavigation(focusManager)
                         )
                     } else {
                         OutlinedTextField(
@@ -217,25 +262,42 @@ fun SourceDialog(
                             label = { Text("Başlık (Örn: TurkTV)") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvDpadTextFieldNavigation(focusManager)
                         )
 
                         Spacer(modifier = Modifier.height(8.dp))
 
+                        val isMultilineJson = selectedMode == "JSON KOD GİR"
                         OutlinedTextField(
                             value = repoUrlInput,
                             onValueChange = { repoUrlInput = it },
-                            label = { Text(if (selectedMode == "JSON KOD GİR") "Bağlantı Adresi (URL) veya JSON Kodu" else "Bağlantı Adresi (URL)") },
-                            placeholder = { Text(if (selectedMode == "JSON KOD GİR") "https://... veya { ... }" else "https://...") },
-                            singleLine = selectedMode != "JSON KOD GİR",
-                            minLines = if (selectedMode == "JSON KOD GİR") 3 else 1,
-                            maxLines = if (selectedMode == "JSON KOD GİR") 8 else 1,
+                            label = { Text(if (isMultilineJson) "Bağlantı Adresi (URL) veya JSON Kodu" else "Bağlantı Adresi (URL)") },
+                            placeholder = { Text(if (isMultilineJson) "https://... veya { ... }" else "https://...") },
+                            singleLine = !isMultilineJson,
+                            minLines = if (isMultilineJson) 3 else 1,
+                            maxLines = if (isMultilineJson) 8 else 1,
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = if (selectedMode == "JSON KOD GİR") KeyboardType.Ascii else KeyboardType.Uri,
+                                keyboardType = if (isMultilineJson) KeyboardType.Ascii else KeyboardType.Uri,
                                 autoCorrectEnabled = false
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (!isMultilineJson) Modifier.tvDpadTextFieldNavigation(focusManager)
+                                    else Modifier
+                                )
+                        )
+                    }
+
+                    pickerError?.let { err ->
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
@@ -246,13 +308,19 @@ fun SourceDialog(
                 Button(
                     onClick = {
                         if (selectedMode == "CİHAZDAN M3U YÜKLE") {
-                            filePickerLauncher.launch(arrayOf("*/*"))
+                            runCatching {
+                                filePickerLauncher.launch(arrayOf("*/*"))
+                            }.onFailure {
+                                pickerError = "Bu TV cihazında sistem dosya seçicisi bulunamadı. Lütfen M3U URL veya JSON KOD GİR seçeneğini kullanın."
+                            }
                         } else if (selectedMode == "Xtream API") {
                             if (xtreamBaseUrl.isNotBlank() && xtreamUsername.isNotBlank() && xtreamPassword.isNotBlank()) {
                                 val cleanUrl = xtreamBaseUrl.trim().removeSuffix("/")
                                 val m3uUrl = "$cleanUrl/get.php?username=${xtreamUsername.trim()}&password=${xtreamPassword.trim()}&type=m3u_plus&output=ts"
                                 onAddRepo(repoTitleInput.ifBlank { "Xtream İptv" }, m3uUrl)
                                 onDismiss()
+                            } else {
+                                selectedMode = null
                             }
                         } else {
                             if (repoUrlInput.isNotBlank()) {
@@ -263,7 +331,8 @@ fun SourceDialog(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                 ) {
                     val btnText = when (selectedMode) {
                         "CİHAZDAN M3U YÜKLE" -> "DOSYA SEÇ VE YÜKLE"
@@ -275,7 +344,16 @@ fun SourceDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = {
+                    if (selectedMode != null) {
+                        selectedMode = null
+                    } else {
+                        onDismiss()
+                    }
+                },
+                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+            ) {
                 Text(if (selectedMode == null) "İptal" else "Vazgeç")
             }
         },
@@ -284,16 +362,26 @@ fun SourceDialog(
 }
 
 @Composable
-fun SourceTypeButton(title: String, icon: ImageVector, onClick: () -> Unit) {
+fun SourceTypeButton(
+    title: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Button(
         onClick = onClick,
         colors = ButtonDefaults.buttonColors(
-            containerColor = Color(0xFF0F172A) // Dark blue matching image
+            containerColor = Color(0xFF0F172A)
         ),
         shape = RoundedCornerShape(24.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(24.dp),
+                borderColor = Color(0xFFFBBF24),
+                scaleOnFocus = 1.02f
+            )
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -304,7 +392,7 @@ fun SourceTypeButton(title: String, icon: ImageVector, onClick: () -> Unit) {
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = title,
-                color = Color(0xFFFBBF24), // Amber/Yellow text
+                color = Color(0xFFFBBF24),
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp
             )

@@ -1,8 +1,5 @@
 package com.example.falcontv.ui.screens
 
-import android.content.Context
-import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -116,105 +113,6 @@ import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.ui.theme.LocalFalconStrings
-
-internal fun isTelevisionDevice(context: Context): Boolean {
-    val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
-    val hasLeanback = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-    val isAmazonFireTv = Build.MANUFACTURER.equals("Amazon", ignoreCase = true) &&
-        Build.MODEL.startsWith("AFT", ignoreCase = true)
-    return uiMode == Configuration.UI_MODE_TYPE_TELEVISION || hasLeanback || isAmazonFireTv
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AdaptiveSheetContainer(
-    onDismiss: () -> Unit,
-    content: @Composable () -> Unit
-) {
-    val context = LocalContext.current
-    val isTv = remember(context) { isTelevisionDevice(context) }
-    if (isTv) {
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                dismissOnBackPress = true,
-                dismissOnClickOutside = true
-            )
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                tonalElevation = 8.dp,
-                modifier = Modifier
-                    .fillMaxWidth(0.76f)
-                    .widthIn(min = 420.dp, max = 700.dp)
-                    .fillMaxHeight(0.90f)
-                    .padding(vertical = 12.dp)
-            ) {
-                Box(modifier = Modifier.padding(top = 18.dp)) {
-                    content()
-                }
-            }
-        }
-    } else {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        ) {
-            content()
-        }
-    }
-}
-
-private fun Modifier.tvFocusHighlight(
-    shape: Shape = RoundedCornerShape(14.dp),
-    borderColor: Color = Color.White,
-    scaleOnFocus: Float = 1.02f
-): Modifier = composed {
-    var isFocused by remember { mutableStateOf(false) }
-    this
-        .onFocusChanged { isFocused = it.isFocused }
-        .scale(if (isFocused) scaleOnFocus else 1f)
-        .then(
-            if (isFocused) {
-                Modifier.border(BorderStroke(2.5.dp, borderColor), shape)
-            } else {
-                Modifier
-            }
-        )
-}
-
-private fun Modifier.tvDpadTextFieldNavigation(
-    focusManager: FocusManager,
-    onDoneAction: (() -> Unit)? = null
-): Modifier = this.onPreviewKeyEvent { keyEvent ->
-    if (keyEvent.type == KeyEventType.KeyDown) {
-        when (keyEvent.key) {
-            Key.DirectionDown -> {
-                focusManager.moveFocus(FocusDirection.Down)
-                true
-            }
-            Key.DirectionUp -> {
-                focusManager.moveFocus(FocusDirection.Up)
-                true
-            }
-            Key.Enter, Key.NumPadEnter -> {
-                if (onDoneAction != null) {
-                    onDoneAction()
-                    true
-                } else {
-                    false
-                }
-            }
-            else -> false
-        }
-    } else {
-        false
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
