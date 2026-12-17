@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Apps
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ExpandLess
@@ -60,6 +62,8 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import com.example.falcontv.BuildConfig
 import com.example.falcontv.data.update.AppUpdateState
 import androidx.compose.material3.*
@@ -100,16 +104,19 @@ import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DownloadedItem
+import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.SourceSelectionMode
 import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -146,6 +153,7 @@ fun HomeScreen(
     val isRemoteSearchResult by viewModel.isRemoteSearchResult.collectAsState()
     val savedItems by viewModel.savedItems.collectAsState()
     val downloadedItems by viewModel.downloadedItems.collectAsState()
+    val hiddenItems by viewModel.hiddenItems.collectAsState()
     val activeMyListSection by viewModel.activeMyListSection.collectAsState()
     val userAccount by viewModel.userAccount.collectAsState()
     val pairedDevices by viewModel.pairedDevices.collectAsState()
@@ -172,6 +180,60 @@ fun HomeScreen(
     val homeSelectedPlatform by viewModel.homeSelectedPlatform.collectAsState()
     val homePlatformItems by viewModel.homePlatformItems.collectAsState()
     val isHomePlatformLoading by viewModel.isHomePlatformLoading.collectAsState()
+
+    val visibleSavedItems = remember(savedItems, hiddenItems) {
+        HiddenContentHelper.filterVisibleItems(savedItems, hiddenItems)
+    }
+    val visibleFavoriteItems = remember(favoriteItems, hiddenItems) {
+        HiddenContentHelper.filterVisibleItems(favoriteItems, hiddenItems)
+    }
+    val visibleContinueWatchingItems = remember(continueWatchingItems, hiddenItems) {
+        HiddenContentHelper.filterVisibleContinueWatching(continueWatchingItems, hiddenItems)
+    }
+    val visibleHeroBannerItems = remember(heroBannerItems, hiddenItems) {
+        HiddenContentHelper.filterVisibleHeroes(heroBannerItems, hiddenItems)
+    }
+    val visibleHomeFeaturedMovies = remember(homeFeaturedMovies, hiddenItems) {
+        HiddenContentHelper.filterVisibleItems(homeFeaturedMovies, hiddenItems)
+    }
+    val visibleHomeFeaturedSeries = remember(homeFeaturedSeries, hiddenItems) {
+        HiddenContentHelper.filterVisibleItems(homeFeaturedSeries, hiddenItems)
+    }
+    val visibleHomePlatformItems = remember(homePlatformItems, hiddenItems) {
+        HiddenContentHelper.filterVisibleItems(homePlatformItems, hiddenItems)
+    }
+    val visibleMovieGenreState = remember(movieGenreState, hiddenItems) {
+        when (val st = movieGenreState) {
+            is CatalogUiState.Success -> CatalogUiState.Success(
+                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+            )
+            else -> st
+        }
+    }
+    val visibleSeriesGenreState = remember(seriesGenreState, hiddenItems) {
+        when (val st = seriesGenreState) {
+            is CatalogUiState.Success -> CatalogUiState.Success(
+                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+            )
+            else -> st
+        }
+    }
+    val visiblePlatformContentState = remember(platformContentState, hiddenItems) {
+        when (val st = platformContentState) {
+            is CatalogUiState.Success -> CatalogUiState.Success(
+                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+            )
+            else -> st
+        }
+    }
+    val visibleCatalogState = remember(catalogState, hiddenItems) {
+        when (val st = catalogState) {
+            is CatalogUiState.Success -> CatalogUiState.Success(
+                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+            )
+            else -> st
+        }
+    }
 
     val isMyListView = activeMainTab == "Listem" || selectedCategory == "❤️ Listem"
     val favoriteKeySet = remember(favoriteItems) {
@@ -453,13 +515,24 @@ fun HomeScreen(
                                 }
                             }
                         }
+                        if (userAccount.isSignedIn) {
+                            DrawerSubItem(
+                                icon = Icons.AutoMirrored.Filled.Logout,
+                                title = strings.signOut,
+                                trailingText = userAccount.displayName.take(12).ifBlank { null },
+                                onClick = {
+                                    viewModel.signOutAccount()
+                                    scope.launch { drawerState.close() }
+                                }
+                            )
+                        }
                     }
 
                     // 2. LİSTEM KUTUCUĞU
                     DrawerSectionCard(
                         icon = Icons.Default.Bookmark,
                         title = strings.myList,
-                        trailingText = "${savedItems.size + favoriteItems.size + downloadedItems.size}",
+                        trailingText = "${visibleSavedItems.size + visibleFavoriteItems.size + downloadedItems.size}",
                         expanded = expandedDrawerSection == "my_list",
                         onToggle = {
                             expandedDrawerSection = if (expandedDrawerSection == "my_list") null else "my_list"
@@ -469,7 +542,7 @@ fun HomeScreen(
                             icon = Icons.Default.BookmarkBorder,
                             title = strings.savedItems,
                             selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.SAVED,
-                            trailingText = if (savedItems.isNotEmpty()) "${savedItems.size}" else null,
+                            trailingText = if (visibleSavedItems.isNotEmpty()) "${visibleSavedItems.size}" else null,
                             onClick = {
                                 viewModel.openMyListSection(MyListSection.SAVED)
                                 scope.launch { drawerState.close() }
@@ -479,7 +552,7 @@ fun HomeScreen(
                             icon = Icons.Default.FavoriteBorder,
                             title = strings.favorites,
                             selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.FAVORITES,
-                            trailingText = if (favoriteItems.isNotEmpty()) "${favoriteItems.size}" else null,
+                            trailingText = if (visibleFavoriteItems.isNotEmpty()) "${visibleFavoriteItems.size}" else null,
                             onClick = {
                                 viewModel.openMyListSection(MyListSection.FAVORITES)
                                 scope.launch { drawerState.close() }
@@ -492,6 +565,16 @@ fun HomeScreen(
                             trailingText = if (downloadedItems.isNotEmpty()) "${downloadedItems.size}" else null,
                             onClick = {
                                 viewModel.openMyListSection(MyListSection.DOWNLOADS)
+                                scope.launch { drawerState.close() }
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.VisibilityOff,
+                            title = strings.hiddenItems,
+                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.HIDDEN,
+                            trailingText = if (hiddenItems.isNotEmpty()) "${hiddenItems.size}" else null,
+                            onClick = {
+                                viewModel.openMyListSection(MyListSection.HIDDEN)
                                 scope.launch { drawerState.close() }
                             }
                         )
@@ -574,6 +657,15 @@ fun HomeScreen(
                             onClick = {
                                 scope.launch { drawerState.close() }
                                 viewModel.showPlaybackSettingsDialog("subtitle")
+                            }
+                        )
+                        DrawerSubItem(
+                            icon = Icons.Default.ClosedCaption,
+                            title = strings.externalSubtitle,
+                            trailingText = "%${(playbackSettings.subtitleTextSizeScale * 100f).roundToInt()} • ${SubtitleStyleDefaults.colorNameTr(playbackSettings.subtitleTextColorHex)}",
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.showPlaybackSettingsDialog("external_subtitle")
                             }
                         )
                     }
@@ -881,44 +973,102 @@ fun HomeScreen(
                         }
                     }
 
-                    // My List 3-section switcher (Kaydettiklerim / Favorilerim / İndirdiklerim)
+                    // My List 4-section switcher (Kaydettiklerim / Favorilerim / İndirdiklerim / Gizlenenler)
                     if (isMyListView) {
-                        Row(
+                        LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            FilterChip(
-                                selected = activeMyListSection == MyListSection.SAVED,
-                                onClick = { viewModel.setActiveMyListSection(MyListSection.SAVED) },
-                                label = { Text("${strings.savedItems} (${savedItems.size})", fontSize = 11.sp, maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = Color.White
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = activeMyListSection == MyListSection.FAVORITES,
-                                onClick = { viewModel.setActiveMyListSection(MyListSection.FAVORITES) },
-                                label = { Text("${strings.favorites} (${favoriteItems.size})", fontSize = 11.sp, maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = Color.White
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = activeMyListSection == MyListSection.DOWNLOADS,
-                                onClick = { viewModel.setActiveMyListSection(MyListSection.DOWNLOADS) },
-                                label = { Text("${strings.downloads} (${downloadedItems.size})", fontSize = 11.sp, maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = Color.White
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
+                            item(key = "mylist_saved") {
+                                FilterChip(
+                                    selected = activeMyListSection == MyListSection.SAVED,
+                                    onClick = { viewModel.setActiveMyListSection(MyListSection.SAVED) },
+                                    label = { Text("${strings.savedItems} (${visibleSavedItems.size})", fontSize = 11.sp, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                            item(key = "mylist_favorites") {
+                                FilterChip(
+                                    selected = activeMyListSection == MyListSection.FAVORITES,
+                                    onClick = { viewModel.setActiveMyListSection(MyListSection.FAVORITES) },
+                                    label = { Text("${strings.favorites} (${visibleFavoriteItems.size})", fontSize = 11.sp, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                            item(key = "mylist_downloads") {
+                                FilterChip(
+                                    selected = activeMyListSection == MyListSection.DOWNLOADS,
+                                    onClick = { viewModel.setActiveMyListSection(MyListSection.DOWNLOADS) },
+                                    label = { Text("${strings.downloads} (${downloadedItems.size})", fontSize = 11.sp, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                            item(key = "mylist_hidden") {
+                                FilterChip(
+                                    selected = activeMyListSection == MyListSection.HIDDEN,
+                                    onClick = { viewModel.setActiveMyListSection(MyListSection.HIDDEN) },
+                                    label = { Text("${strings.hiddenItems} (${hiddenItems.size})", fontSize = 11.sp, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                        }
+
+                        if (activeMyListSection == MyListSection.HIDDEN && hiddenItems.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Gizlenen içerikler listelerde görünmez. İçeriğe girip \"Gizlendi\" butonuna basarak tekrar görünür yapabilirsiniz.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = { viewModel.clearAllHiddenItems() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Visibility,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Tümünü Göster", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -971,7 +1121,7 @@ fun HomeScreen(
                         GenrePosterTabContent(
                             genres = viewModel.movieGenres,
                             selectedGenreId = selectedMovieGenreId,
-                            catalogState = movieGenreState,
+                            catalogState = visibleMovieGenreState,
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
                             emptyLabel = "Bu türde film bulunamadı.",
@@ -984,7 +1134,7 @@ fun HomeScreen(
                         GenrePosterTabContent(
                             genres = viewModel.seriesGenres,
                             selectedGenreId = selectedSeriesGenreId,
-                            catalogState = seriesGenreState,
+                            catalogState = visibleSeriesGenreState,
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
                             emptyLabel = "Bu türde dizi bulunamadı.",
@@ -1023,7 +1173,7 @@ fun HomeScreen(
                             selectedCategory = selectedPlatformCategory,
                             orderedPlatforms = orderedPlatforms,
                             selectedPlatform = selectedPlatform,
-                            platformContentState = platformContentState,
+                            platformContentState = visiblePlatformContentState,
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
                             onSelectCategory = { viewModel.selectPlatformCategory(it) },
@@ -1034,16 +1184,16 @@ fun HomeScreen(
                             onToggleFavorite = onToggleFavorite
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.HOME && searchQuery.isBlank() && activeFolder == null && selectedCategory == "Tümü") {
-                        val providerItems = (catalogState as? CatalogUiState.Success)?.items.orEmpty()
+                        val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
                         HomeShowcaseFeed(
-                            heroItems = heroBannerItems,
-                            continueWatchingItems = continueWatchingItems,
-                            featuredMovies = homeFeaturedMovies,
-                            featuredSeries = homeFeaturedSeries,
+                            heroItems = visibleHeroBannerItems,
+                            continueWatchingItems = visibleContinueWatchingItems,
+                            featuredMovies = visibleHomeFeaturedMovies,
+                            featuredSeries = visibleHomeFeaturedSeries,
                             liveTvChannels = liveTvChannels,
                             orderedPlatforms = orderedPlatforms,
                             selectedHomePlatform = homeSelectedPlatform,
-                            homePlatformItems = homePlatformItems,
+                            homePlatformItems = visibleHomePlatformItems,
                             isHomePlatformLoading = isHomePlatformLoading,
                             activeProvider = activeProvider,
                             providerCatalogItems = providerItems,
@@ -1067,14 +1217,15 @@ fun HomeScreen(
                     } else {
                     // Catalog State Processing
                     val myListSourceItems = when (activeMyListSection) {
-                        MyListSection.SAVED -> savedItems
-                        MyListSection.FAVORITES -> favoriteItems
+                        MyListSection.SAVED -> visibleSavedItems
+                        MyListSection.FAVORITES -> visibleFavoriteItems
                         MyListSection.DOWNLOADS -> emptyList()
+                        MyListSection.HIDDEN -> hiddenItems
                     }
                     val effectiveCatalogState = if (isMyListView) {
                         CatalogUiState.Success(myListSourceItems)
                     } else {
-                        catalogState
+                        visibleCatalogState
                     }
                     when (effectiveCatalogState) {
                         is CatalogUiState.Loading -> {
@@ -1295,6 +1446,8 @@ fun HomeScreen(
                                                     "Kaydettiklerim listeniz henüz boş.\nİçerik detay ekranındaki \"Kaydet\" butonuna dokunarak ekleyebilirsiniz."
                                                 isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.FAVORITES ->
                                                     "Favorilerim listeniz henüz boş.\nPosterlerdeki veya detay ekranındaki kalp butonuna dokunarak ekleyebilirsiniz."
+                                                isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.HIDDEN ->
+                                                    "Gizlenen içerik yok.\nİçerik detay ekranındaki \"Gizle\" butonuna dokunarak görmek istemediğiniz içerikleri gizleyebilirsiniz."
                                                 isMyListView ->
                                                     "\"${searchQuery.trim()}\" için listenizde sonuç bulunamadı."
                                                 searchQuery.isNotBlank() -> {
@@ -1316,7 +1469,7 @@ fun HomeScreen(
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(bottom = 24.dp)
                                     ) {
-                                        if (continueWatchingItems.isNotEmpty()) {
+                                        if (visibleContinueWatchingItems.isNotEmpty()) {
                                             item(key = "continue_watching_section") {
                                                 Row(
                                                     modifier = Modifier
@@ -1333,7 +1486,7 @@ fun HomeScreen(
                                                         color = MaterialTheme.colorScheme.onBackground
                                                     )
                                                     Text(
-                                                        text = "${continueWatchingItems.size} içerik",
+                                                        text = "${visibleContinueWatchingItems.size} içerik",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.primary,
                                                         fontWeight = FontWeight.SemiBold
@@ -1344,7 +1497,7 @@ fun HomeScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     itemsIndexed(
-                                                        continueWatchingItems,
+                                                        visibleContinueWatchingItems,
                                                         key = { idx, it -> "cw_${idx}_${it.contentKey}_${it.episodeKey}" }
                                                     ) { _, progress ->
                                                         ContinueWatchingCard(

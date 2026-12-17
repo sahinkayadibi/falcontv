@@ -44,7 +44,8 @@ data class UserAccount(
 enum class MyListSection {
     SAVED,
     FAVORITES,
-    DOWNLOADS
+    DOWNLOADS,
+    HIDDEN
 }
 
 enum class DownloadStatus {
@@ -89,6 +90,64 @@ enum class SubtitleLanguagePreference {
     ORIGINAL
 }
 
+enum class SubtitleFontFamily(val labelTr: String, val labelEn: String) {
+    DEFAULT("Sistem", "System"),
+    SANS_SERIF("Sans-Serif", "Sans-Serif"),
+    SERIF("Serif", "Serif"),
+    MONOSPACE("Monospace", "Monospace")
+}
+
+enum class SubtitleBackgroundStyle(
+    val labelTr: String,
+    val labelEn: String,
+    val argbColor: Int
+) {
+    NONE("Yok", "None", 0x00000000),
+    SEMI_TRANSPARENT("Yarı Saydam", "Semi-Transparent", 0x99000000.toInt()),
+    SOLID_BLACK("Siyah Fon", "Solid Black", 0xE6000000.toInt()),
+    DARK_NAVY("Koyu Lacivert", "Dark Navy", 0xCC0D1B2A.toInt())
+}
+
+enum class SubtitleEdgeStyle(val labelTr: String, val labelEn: String) {
+    DROP_SHADOW("Gölge", "Drop Shadow"),
+    OUTLINE("Dış Çizgi", "Outline"),
+    RAISED("Kabartma", "Raised"),
+    NONE("Yok", "None")
+}
+
+data class SubtitleColorPreset(
+    val nameTr: String,
+    val nameEn: String,
+    val argbHex: Long
+)
+
+object SubtitleStyleDefaults {
+    const val DEFAULT_TEXT_SIZE_SCALE = 1.15f
+    const val MIN_TEXT_SIZE_SCALE = 0.70f
+    const val MAX_TEXT_SIZE_SCALE = 2.00f
+    const val DEFAULT_TEXT_COLOR_HEX = 0xFFFFFFFFL
+
+    val COLOR_PRESETS: List<SubtitleColorPreset> = listOf(
+        SubtitleColorPreset("Beyaz", "White", 0xFFFFFFFFL),
+        SubtitleColorPreset("Sarı", "Yellow", 0xFFFFEB3BL),
+        SubtitleColorPreset("Açık Mavi", "Cyan", 0xFF80D8FFL),
+        SubtitleColorPreset("Yeşil", "Green", 0xFF69F0AEL),
+        SubtitleColorPreset("Turuncu", "Orange", 0xFFFFB74DL),
+        SubtitleColorPreset("Pembe", "Pink", 0xFFF48FB1L)
+    )
+
+    val SIZE_PRESETS: List<Pair<String, Float>> = listOf(
+        "Küçük" to 0.85f,
+        "Normal" to 1.15f,
+        "Büyük" to 1.45f,
+        "Çok Büyük" to 1.75f
+    )
+
+    fun colorNameTr(argbHex: Long): String {
+        return COLOR_PRESETS.firstOrNull { it.argbHex == argbHex }?.nameTr ?: "Özel"
+    }
+}
+
 data class PlaybackSettings(
     val sourceSelectionMode: SourceSelectionMode = SourceSelectionMode.AUTOMATIC,
     val lastUsedProviderName: String = "",
@@ -96,8 +155,170 @@ data class PlaybackSettings(
     val skipIntrosAndCredits: Boolean = false,
     val videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO,
     val preferredAudioLanguage: AudioLanguagePreference = AudioLanguagePreference.TURKISH,
-    val preferredSubtitleLanguage: SubtitleLanguagePreference = SubtitleLanguagePreference.TURKISH
-)
+    val preferredSubtitleLanguage: SubtitleLanguagePreference = SubtitleLanguagePreference.TURKISH,
+    val subtitleTextSizeScale: Float = SubtitleStyleDefaults.DEFAULT_TEXT_SIZE_SCALE,
+    val subtitleFontFamily: SubtitleFontFamily = SubtitleFontFamily.SANS_SERIF,
+    val subtitleBold: Boolean = false,
+    val subtitleTextColorHex: Long = SubtitleStyleDefaults.DEFAULT_TEXT_COLOR_HEX,
+    val subtitleBackgroundStyle: SubtitleBackgroundStyle = SubtitleBackgroundStyle.SEMI_TRANSPARENT,
+    val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW
+) {
+    fun normalized(): PlaybackSettings {
+        val defaults = PlaybackSettings()
+        val safeScale = if (subtitleTextSizeScale <= 0.05f || subtitleTextSizeScale.isNaN()) {
+            defaults.subtitleTextSizeScale
+        } else {
+            subtitleTextSizeScale.coerceIn(
+                SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE,
+                SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE
+            )
+        }
+        val safeColor = if (subtitleTextColorHex == 0L) {
+            defaults.subtitleTextColorHex
+        } else {
+            subtitleTextColorHex
+        }
+        @Suppress("USELESS_ELVIS")
+        return copy(
+            sourceSelectionMode = sourceSelectionMode ?: defaults.sourceSelectionMode,
+            lastUsedProviderName = lastUsedProviderName ?: defaults.lastUsedProviderName,
+            videoQuality = videoQuality ?: defaults.videoQuality,
+            preferredAudioLanguage = preferredAudioLanguage ?: defaults.preferredAudioLanguage,
+            preferredSubtitleLanguage = preferredSubtitleLanguage ?: defaults.preferredSubtitleLanguage,
+            subtitleTextSizeScale = safeScale,
+            subtitleFontFamily = subtitleFontFamily ?: defaults.subtitleFontFamily,
+            subtitleTextColorHex = safeColor,
+            subtitleBackgroundStyle = subtitleBackgroundStyle ?: defaults.subtitleBackgroundStyle,
+            subtitleEdgeStyle = subtitleEdgeStyle ?: defaults.subtitleEdgeStyle
+        )
+    }
+
+    fun resetSubtitleStyle(): PlaybackSettings {
+        val defaults = PlaybackSettings()
+        return copy(
+            subtitleTextSizeScale = defaults.subtitleTextSizeScale,
+            subtitleFontFamily = defaults.subtitleFontFamily,
+            subtitleBold = defaults.subtitleBold,
+            subtitleTextColorHex = defaults.subtitleTextColorHex,
+            subtitleBackgroundStyle = defaults.subtitleBackgroundStyle,
+            subtitleEdgeStyle = defaults.subtitleEdgeStyle
+        )
+    }
+}
+
+object HiddenContentHelper {
+    private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
+    private val YEAR_REGEX = Regex("""\b(19\d{2}|20\d{2})\b""")
+
+    fun canonicalKey(detailUrl: String): String {
+        val trimmed = detailUrl.trim()
+        if (trimmed.isBlank()) return ""
+        return WatchProgressHelper.extractContentKey(trimmed)
+            .ifBlank { trimmed.lowercase(Locale.ROOT) }
+    }
+
+    fun normalizeTitle(title: String): String {
+        if (title.isBlank()) return ""
+        return title
+            .replace('İ', 'i')
+            .replace('I', 'i')
+            .replace('ı', 'i')
+            .replace('Ğ', 'g')
+            .replace('ğ', 'g')
+            .replace('Ü', 'u')
+            .replace('ü', 'u')
+            .replace('Ş', 's')
+            .replace('ş', 's')
+            .replace('Ö', 'o')
+            .replace('ö', 'o')
+            .replace('Ç', 'c')
+            .replace('ç', 'c')
+            .lowercase(Locale.ROOT)
+            .replace(NON_ALNUM_REGEX, " ")
+            .trim()
+    }
+
+    fun extractYear(rawYear: String): String {
+        return YEAR_REGEX.find(rawYear)?.value.orEmpty()
+    }
+
+    fun matches(
+        detailUrl: String,
+        title: String,
+        year: String,
+        hiddenItem: ContentItem
+    ): Boolean {
+        val targetUrl = detailUrl.trim()
+        val hiddenUrl = hiddenItem.detailUrl.trim()
+        if (targetUrl.isNotBlank() && hiddenUrl.isNotBlank()) {
+            if (targetUrl.equals(hiddenUrl, ignoreCase = true)) return true
+            val targetKey = canonicalKey(targetUrl)
+            val hiddenKey = canonicalKey(hiddenUrl)
+            if (targetKey.isNotBlank() && targetKey == hiddenKey) return true
+        }
+
+        val targetTitle = normalizeTitle(title)
+        val hiddenTitle = normalizeTitle(hiddenItem.title)
+        if (targetTitle.length >= 3 && targetTitle == hiddenTitle) {
+            val targetYear = extractYear(year)
+            val hiddenYear = extractYear(hiddenItem.year)
+            if (targetYear.isBlank() || hiddenYear.isBlank() || targetYear == hiddenYear) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isHidden(
+        detailUrl: String,
+        title: String = "",
+        year: String = "",
+        hiddenItems: List<ContentItem>
+    ): Boolean {
+        if (hiddenItems.isEmpty()) return false
+        return hiddenItems.any { matches(detailUrl, title, year, it) }
+    }
+
+    fun isHidden(item: ContentItem, hiddenItems: List<ContentItem>): Boolean {
+        return isHidden(item.detailUrl, item.title, item.year, hiddenItems)
+    }
+
+    fun isHiddenHero(hero: HeroBannerItem, hiddenItems: List<ContentItem>): Boolean {
+        if (hiddenItems.isEmpty()) return false
+        return isHidden(hero.detailUrl, hero.title, hero.year, hiddenItems) ||
+            (hero.originalTitle.isNotBlank() && isHidden(hero.detailUrl, hero.originalTitle, hero.year, hiddenItems))
+    }
+
+    fun isHiddenProgress(progress: WatchProgress, hiddenItems: List<ContentItem>): Boolean {
+        if (hiddenItems.isEmpty()) return false
+        return isHidden(progress.contentDetailUrl, progress.title, progress.year, hiddenItems) ||
+            (progress.contentKey.isNotBlank() && hiddenItems.any { canonicalKey(it.detailUrl) == progress.contentKey })
+    }
+
+    fun filterVisibleItems(
+        items: List<ContentItem>,
+        hiddenItems: List<ContentItem>
+    ): List<ContentItem> {
+        if (hiddenItems.isEmpty() || items.isEmpty()) return items
+        return items.filterNot { isHidden(it, hiddenItems) }
+    }
+
+    fun filterVisibleHeroes(
+        heroes: List<HeroBannerItem>,
+        hiddenItems: List<ContentItem>
+    ): List<HeroBannerItem> {
+        if (hiddenItems.isEmpty() || heroes.isEmpty()) return heroes
+        return heroes.filterNot { isHiddenHero(it, hiddenItems) }
+    }
+
+    fun filterVisibleContinueWatching(
+        items: List<WatchProgress>,
+        hiddenItems: List<ContentItem>
+    ): List<WatchProgress> {
+        if (hiddenItems.isEmpty() || items.isEmpty()) return items
+        return items.filterNot { isHiddenProgress(it, hiddenItems) }
+    }
+}
 
 enum class AppThemeMode {
     DARK,

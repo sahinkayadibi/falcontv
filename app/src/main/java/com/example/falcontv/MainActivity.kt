@@ -31,6 +31,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.player.WebPlayerScreen
@@ -135,6 +136,7 @@ fun FalconTvApp(
     val favoriteItems by viewModel.favoriteItems.collectAsState()
     val savedItems by viewModel.savedItems.collectAsState()
     val downloadedItems by viewModel.downloadedItems.collectAsState()
+    val hiddenItems by viewModel.hiddenItems.collectAsState()
     val userAccount by viewModel.userAccount.collectAsState()
     val pairedDevices by viewModel.pairedDevices.collectAsState()
     val syncStatus by viewModel.syncStatus.collectAsState()
@@ -446,8 +448,29 @@ fun FalconTvApp(
                             WatchProgressHelper.extractContentKey(dl.episodeUrl, dl.detailUrl) == selectedDetailKey)
                 }
             }
+            val currentDetail = selectedContentDetail!!
+            val isDetailHidden = remember(hiddenItems, selectedContentDetailUrl, currentDetail.title, currentDetail.year) {
+                HiddenContentHelper.isHidden(
+                    detailUrl = selectedContentDetailUrl,
+                    title = currentDetail.title,
+                    year = currentDetail.year,
+                    hiddenItems = hiddenItems
+                )
+            }
+            val filteredDetail = remember(currentDetail, hiddenItems) {
+                if (hiddenItems.isEmpty() || currentDetail.similarItems.isEmpty()) {
+                    currentDetail
+                } else {
+                    currentDetail.copy(
+                        similarItems = HiddenContentHelper.filterVisibleItems(
+                            currentDetail.similarItems,
+                            hiddenItems
+                        )
+                    )
+                }
+            }
             ContentDetailScreen(
-                detail = selectedContentDetail!!,
+                detail = filteredDetail,
                 onPlayEpisode = { episode -> viewModel.playEpisode(episode, startFromBeginning = false) },
                 onPlayFromBeginning = { episode -> viewModel.playEpisode(episode, startFromBeginning = true) },
                 watchProgressByEpisodeKey = watchProgressByEpisodeKey,
@@ -459,6 +482,8 @@ fun FalconTvApp(
                 onToggleFavorite = { viewModel.toggleSelectedContentFavorite() },
                 isDownloaded = isDetailDownloaded,
                 onDownload = { viewModel.downloadSelectedContent() },
+                isHidden = isDetailHidden,
+                onToggleHidden = { viewModel.toggleSelectedContentHidden() },
                 isExtractingStream = isExtractingStream || sniffingPageUrl != null,
                 streamExtractError = streamExtractError,
                 onClearStreamError = { viewModel.clearStreamError() }
@@ -558,6 +583,13 @@ fun FalconTvApp(
                 onVideoQualityChange = { viewModel.setVideoQualityPreference(it) },
                 onAudioLanguageChange = { viewModel.setPreferredAudioLanguage(it) },
                 onSubtitleLanguageChange = { viewModel.setPreferredSubtitleLanguage(it) },
+                onSubtitleTextSizeScaleChange = { viewModel.setSubtitleTextSizeScale(it) },
+                onSubtitleFontFamilyChange = { viewModel.setSubtitleFontFamily(it) },
+                onSubtitleBoldChange = { viewModel.setSubtitleBold(it) },
+                onSubtitleTextColorHexChange = { viewModel.setSubtitleTextColorHex(it) },
+                onSubtitleBackgroundStyleChange = { viewModel.setSubtitleBackgroundStyle(it) },
+                onSubtitleEdgeStyleChange = { viewModel.setSubtitleEdgeStyle(it) },
+                onResetSubtitleStyle = { viewModel.resetSubtitleStyle() },
                 onDismiss = { viewModel.showPlaybackSettingsDialog(null) }
             )
         }

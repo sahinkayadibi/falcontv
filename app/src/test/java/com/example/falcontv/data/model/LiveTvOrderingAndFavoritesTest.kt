@@ -105,4 +105,50 @@ class LiveTvOrderingAndFavoritesTest {
         assertFalse(DiscoveryCatalogs.isDirectLiveOrStreamContentItem(tmdbMovie))
         assertFalse(DiscoveryCatalogs.isDirectLiveOrStreamContentItem(scrapedMovie))
     }
+
+    @Test
+    fun applyLiveTvChannelOrder_pinsFavoritesToTopGloballyAndInOwnFolder() {
+        val c1 = LiveTvChannel("ch1", "TRT 1", "Ulusal", "", "http://a/1.m3u8")
+        val c2 = LiveTvChannel("ch2", "beIN 1", "Spor", "", "http://a/2.ts")
+        val c3 = LiveTvChannel("ch3", "beIN 2", "Spor", "", "http://a/3.ts")
+        val c4 = LiveTvChannel("ch4", "ATV", "Ulusal", "", "http://a/4.m3u8")
+        val c5 = LiveTvChannel("ch5", "S Sport", "Spor", "", "http://a/5.ts")
+        val channels = listOf(c1, c2, c3, c4, c5)
+
+        // User favorited c5 most recently, then c4 earlier
+        val favKeys = listOf(
+            DiscoveryCatalogs.liveTvFavoriteKey(c5.streamUrl),
+            DiscoveryCatalogs.liveTvFavoriteKey(c4.streamUrl)
+        )
+        val ordered = DiscoveryCatalogs.applyLiveTvChannelOrder(
+            channels = channels,
+            categoryOrderMap = emptyMap(),
+            favoriteOrderedKeys = favKeys
+        )
+
+        // In "Tümü", favorites are pinned right at the top (most recently favorited first)
+        assertEquals(listOf("ch5", "ch4", "ch1", "ch2", "ch3"), ordered.map { it.id })
+
+        // Inside "Spor" folder, c5 is at index 0
+        val sporChannels = ordered.filter { it.category == "Spor" }
+        assertEquals(listOf("ch5", "ch2", "ch3"), sporChannels.map { it.id })
+
+        // Inside "Ulusal" folder, c4 is at index 0
+        val ulusalChannels = ordered.filter { it.category == "Ulusal" }
+        assertEquals(listOf("ch4", "ch1"), ulusalChannels.map { it.id })
+
+        // If user dragged favorites [ch4, ch5] into custom order, and then newly favorited ch3:
+        // ch3 goes straight to #1 while [ch4, ch5] keep their dragged order right below it
+        val favKeysAfterNewFav = listOf(
+            DiscoveryCatalogs.liveTvFavoriteKey(c3.streamUrl),
+            DiscoveryCatalogs.liveTvFavoriteKey(c5.streamUrl),
+            DiscoveryCatalogs.liveTvFavoriteKey(c4.streamUrl)
+        )
+        val orderedWithCustomFavDrag = DiscoveryCatalogs.applyLiveTvChannelOrder(
+            channels = channels,
+            categoryOrderMap = mapOf(DiscoveryCatalogs.LIVE_TV_FAVORITES_ORDER_KEY to listOf("ch4", "ch5")),
+            favoriteOrderedKeys = favKeysAfterNewFav
+        )
+        assertEquals(listOf("ch3", "ch4", "ch5", "ch1", "ch2"), orderedWithCustomFavDrag.map { it.id })
+    }
 }

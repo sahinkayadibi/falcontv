@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -128,6 +129,8 @@ import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.StreamSourceOption
+import com.example.falcontv.data.model.SubtitleEdgeStyle
+import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.VideoQualityPreference
@@ -1424,20 +1427,7 @@ fun VideoPlayerScreen(
                 (LayoutInflater.from(ctx).inflate(R.layout.view_exo_player, container, false) as PlayerView).apply {
                     player = activeExoPlayer
                     keepScreenOn = isPlaying
-                    subtitleView?.apply {
-                        setStyle(
-                            CaptionStyleCompat(
-                                AndroidColor.WHITE,
-                                0x99000000.toInt(),
-                                AndroidColor.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                AndroidColor.BLACK,
-                                null
-                            )
-                        )
-                        setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.15f)
-                        setApplyEmbeddedStyles(false)
-                    }
+                    applySubtitleStyleToView(subtitleView, playbackSettings)
                 }
             },
             update = { view ->
@@ -1447,6 +1437,7 @@ fun VideoPlayerScreen(
                 if (view.keepScreenOn != isPlaying) {
                     view.keepScreenOn = isPlaying
                 }
+                applySubtitleStyleToView(view.subtitleView, playbackSettings)
             },
             onRelease = { view ->
                 view.keepScreenOn = false
@@ -3175,3 +3166,42 @@ private fun formatTime(millis: Long): String {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun applySubtitleStyleToView(
+    subtitleView: SubtitleView?,
+    playbackSettings: PlaybackSettings
+) {
+    val view = subtitleView ?: return
+    val normalized = playbackSettings.normalized()
+    val baseTypeface = when (normalized.subtitleFontFamily) {
+        SubtitleFontFamily.DEFAULT -> Typeface.DEFAULT
+        SubtitleFontFamily.SANS_SERIF -> Typeface.SANS_SERIF
+        SubtitleFontFamily.SERIF -> Typeface.SERIF
+        SubtitleFontFamily.MONOSPACE -> Typeface.MONOSPACE
+    }
+    val typeface = Typeface.create(
+        baseTypeface,
+        if (normalized.subtitleBold) Typeface.BOLD else Typeface.NORMAL
+    )
+    val edgeType = when (normalized.subtitleEdgeStyle) {
+        SubtitleEdgeStyle.DROP_SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+        SubtitleEdgeStyle.OUTLINE -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
+        SubtitleEdgeStyle.RAISED -> CaptionStyleCompat.EDGE_TYPE_RAISED
+        SubtitleEdgeStyle.NONE -> CaptionStyleCompat.EDGE_TYPE_NONE
+    }
+    view.setStyle(
+        CaptionStyleCompat(
+            normalized.subtitleTextColorHex.toInt(),
+            normalized.subtitleBackgroundStyle.argbColor,
+            AndroidColor.TRANSPARENT,
+            edgeType,
+            AndroidColor.BLACK,
+            typeface
+        )
+    )
+    view.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * normalized.subtitleTextSizeScale)
+    view.setApplyEmbeddedStyles(false)
+    view.setApplyEmbeddedFontSizes(false)
+}
+

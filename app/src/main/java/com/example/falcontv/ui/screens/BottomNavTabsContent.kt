@@ -360,14 +360,25 @@ fun LiveTvTabContent(
     var draggingChannelId by remember { mutableStateOf<String?>(null) }
     var channelDragOffsetY by remember { mutableFloatStateOf(0f) }
     var channelAutoScrollSpeed by remember { mutableFloatStateOf(0f) }
+    val latestFavChannelIds by rememberUpdatedState(
+        remember(filteredChannels, favoriteKeySet) {
+            filteredChannels
+                .filter { WatchProgressHelper.extractContentKey(it.streamUrl) in favoriteKeySet }
+                .map { it.id }
+                .toSet()
+        }
+    )
 
     fun trySwapDraggedChannel() {
         val activeId = draggingChannelId ?: return
         val visible = channelListState.layoutInfo.visibleItemsInfo
         val draggedInfo = visible.firstOrNull { it.key == activeId } ?: return
         val centerY = draggedInfo.offset + channelDragOffsetY + draggedInfo.size / 2f
+        val activeIsFav = activeId in latestFavChannelIds
         val targetInfo = visible.firstOrNull { item ->
-            item.key != activeId &&
+            val candidateId = item.key as? String ?: return@firstOrNull false
+            candidateId != activeId &&
+                (candidateId in latestFavChannelIds) == activeIsFav &&
                 centerY >= item.offset &&
                 centerY <= (item.offset + item.size)
         } ?: return

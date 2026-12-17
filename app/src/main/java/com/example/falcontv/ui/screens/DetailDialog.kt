@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.activity.compose.BackHandler
@@ -83,6 +84,8 @@ fun ContentDetailScreen(
     onToggleFavorite: () -> Boolean = { false },
     isDownloaded: Boolean = false,
     onDownload: () -> Boolean = { false },
+    isHidden: Boolean = false,
+    onToggleHidden: () -> Boolean = { false },
     isExtractingStream: Boolean = false,
     streamExtractError: String? = null,
     onClearStreamError: () -> Unit = {}
@@ -554,29 +557,38 @@ fun ContentDetailScreen(
                             Text("Paylaş", fontSize = 11.sp, color = Color.Gray)
                         }
 
-                        // Bir daha gösterme
+                        // Bir daha gösterme / Gizle
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF1E1E2C),
+                                color = if (isHidden) Color(0xFF7C3AED) else Color(0xFF1E1E2C),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clickable {
-                                        Toast.makeText(context, "${detail.title} gizlendi", Toast.LENGTH_SHORT).show()
-                                        onDismiss()
+                                        val isNowHidden = onToggleHidden()
+                                        if (isNowHidden) {
+                                            Toast.makeText(context, "${detail.title} gizlendi", Toast.LENGTH_SHORT).show()
+                                            onDismiss()
+                                        } else {
+                                            Toast.makeText(context, "${detail.title} tekrar görünür yapıldı", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
-                                        Icons.Default.VisibilityOff,
-                                        contentDescription = "Gizle",
+                                        if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                        contentDescription = if (isHidden) "Göster" else "Gizle",
                                         tint = Color.White,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text("Gizle", fontSize = 11.sp, color = Color.Gray)
+                            Text(
+                                if (isHidden) "Gizlendi" else "Gizle",
+                                fontSize = 11.sp,
+                                color = if (isHidden) Color(0xFF8B5CF6) else Color.Gray
+                            )
                         }
                     }
                 }

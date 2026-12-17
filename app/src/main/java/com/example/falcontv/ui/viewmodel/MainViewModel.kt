@@ -22,6 +22,7 @@ import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.HeroBannerItem
+import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.MyListSection
@@ -32,7 +33,11 @@ import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.SourceSelectionMode
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.StreamingPlatform
+import com.example.falcontv.data.model.SubtitleBackgroundStyle
+import com.example.falcontv.data.model.SubtitleEdgeStyle
+import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.VideoQualityPreference
@@ -109,6 +114,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _downloadedItems = MutableStateFlow<List<DownloadedItem>>(emptyList())
     val downloadedItems: StateFlow<List<DownloadedItem>> = _downloadedItems.asStateFlow()
+
+    private val _hiddenItems = MutableStateFlow<List<ContentItem>>(emptyList())
+    val hiddenItems: StateFlow<List<ContentItem>> = _hiddenItems.asStateFlow()
 
     private val _activeMyListSection = MutableStateFlow(MyListSection.SAVED)
     val activeMyListSection: StateFlow<MyListSection> = _activeMyListSection.asStateFlow()
@@ -335,6 +343,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshFavorites()
         refreshSavedItems()
         refreshDownloadedItems()
+        refreshHiddenItems()
         refreshUserAccount()
         refreshPairedDevices()
         refreshPlaybackSettings()
@@ -395,6 +404,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDownloadedItems() {
         _downloadedItems.value = repository.getDownloadedItems()
+    }
+
+    fun refreshHiddenItems() {
+        _hiddenItems.value = repository.getHiddenItems()
     }
 
     fun refreshUserAccount() {
@@ -567,9 +580,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFavorite(item: ContentItem) {
-        repository.toggleFavorite(item)
+        val isNowFavorite = repository.toggleFavorite(item)
         refreshFavorites()
         syncManager.scheduleDebouncedAutoSync()
+
+        // If this is a Live TV / M3U channel, immediately pin it to the top (or restore its normal spot on un-favorite)
+        val itemFavKey = DiscoveryCatalogs.liveTvFavoriteKey(item.detailUrl)
+        val currentLive = _liveTvChannels.value
+        val matchedChannel = currentLive.firstOrNull { ch ->
+            ch.id == item.id || DiscoveryCatalogs.liveTvFavoriteKey(ch.streamUrl) == itemFavKey
+        }
+        if (matchedChannel != null) {
+            val favOrderedKeys = _favoriteItems.value.map {
+                DiscoveryCatalogs.liveTvFavoriteKey(it.detailUrl)
+            }
+            val currentMap = repository.getLiveTvChannelOrderMap().toMutableMap()
+            val cleanedFavIds = currentMap[DiscoveryCatalogs.LIVE_TV_FAVORITES_ORDER_KEY]
+                ?.filterNot { it == matchedChannel.id }
+            if (cleanedFavIds != null) {
+                currentMap[DiscoveryCatalogs.LIVE_TV_FAVORITES_ORDER_KEY] = cleanedFavIds
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.saveLiveTvChannelOrderForCategory(
+                        DiscoveryCatalogs.LIVE_TV_FAVORITES_ORDER_KEY,
+                        cleanedFavIds
+                    )
+                }
+            }
+            if (isNowFavorite) {
+                // Instant in-memory reorder so the newly favorited channel jumps straight to index 0
+                // in both its own folder and "Tümü" / "M3U Listem"
+                _liveTvChannels.value = DiscoveryCatalogs.applyLiveTvChannelOrder(
+                    channels = currentLive,
+                    categoryOrderMap = currentMap,
+                    favoriteOrderedKeys = favOrderedKeys
+                )
+            } else {
+                // Restore original order cleanly when removed from favorites
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            }
+        }
     }
 
     fun toggleSelectedContentFavorite(): Boolean {
@@ -593,6 +642,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshSavedItems()
         syncManager.scheduleDebouncedAutoSync()
         return isNowSaved
+    }
+
+    fun toggleHiddenItem(item: ContentItem): Boolean {
+        val isNowHidden = repository.toggleHiddenItem(item)
+        refreshHiddenItems()
+        return isNowHidden
+    }
+
+    fun toggleSelectedContentHidden(): Boolean {
+        val item = buildSelectedContentItem() ?: return false
+        val isNowHidden = repository.toggleHiddenItem(item)
+        refreshHiddenItems()
+        return isNowHidden
+    }
+
+    fun unhideContentItem(item: ContentItem) {
+        repository.unhideItem(item)
+        refreshHiddenItems()
+    }
+
+    fun clearAllHiddenItems() {
+        repository.clearAllHiddenItems()
+        refreshHiddenItems()
     }
 
     fun downloadSelectedContent(): Boolean {
@@ -774,6 +846,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPreferredSubtitleLanguage(language: SubtitleLanguagePreference) =
         updatePlaybackSettings { it.copy(preferredSubtitleLanguage = language) }
+
+    fun setSubtitleTextSizeScale(scale: Float) =
+        updatePlaybackSettings {
+            it.copy(
+                subtitleTextSizeScale = scale.coerceIn(
+                    SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE,
+                    SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE
+                )
+            )
+        }
+
+    fun setSubtitleFontFamily(fontFamily: SubtitleFontFamily) =
+        updatePlaybackSettings { it.copy(subtitleFontFamily = fontFamily) }
+
+    fun setSubtitleBold(bold: Boolean) =
+        updatePlaybackSettings { it.copy(subtitleBold = bold) }
+
+    fun setSubtitleTextColorHex(colorHex: Long) =
+        updatePlaybackSettings { it.copy(subtitleTextColorHex = colorHex) }
+
+    fun setSubtitleBackgroundStyle(style: SubtitleBackgroundStyle) =
+        updatePlaybackSettings { it.copy(subtitleBackgroundStyle = style) }
+
+    fun setSubtitleEdgeStyle(style: SubtitleEdgeStyle) =
+        updatePlaybackSettings { it.copy(subtitleEdgeStyle = style) }
+
+    fun resetSubtitleStyle() =
+        updatePlaybackSettings { it.resetSubtitleStyle() }
 
     fun showAppSettingsDialog(focusSection: String?) {
         _appSettingsSection.value = focusSection
@@ -1317,9 +1417,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     savedCategoryOrder
                 )
                 val savedChannelOrderMap = repository.getLiveTvChannelOrderMap()
+                val favoriteOrderedKeys = repository.getFavoriteItems().map {
+                    DiscoveryCatalogs.liveTvFavoriteKey(it.detailUrl)
+                }
                 val orderedChannels = DiscoveryCatalogs.applyLiveTvChannelOrder(
-                    combined,
-                    savedChannelOrderMap
+                    channels = combined,
+                    categoryOrderMap = savedChannelOrderMap,
+                    favoriteOrderedKeys = favoriteOrderedKeys
                 )
 
                 val missing = if (fetchMissingRemote) {
@@ -1657,10 +1761,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun commitLiveTvChannelOrder(selectedCategory: String) {
         val snapshot = _liveTvChannels.value
+        val favKeys = _favoriteItems.value
+            .map { DiscoveryCatalogs.liveTvFavoriteKey(it.detailUrl) }
+            .toSet()
         val isAllBucket = selectedCategory == "Tümü" ||
             selectedCategory == DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY ||
             selectedCategory.isBlank()
         viewModelScope.launch(Dispatchers.IO) {
+            if (favKeys.isNotEmpty()) {
+                val orderedFavIds = snapshot
+                    .filter { DiscoveryCatalogs.liveTvFavoriteKey(it.streamUrl) in favKeys }
+                    .map { it.id }
+                repository.saveLiveTvChannelOrderForCategory(
+                    categoryKey = DiscoveryCatalogs.LIVE_TV_FAVORITES_ORDER_KEY,
+                    orderedChannelIds = orderedFavIds
+                )
+            }
             if (isAllBucket) {
                 repository.saveLiveTvChannelOrderForCategory(
                     categoryKey = DiscoveryCatalogs.LIVE_TV_ALL_ORDER_KEY,

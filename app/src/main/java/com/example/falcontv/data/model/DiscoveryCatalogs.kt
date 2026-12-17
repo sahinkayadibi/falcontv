@@ -608,9 +608,14 @@ object DiscoveryCatalogs {
     }
 
     const val LIVE_TV_ALL_ORDER_KEY = "__all__"
+    const val LIVE_TV_FAVORITES_ORDER_KEY = "__favorites__"
 
     fun normalizeLiveTvOrderCategoryKey(category: String): String =
         category.trim().lowercase(java.util.Locale.ROOT)
+
+    fun liveTvFavoriteKey(url: String): String =
+        WatchProgressHelper.extractContentKey(url)
+            .ifBlank { url.trim().lowercase(java.util.Locale.ROOT) }
 
     /**
      * Applies user's saved Live TV folder/category order while keeping "Tümü" pinned at index 0.
@@ -675,19 +680,26 @@ object DiscoveryCatalogs {
     }
 
     /**
-     * Applies saved custom channel ordering in O(N) time (safe for 20,000+ M3U channels).
-     * Supports per-category saved orders as well as global ("__all__") ordering.
+     * Applies saved custom channel ordering in O(N) time (safe for 20,000+ M3U channels)
+     * and pins favorited channels to the very top (both globally and within every folder).
      */
     fun applyLiveTvChannelOrder(
         channels: List<LiveTvChannel>,
-        categoryOrderMap: Map<String, List<String>>
+        categoryOrderMap: Map<String, List<String>>,
+        favoriteOrderedKeys: List<String> = emptyList()
     ): List<LiveTvChannel> {
-        if (channels.size <= 1 || categoryOrderMap.isEmpty()) return channels
+        if (channels.size <= 1) return channels
+        if (categoryOrderMap.isEmpty() && favoriteOrderedKeys.isEmpty()) return channels
         var working = channels.toMutableList()
 
         // 1) Apply per-category orders cleanly inside each category's slots
         for ((catKey, orderedIds) in categoryOrderMap) {
-            if (catKey == LIVE_TV_ALL_ORDER_KEY || orderedIds.isEmpty()) continue
+            if (catKey == LIVE_TV_ALL_ORDER_KEY ||
+                catKey == LIVE_TV_FAVORITES_ORDER_KEY ||
+                orderedIds.isEmpty()
+            ) {
+                continue
+            }
             val indices = ArrayList<Int>()
             val catChannels = ArrayList<LiveTvChannel>()
             for (i in working.indices) {
@@ -722,6 +734,46 @@ object DiscoveryCatalogs {
                 )
                 .map { it.value }
                 .toMutableList()
+        }
+
+        // 3) Pin all favorited channels directly to the top (both globally and in each folder)
+        if (favoriteOrderedKeys.isNotEmpty()) {
+            val favKeyRank = HashMap<String, Int>(favoriteOrderedKeys.size * 2)
+            favoriteOrderedKeys.forEachIndexed { idx, key ->
+                if (key.isNotBlank()) favKeyRank.putIfAbsent(key, idx)
+            }
+            val savedFavIds = categoryOrderMap[LIVE_TV_FAVORITES_ORDER_KEY].orEmpty()
+            val savedFavRank = HashMap<String, Int>(savedFavIds.size * 2)
+            savedFavIds.forEachIndexed { idx, id -> savedFavRank.putIfAbsent(id, idx) }
+
+            val favorites = ArrayList<LiveTvChannel>()
+            val nonFavorites = ArrayList<LiveTvChannel>(working.size)
+            for (ch in working) {
+                val key = liveTvFavoriteKey(ch.streamUrl)
+                if (key in favKeyRank) {
+                    favorites.add(ch)
+                } else {
+                    nonFavorites.add(ch)
+                }
+            }
+            if (favorites.isNotEmpty()) {
+                // Newly favorited channels (not yet in savedFavRank) appear right at the very top
+                // ordered by most recently favorited; previously dragged favorites keep their custom order.
+                val sortedFavorites = favorites.withIndex()
+                    .sortedWith(
+                        compareBy<IndexedValue<LiveTvChannel>> {
+                            if (savedFavRank.containsKey(it.value.id)) 1 else 0
+                        }
+                            .thenBy { savedFavRank[it.value.id] ?: Int.MAX_VALUE }
+                            .thenBy { favKeyRank[liveTvFavoriteKey(it.value.streamUrl)] ?: Int.MAX_VALUE }
+                            .thenBy { it.index }
+                    )
+                    .map { it.value }
+                val merged = ArrayList<LiveTvChannel>(working.size)
+                merged.addAll(sortedFavorites)
+                merged.addAll(nonFavorites)
+                return merged
+            }
         }
 
         return working

@@ -10,6 +10,7 @@ import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadedItem
+import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PairedDevice
@@ -17,6 +18,7 @@ import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
+import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
@@ -671,6 +673,50 @@ class MediaRepository(
         isNowSaved
     }
 
+    // --- HIDDEN ITEMS (GİZLENEN İÇERİKLER) ---
+
+    fun getHiddenItems(): List<ContentItem> {
+        val json = prefs.getString("hidden_items_list_v1", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<ContentItem>>() {}.type
+            gson.fromJson<List<ContentItem>>(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun toggleHiddenItem(item: ContentItem): Boolean = synchronized(syncStorageLock) {
+        val current = getHiddenItems().toMutableList()
+        val existingIndex = current.indexOfFirst { existing ->
+            HiddenContentHelper.matches(item.detailUrl, item.title, item.year, existing)
+        }
+        val isNowHidden: Boolean
+        if (existingIndex != -1) {
+            current.removeAt(existingIndex)
+            isNowHidden = false
+        } else {
+            current.add(0, item)
+            isNowHidden = true
+        }
+        prefs.edit()
+            .putString("hidden_items_list_v1", gson.toJson(current))
+            .apply()
+        isNowHidden
+    }
+
+    fun unhideItem(item: ContentItem) = synchronized(syncStorageLock) {
+        val updated = getHiddenItems().filterNot { existing ->
+            HiddenContentHelper.matches(item.detailUrl, item.title, item.year, existing)
+        }
+        prefs.edit()
+            .putString("hidden_items_list_v1", gson.toJson(updated))
+            .apply()
+    }
+
+    fun clearAllHiddenItems() = synchronized(syncStorageLock) {
+        prefs.edit().remove("hidden_items_list_v1").apply()
+    }
+
     // --- DOWNLOADED ITEMS (İNDİRDİKLERİM) ---
 
     fun getDownloadedItems(): List<DownloadedItem> {
@@ -1274,15 +1320,17 @@ class MediaRepository(
         val json = prefs.getString("playback_settings_v1", null) ?: return PlaybackSettings()
         return try {
             val parsed = gson.fromJson(json, PlaybackSettings::class.java) ?: return PlaybackSettings()
-            val defaults = PlaybackSettings()
-            @Suppress("USELESS_ELVIS")
-            parsed.copy(
-                sourceSelectionMode = parsed.sourceSelectionMode ?: defaults.sourceSelectionMode,
-                lastUsedProviderName = parsed.lastUsedProviderName ?: defaults.lastUsedProviderName,
-                videoQuality = parsed.videoQuality ?: defaults.videoQuality,
-                preferredAudioLanguage = parsed.preferredAudioLanguage ?: defaults.preferredAudioLanguage,
-                preferredSubtitleLanguage = parsed.preferredSubtitleLanguage ?: defaults.preferredSubtitleLanguage
-            )
+            var normalized = parsed.normalized()
+            if (!json.contains("\"autoPlayNextEpisode\"")) {
+                normalized = normalized.copy(autoPlayNextEpisode = PlaybackSettings().autoPlayNextEpisode)
+            }
+            if (!json.contains("\"subtitleTextSizeScale\"")) {
+                normalized = normalized.copy(subtitleTextSizeScale = SubtitleStyleDefaults.DEFAULT_TEXT_SIZE_SCALE)
+            }
+            if (!json.contains("\"subtitleTextColorHex\"")) {
+                normalized = normalized.copy(subtitleTextColorHex = SubtitleStyleDefaults.DEFAULT_TEXT_COLOR_HEX)
+            }
+            normalized
         } catch (_: Exception) {
             PlaybackSettings()
         }

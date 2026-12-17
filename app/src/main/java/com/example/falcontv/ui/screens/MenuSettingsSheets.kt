@@ -1,21 +1,29 @@
 package com.example.falcontv.ui.screens
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
@@ -32,6 +40,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
@@ -51,18 +60,43 @@ import com.example.falcontv.data.update.AppUpdateState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.falcontv.data.model.AccountAuthMethod
 import com.example.falcontv.data.model.AccountHelper
 import com.example.falcontv.data.model.AccountSheetTab
@@ -74,10 +108,113 @@ import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SourceSelectionMode
+import com.example.falcontv.data.model.SubtitleBackgroundStyle
+import com.example.falcontv.data.model.SubtitleEdgeStyle
+import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.ui.theme.LocalFalconStrings
+
+internal fun isTelevisionDevice(context: Context): Boolean {
+    val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+    val hasLeanback = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    val isAmazonFireTv = Build.MANUFACTURER.equals("Amazon", ignoreCase = true) &&
+        Build.MODEL.startsWith("AFT", ignoreCase = true)
+    return uiMode == Configuration.UI_MODE_TYPE_TELEVISION || hasLeanback || isAmazonFireTv
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AdaptiveSheetContainer(
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    if (isTv) {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = true
+            )
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                tonalElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .widthIn(min = 420.dp, max = 700.dp)
+                    .fillMaxHeight(0.90f)
+                    .padding(vertical = 12.dp)
+            ) {
+                Box(modifier = Modifier.padding(top = 18.dp)) {
+                    content()
+                }
+            }
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+private fun Modifier.tvFocusHighlight(
+    shape: Shape = RoundedCornerShape(14.dp),
+    borderColor: Color = Color.White,
+    scaleOnFocus: Float = 1.02f
+): Modifier = composed {
+    var isFocused by remember { mutableStateOf(false) }
+    this
+        .onFocusChanged { isFocused = it.isFocused }
+        .scale(if (isFocused) scaleOnFocus else 1f)
+        .then(
+            if (isFocused) {
+                Modifier.border(BorderStroke(2.5.dp, borderColor), shape)
+            } else {
+                Modifier
+            }
+        )
+}
+
+private fun Modifier.tvDpadTextFieldNavigation(
+    focusManager: FocusManager,
+    onDoneAction: (() -> Unit)? = null
+): Modifier = this.onPreviewKeyEvent { keyEvent ->
+    if (keyEvent.type == KeyEventType.KeyDown) {
+        when (keyEvent.key) {
+            Key.DirectionDown -> {
+                focusManager.moveFocus(FocusDirection.Down)
+                true
+            }
+            Key.DirectionUp -> {
+                focusManager.moveFocus(FocusDirection.Up)
+                true
+            }
+            Key.Enter, Key.NumPadEnter -> {
+                if (onDoneAction != null) {
+                    onDoneAction()
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+    } else {
+        false
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,6 +248,10 @@ fun AccountSheet(
     onDismiss: () -> Unit
 ) {
     val strings = LocalFalconStrings.current
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val focusManager = LocalFocusManager.current
+    val primaryFocusRequester = remember { FocusRequester() }
     var activeTab by remember(initialMode) { mutableStateOf(initialMode) }
     var emailInput by remember(account.email) { mutableStateOf(account.email) }
     var passwordInput by remember { mutableStateOf("") }
@@ -130,11 +271,14 @@ fun AccountSheet(
 
     val isSyncingNow = isBusy || syncStatus is SyncStatusState.Syncing
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
+    LaunchedEffect(Unit) {
+        if (isTv) {
+            delay(120)
+            runCatching { primaryFocusRequester.requestFocus() }
+        }
+    }
+
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -150,7 +294,7 @@ fun AccountSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Active Account Status Card + Sync Now
+            // Active Account Status Card + Full-Width Sync & Sign-Out (Fire TV D-pad Friendly)
             if (account.isSignedIn) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -158,59 +302,38 @@ fun AccountSheet(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = account.displayName.ifBlank { strings.account },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = when (account.authMethod) {
-                                        AccountAuthMethod.EMAIL -> account.email
-                                        AccountAuthMethod.PAIRING_CODE -> "Eşleştirme Kodu: ${account.pairingCode}"
-                                        AccountAuthMethod.NONE -> ""
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (account.lastSyncedAt > 0L) {
-                                    val timeStr = remember(account.lastSyncedAt) {
-                                        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(account.lastSyncedAt))
-                                    }
-                                    Text(
-                                        text = "Son eşitleme: $timeStr",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.tertiary
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    onSignOut()
-                                    feedbackError = null
-                                    feedbackSuccess = "Hesaptan çıkış yapıldı."
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = account.displayName.ifBlank { strings.account },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = when (account.authMethod) {
+                                    AccountAuthMethod.EMAIL -> account.email
+                                    AccountAuthMethod.PAIRING_CODE -> "Eşleştirme Kodu: ${account.pairingCode}"
+                                    AccountAuthMethod.NONE -> ""
                                 },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = strings.signOut,
-                                    modifier = Modifier.size(16.dp)
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (account.lastSyncedAt > 0L) {
+                                val timeStr = remember(account.lastSyncedAt) {
+                                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(account.lastSyncedAt))
+                                }
+                                Text(
+                                    text = "Son eşitleme: $timeStr",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.signOut, fontSize = 12.sp)
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
 
                         Button(
                             onClick = {
@@ -228,8 +351,11 @@ fun AccountSheet(
                             },
                             enabled = !isSyncingNow,
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(primaryFocusRequester)
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                         ) {
                             if (isSyncingNow) {
                                 CircularProgressIndicator(
@@ -244,6 +370,38 @@ fun AccountSheet(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Şimdi Eşitle (Wi-Fi / Bulut)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onSignOut()
+                                feedbackError = null
+                                feedbackSuccess = "Hesaptan çıkış yapıldı."
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.75f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(12.dp),
+                                    borderColor = MaterialTheme.colorScheme.error
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = strings.signOut,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Hesaptan ${strings.signOut}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -370,7 +528,16 @@ fun AccountSheet(
                     },
                     leadingIcon = { Icon(Icons.Default.Mail, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("Mail", fontSize = 11.sp, maxLines = 1) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (!account.isSignedIn && activeTab == AccountSheetTab.EMAIL) {
+                                Modifier.focusRequester(primaryFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                 )
                 FilterChip(
                     selected = activeTab == AccountSheetTab.PAIRING_CODE,
@@ -380,7 +547,16 @@ fun AccountSheet(
                     },
                     leadingIcon = { Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("Kod", fontSize = 11.sp, maxLines = 1) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (!account.isSignedIn && activeTab == AccountSheetTab.PAIRING_CODE) {
+                                Modifier.focusRequester(primaryFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                 )
                 FilterChip(
                     selected = activeTab == AccountSheetTab.PAIRED_DEVICES,
@@ -390,7 +566,16 @@ fun AccountSheet(
                     },
                     leadingIcon = { Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(15.dp)) },
                     label = { Text("Cihazlar (${pairedDevices.size})", fontSize = 11.sp, maxLines = 1) },
-                    modifier = Modifier.weight(1.25f)
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .then(
+                            if (!account.isSignedIn && activeTab == AccountSheetTab.PAIRED_DEVICES) {
+                                Modifier.focusRequester(primaryFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                 )
             }
 
@@ -398,6 +583,44 @@ fun AccountSheet(
 
             when (activeTab) {
                 AccountSheetTab.EMAIL -> {
+                    if (isTv) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.QrCode2,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Fire TV İpucu: E-posta yazmak yerine 'Kod' sekmesinden telefondaki 6 haneli kodla hızlıca giriş yapabilirsiniz.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = {
+                                        activeTab = AccountSheetTab.PAIRING_CODE
+                                        feedbackError = null
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                                ) {
+                                    Text("Kod", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
                     Text(
                         text = "Telefon ve Firestick'te aynı e-posta ve şifre ile giriş yapın; izleme geçmişi, favoriler, kaydedilenler ve özel siteleriniz Falcon Bulut (AES-256 şifreli) ve Wi-Fi üzerinden otomatik eşitlenir.",
                         style = MaterialTheme.typography.bodySmall,
@@ -415,10 +638,17 @@ fun AccountSheet(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Email,
-                            autoCorrectEnabled = false
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
                         ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
@@ -432,10 +662,17 @@ fun AccountSheet(
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
                         ),
                         trailingIcon = {
-                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            IconButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                            ) {
                                 Icon(
                                     imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = null
@@ -443,7 +680,10 @@ fun AccountSheet(
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
@@ -451,8 +691,15 @@ fun AccountSheet(
                         onValueChange = { displayNameInput = it },
                         label = { Text("Görünen ad (isteğe bağlı)") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -504,7 +751,9 @@ fun AccountSheet(
                         },
                         enabled = !isSyncingNow,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         if (isSyncingNow) {
                             CircularProgressIndicator(
@@ -562,7 +811,8 @@ fun AccountSheet(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             TextButton(
-                                onClick = onRegeneratePairingCode
+                                onClick = onRegeneratePairingCode,
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -589,10 +839,17 @@ fun AccountSheet(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Ascii,
-                            autoCorrectEnabled = false
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
                         ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
@@ -601,8 +858,15 @@ fun AccountSheet(
                         label = { Text("Cihaz Adı (isteğe bağlı, örn. Salon TV)") },
                         placeholder = { Text("Fire TV / Telefonum") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -650,7 +914,9 @@ fun AccountSheet(
                         },
                         enabled = !isSyncingNow,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         if (isSyncingNow) {
                             CircularProgressIndicator(
@@ -685,7 +951,8 @@ fun AccountSheet(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Button(
                                     onClick = { activeTab = AccountSheetTab.PAIRING_CODE },
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                                 ) {
                                     Text("Yeni Cihaz Eşleştir")
                                 }
@@ -757,7 +1024,9 @@ fun AccountSheet(
                                         if (!device.isCurrentDevice) {
                                             IconButton(
                                                 onClick = { onRemovePairedDevice(device.id) },
-                                                modifier = Modifier.size(34.dp)
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .tvFocusHighlight(shape = CircleShape)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Delete,
@@ -774,7 +1043,9 @@ fun AccountSheet(
                             OutlinedButton(
                                 onClick = { activeTab = AccountSheetTab.PAIRING_CODE },
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                             ) {
                                 Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -817,6 +1088,7 @@ private fun AdvancedSyncOptionsSection(
     localSyncAddress: String,
     onSaveCloudUrl: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -827,6 +1099,8 @@ private fun AdvancedSyncOptionsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     .clickable { onToggle() }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -866,8 +1140,15 @@ private fun AdvancedSyncOptionsSection(
                         label = { Text("Diğer Cihaz IP Adresi (isteğe bağlı)") },
                         placeholder = { Text("192.168.1.42:45872") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                     )
                     OutlinedTextField(
                         value = cloudUrlInput,
@@ -875,8 +1156,15 @@ private fun AdvancedSyncOptionsSection(
                         label = { Text("Özel Firebase RTDB URL (boş = varsayılan Falcon Bulut)") },
                         placeholder = { Text("Varsayılan Falcon Bulut sunucusu aktif") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvDpadTextFieldNavigation(focusManager)
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                     )
                     Text(
                         text = if (localSyncAddress.isNotBlank()) {
@@ -890,7 +1178,9 @@ private fun AdvancedSyncOptionsSection(
                     OutlinedButton(
                         onClick = onSaveCloudUrl,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.align(Alignment.End)
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                     ) {
                         Text("Bulut URL'yi Kaydet", fontSize = 12.sp)
                     }
@@ -911,19 +1201,31 @@ fun PlaybackSettingsSheet(
     onVideoQualityChange: (VideoQualityPreference) -> Unit,
     onAudioLanguageChange: (AudioLanguagePreference) -> Unit,
     onSubtitleLanguageChange: (SubtitleLanguagePreference) -> Unit,
+    onSubtitleTextSizeScaleChange: (Float) -> Unit = {},
+    onSubtitleFontFamilyChange: (SubtitleFontFamily) -> Unit = {},
+    onSubtitleBoldChange: (Boolean) -> Unit = {},
+    onSubtitleTextColorHexChange: (Long) -> Unit = {},
+    onSubtitleBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit = {},
+    onSubtitleEdgeStyleChange: (SubtitleEdgeStyle) -> Unit = {},
+    onResetSubtitleStyle: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val strings = LocalFalconStrings.current
+    val normalizedSettings = remember(settings) { settings.normalized() }
+    val scrollState = rememberScrollState()
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
+    LaunchedEffect(focusSection) {
+        if (focusSection == "external_subtitle") {
+            delay(90)
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -938,8 +1240,8 @@ fun PlaybackSettingsSheet(
             SettingSectionCard(
                 icon = Icons.Default.Link,
                 title = strings.sourceSelection,
-                subtitle = if (settings.sourceSelectionMode == SourceSelectionMode.LAST_CONNECTION && settings.lastUsedProviderName.isNotBlank()) {
-                    "Son kullanılan kaynak: ${settings.lastUsedProviderName}"
+                subtitle = if (normalizedSettings.sourceSelectionMode == SourceSelectionMode.LAST_CONNECTION && normalizedSettings.lastUsedProviderName.isNotBlank()) {
+                    "Son kullanılan kaynak: ${normalizedSettings.lastUsedProviderName}"
                 } else {
                     "Akış kaynağının nasıl seçileceğini belirleyin"
                 },
@@ -951,13 +1253,13 @@ fun PlaybackSettingsSheet(
                 ) {
                     ChoiceChipOption(
                         label = strings.automatic,
-                        selected = settings.sourceSelectionMode == SourceSelectionMode.AUTOMATIC,
+                        selected = normalizedSettings.sourceSelectionMode == SourceSelectionMode.AUTOMATIC,
                         onClick = { onSourceSelectionModeChange(SourceSelectionMode.AUTOMATIC) },
                         modifier = Modifier.weight(1f)
                     )
                     ChoiceChipOption(
                         label = strings.useLastConnection,
-                        selected = settings.sourceSelectionMode == SourceSelectionMode.LAST_CONNECTION,
+                        selected = normalizedSettings.sourceSelectionMode == SourceSelectionMode.LAST_CONNECTION,
                         onClick = { onSourceSelectionModeChange(SourceSelectionMode.LAST_CONNECTION) },
                         modifier = Modifier.weight(1f)
                     )
@@ -969,7 +1271,7 @@ fun PlaybackSettingsSheet(
                 icon = Icons.Default.SkipNext,
                 title = strings.upNext,
                 subtitle = strings.autoPlayNextEpisode,
-                checked = settings.autoPlayNextEpisode,
+                checked = normalizedSettings.autoPlayNextEpisode,
                 highlighted = focusSection == "next",
                 onCheckedChange = onAutoPlayNextChange
             )
@@ -979,7 +1281,7 @@ fun PlaybackSettingsSheet(
                 icon = Icons.Default.FastForward,
                 title = strings.skipIntrosCredits,
                 subtitle = "Oynatıcıda giriş, özet ve jenerik atlama düğmelerini etkinleştirir",
-                checked = settings.skipIntrosAndCredits,
+                checked = normalizedSettings.skipIntrosAndCredits,
                 highlighted = focusSection == "skip",
                 onCheckedChange = onSkipIntrosCreditsChange
             )
@@ -997,19 +1299,19 @@ fun PlaybackSettingsSheet(
                 ) {
                     ChoiceChipOption(
                         label = strings.automatic,
-                        selected = settings.videoQuality == VideoQualityPreference.AUTO,
+                        selected = normalizedSettings.videoQuality == VideoQualityPreference.AUTO,
                         onClick = { onVideoQualityChange(VideoQualityPreference.AUTO) },
                         modifier = Modifier.weight(1f)
                     )
                     ChoiceChipOption(
                         label = strings.highestQuality,
-                        selected = settings.videoQuality == VideoQualityPreference.HIGHEST,
+                        selected = normalizedSettings.videoQuality == VideoQualityPreference.HIGHEST,
                         onClick = { onVideoQualityChange(VideoQualityPreference.HIGHEST) },
                         modifier = Modifier.weight(1f)
                     )
                     ChoiceChipOption(
                         label = strings.lowQuality,
-                        selected = settings.videoQuality == VideoQualityPreference.LOW,
+                        selected = normalizedSettings.videoQuality == VideoQualityPreference.LOW,
                         onClick = { onVideoQualityChange(VideoQualityPreference.LOW) },
                         modifier = Modifier.weight(1f)
                     )
@@ -1029,13 +1331,13 @@ fun PlaybackSettingsSheet(
                 ) {
                     ChoiceChipOption(
                         label = strings.turkish,
-                        selected = settings.preferredAudioLanguage == AudioLanguagePreference.TURKISH,
+                        selected = normalizedSettings.preferredAudioLanguage == AudioLanguagePreference.TURKISH,
                         onClick = { onAudioLanguageChange(AudioLanguagePreference.TURKISH) },
                         modifier = Modifier.weight(1f)
                     )
                     ChoiceChipOption(
                         label = strings.original,
-                        selected = settings.preferredAudioLanguage == AudioLanguagePreference.ORIGINAL,
+                        selected = normalizedSettings.preferredAudioLanguage == AudioLanguagePreference.ORIGINAL,
                         onClick = { onAudioLanguageChange(AudioLanguagePreference.ORIGINAL) },
                         modifier = Modifier.weight(1f)
                     )
@@ -1055,18 +1357,394 @@ fun PlaybackSettingsSheet(
                 ) {
                     ChoiceChipOption(
                         label = strings.turkish,
-                        selected = settings.preferredSubtitleLanguage == SubtitleLanguagePreference.TURKISH,
+                        selected = normalizedSettings.preferredSubtitleLanguage == SubtitleLanguagePreference.TURKISH,
                         onClick = { onSubtitleLanguageChange(SubtitleLanguagePreference.TURKISH) },
                         modifier = Modifier.weight(1f)
                     )
                     ChoiceChipOption(
                         label = strings.original,
-                        selected = settings.preferredSubtitleLanguage == SubtitleLanguagePreference.ORIGINAL,
+                        selected = normalizedSettings.preferredSubtitleLanguage == SubtitleLanguagePreference.ORIGINAL,
                         onClick = { onSubtitleLanguageChange(SubtitleLanguagePreference.ORIGINAL) },
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
+
+            // g. Harici Altyazı Görünüm Ayarları
+            SettingSectionCard(
+                icon = Icons.Default.ClosedCaption,
+                title = strings.externalSubtitle,
+                subtitle = "Harici ve gömülü altyazılar için boyut, yazı tipi, kalınlık, renk ve fon ayarları",
+                highlighted = focusSection == "external_subtitle"
+            ) {
+                ExternalSubtitleAppearanceControls(
+                    settings = normalizedSettings,
+                    onSizeScaleChange = onSubtitleTextSizeScaleChange,
+                    onFontFamilyChange = onSubtitleFontFamilyChange,
+                    onBoldChange = onSubtitleBoldChange,
+                    onTextColorChange = onSubtitleTextColorHexChange,
+                    onBackgroundStyleChange = onSubtitleBackgroundStyleChange,
+                    onEdgeStyleChange = onSubtitleEdgeStyleChange,
+                    onReset = onResetSubtitleStyle
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalSubtitleAppearanceControls(
+    settings: PlaybackSettings,
+    onSizeScaleChange: (Float) -> Unit,
+    onFontFamilyChange: (SubtitleFontFamily) -> Unit,
+    onBoldChange: (Boolean) -> Unit,
+    onTextColorChange: (Long) -> Unit,
+    onBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
+    onEdgeStyleChange: (SubtitleEdgeStyle) -> Unit,
+    onReset: () -> Unit
+) {
+    val previewFontFamily = when (settings.subtitleFontFamily) {
+        SubtitleFontFamily.DEFAULT -> FontFamily.Default
+        SubtitleFontFamily.SANS_SERIF -> FontFamily.SansSerif
+        SubtitleFontFamily.SERIF -> FontFamily.Serif
+        SubtitleFontFamily.MONOSPACE -> FontFamily.Monospace
+    }
+    val previewTextColor = Color(settings.subtitleTextColorHex)
+    val previewBgColor = Color(settings.subtitleBackgroundStyle.argbColor)
+    val previewFontSizeSp = (14.5f * settings.subtitleTextSizeScale).coerceIn(11f, 28f).sp
+    val previewShadow = when (settings.subtitleEdgeStyle) {
+        SubtitleEdgeStyle.DROP_SHADOW -> Shadow(
+            color = Color.Black,
+            offset = Offset(2f, 2f),
+            blurRadius = 4f
+        )
+        SubtitleEdgeStyle.OUTLINE -> Shadow(
+            color = Color.Black,
+            offset = Offset(0f, 0f),
+            blurRadius = 6f
+        )
+        SubtitleEdgeStyle.RAISED -> Shadow(
+            color = Color.Black,
+            offset = Offset(1.5f, 2.5f),
+            blurRadius = 1.5f
+        )
+        SubtitleEdgeStyle.NONE -> null
+    }
+    val sizePercent = (settings.subtitleTextSizeScale * 100f).roundToInt()
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Live Preview Frame
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF15192B), Color(0xFF0A0D16), Color(0xFF1A1E2F))
+                    )
+                )
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Text(
+                text = "CANLI ÖNİZLEME",
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+                color = Color.White.copy(alpha = 0.45f),
+                modifier = Modifier.align(Alignment.TopStart)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(previewBgColor)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Örnek Türkçe altyazı görünümü • çğıİöşü",
+                    color = previewTextColor,
+                    fontFamily = previewFontFamily,
+                    fontWeight = if (settings.subtitleBold) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = previewFontSizeSp,
+                    textAlign = TextAlign.Center,
+                    style = TextStyle(shadow = previewShadow),
+                    maxLines = 2
+                )
+            }
+        }
+
+        // 1. Boyut (Size)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Yazı Boyutu",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalIconButton(
+                        onClick = { onSizeScaleChange((settings.subtitleTextSizeScale - 0.10f).coerceAtLeast(SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE)) },
+                        modifier = Modifier
+                            .size(32.dp)
+                            .tvFocusHighlight(shape = CircleShape)
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "Küçült", modifier = Modifier.size(16.dp))
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "%$sizePercent",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onSizeScaleChange((settings.subtitleTextSizeScale + 0.10f).coerceAtMost(SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE)) },
+                        modifier = Modifier
+                            .size(32.dp)
+                            .tvFocusHighlight(shape = CircleShape)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Büyüt", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            Slider(
+                value = settings.subtitleTextSizeScale,
+                onValueChange = onSizeScaleChange,
+                valueRange = SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE..SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE,
+                steps = 12,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SubtitleStyleDefaults.SIZE_PRESETS.forEach { (label, presetScale) ->
+                    val isSelected = kotlin.math.abs(settings.subtitleTextSizeScale - presetScale) < 0.06f
+                    ChoiceChipOption(
+                        label = label,
+                        selected = isSelected,
+                        onClick = { onSizeScaleChange(presetScale) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 2. Yazı Tipi (Font Family)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Yazı Tipi",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            val fontItems = SubtitleFontFamily.entries
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                fontItems.take(2).forEach { font ->
+                    ChoiceChipOption(
+                        label = font.labelTr,
+                        selected = settings.subtitleFontFamily == font,
+                        onClick = { onFontFamilyChange(font) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                fontItems.drop(2).forEach { font ->
+                    ChoiceChipOption(
+                        label = font.labelTr,
+                        selected = settings.subtitleFontFamily == font,
+                        onClick = { onFontFamilyChange(font) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 3. Kalınlık (Weight)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Yazı Kalınlığı",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ChoiceChipOption(
+                    label = "Normal",
+                    selected = !settings.subtitleBold,
+                    onClick = { onBoldChange(false) },
+                    modifier = Modifier.weight(1f)
+                )
+                ChoiceChipOption(
+                    label = "Kalın",
+                    selected = settings.subtitleBold,
+                    onClick = { onBoldChange(true) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 4. Yazı Rengi (Color Swatches)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Yazı Rengi",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = SubtitleStyleDefaults.colorNameTr(settings.subtitleTextColorHex),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SubtitleStyleDefaults.COLOR_PRESETS.forEach { preset ->
+                    val isSelected = settings.subtitleTextColorHex == preset.argbHex
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(preset.argbHex),
+                        border = BorderStroke(
+                            width = if (isSelected) 3.dp else 1.5.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.12f)
+                            .clip(CircleShape)
+                            .clickable { onTextColorChange(preset.argbHex) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = preset.nameTr,
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Arka Plan / Fon (Background Style)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Arka Plan (Fon)",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            val bgStyles = SubtitleBackgroundStyle.entries
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                bgStyles.take(2).forEach { bg ->
+                    ChoiceChipOption(
+                        label = bg.labelTr,
+                        selected = settings.subtitleBackgroundStyle == bg,
+                        onClick = { onBackgroundStyleChange(bg) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                bgStyles.drop(2).forEach { bg ->
+                    ChoiceChipOption(
+                        label = bg.labelTr,
+                        selected = settings.subtitleBackgroundStyle == bg,
+                        onClick = { onBackgroundStyleChange(bg) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 6. Kenarlık / Gölge (Edge Style)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Kenarlık ve Gölge",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            val edgeStyles = SubtitleEdgeStyle.entries
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                edgeStyles.take(2).forEach { edge ->
+                    ChoiceChipOption(
+                        label = edge.labelTr,
+                        selected = settings.subtitleEdgeStyle == edge,
+                        onClick = { onEdgeStyleChange(edge) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                edgeStyles.drop(2).forEach { edge ->
+                    ChoiceChipOption(
+                        label = edge.labelTr,
+                        selected = settings.subtitleEdgeStyle == edge,
+                        onClick = { onEdgeStyleChange(edge) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Reset button
+        OutlinedButton(
+            onClick = onReset,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+        ) {
+            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Altyazı Stilini Varsayılana Sıfırla", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1092,11 +1770,7 @@ fun AppSettingsSheet(
 ) {
     val strings = LocalFalconStrings.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1735,8 +2409,11 @@ private fun SheetHeaderRow(
                 fontWeight = FontWeight.Bold
             )
         }
-        IconButton(onClick = onClose) {
-            Icon(Icons.Default.Close, contentDescription = null)
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+        ) {
+            Icon(Icons.Default.Close, contentDescription = "Kapat")
         }
     }
 }
@@ -1798,6 +2475,8 @@ private fun SettingSwitchCard(
         border = if (highlighted) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(16.dp))
             .clickable { onCheckedChange(!checked) }
     ) {
         Row(
@@ -1854,6 +2533,6 @@ private fun ChoiceChipOption(
             selectedContainerColor = MaterialTheme.colorScheme.primary,
             selectedLabelColor = Color.White
         ),
-        modifier = modifier
+        modifier = modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
     )
 }
