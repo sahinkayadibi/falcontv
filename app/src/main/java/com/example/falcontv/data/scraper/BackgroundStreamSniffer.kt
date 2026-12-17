@@ -487,6 +487,11 @@ class BackgroundStreamSniffer(private val context: Context) {
                     }
                   } catch(e) {}
                   try {
+                    if (window.__PLAYER__ && window.__PLAYER__.stream) {
+                      addCandidate(window.__PLAYER__.stream, 'master');
+                    }
+                  } catch(e) {}
+                  try {
                     var domTracks = document.querySelectorAll('track[src]');
                     for (var d = 0; d < domTracks.length; d++) {
                       addTrack(domTracks[d].getAttribute('src'), domTracks[d].getAttribute('label') || domTracks[d].getAttribute('srclang'), domTracks[d].getAttribute('kind'));
@@ -827,6 +832,8 @@ class BackgroundStreamSniffer(private val context: Context) {
     internal fun isVideoStreamUrl(url: String): Boolean {
         val lower = url.lowercase()
         val path = lower.substringBefore('?').substringBefore('#')
+        val query = lower.substringAfter('?', "").substringBefore('#')
+        val decodedLower = lower.replace("%2f", "/").replace("%5c", "/")
         if (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") ||
             path.endsWith(".gif") || path.endsWith(".webp") || path.endsWith(".vtt") ||
             path.endsWith(".srt") || path.endsWith(".js") || path.endsWith(".css") ||
@@ -837,9 +844,18 @@ class BackgroundStreamSniffer(private val context: Context) {
         ) {
             return false
         }
-        // Reject audio-only HLS child playlists (e.g. audio_tr.m3u8, index-a1.m3u8, /audio/index.m3u8)
-        if (AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(path)) {
+        // Reject audio-only HLS child playlists (both in path and query params like p=stream_a0%2Findex.m3u8)
+        if (AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(decodedLower)) {
             return false
+        }
+        // Recognize proxy HLS master endpoints like /api/stream.php?v=...&token=... (excluding raw segments/keys)
+        if (path.endsWith("/api/stream.php") &&
+            !decodedLower.contains(".ts") &&
+            !decodedLower.contains(".m4s") &&
+            !decodedLower.contains(".key") &&
+            !query.contains(".txt")
+        ) {
+            return true
         }
         return path.endsWith(".m3u8") ||
                 path.endsWith("master.txt") ||
@@ -898,10 +914,10 @@ class BackgroundStreamSniffer(private val context: Context) {
 
     internal companion object {
         val AUDIO_ONLY_PLAYLIST_REGEX = Regex(
-            """(?i)(?:/audio[_/-]|/aud[_/-]|[/_-]audio(?:[._/-]|$)|[/_-]a\d+\.(?:m3u8|txt)$|index-a\d+|audio\.(?:m3u8|txt)$)"""
+            """(?i)(?:/audio[_/-]|/aud[_/-]|[/_-]audio(?:[._/-]|$)|[/_-]a\d+\.(?:m3u8|txt)(?:[?&#]|$)|index-a\d+|audio\.(?:m3u8|txt)(?:[?&#]|$)|(?:^|[?&=/])stream_a\d+(?:[/_.-]|$))"""
         )
         val CHILD_HLS_PLAYLIST_REGEX = Regex(
-            """(?i)(?:index-v\d|chunklist|seglist|prog_index|media_\d+|level_\d+|/\d{3,4}p?[/.]|[/_-](?:144|240|360|480|720|1080|1440|2160)p(?:\.(?:m3u8|txt)|[/_-])|(?:^|[/_-])(?:sd|low|lq|mobile)\.(?:m3u8|txt)$|video\d*\.(?:m3u8|txt)$|[/_-]v\d+(?:-a\d+)?\.(?:m3u8|txt)$)"""
+            """(?i)(?:index-v\d|chunklist|seglist|prog_index|media_\d+|level_\d+|(?:^|[?&=/])stream_v\d+(?:[/_.-]|$)|/\d{3,4}p?[/.]|[/_-](?:144|240|360|480|720|1080|1440|2160)p(?:\.(?:m3u8|txt)|[/_-])|(?:^|[/_-])(?:sd|low|lq|mobile)\.(?:m3u8|txt)$|video\d*\.(?:m3u8|txt)$|[/_-]v\d+(?:-a\d+)?\.(?:m3u8|txt)$)"""
         )
         private val CHILD_HLS_QUERY_RES_REGEX = Regex(
             """(?i)(?:^|[?&])(?:q|quality|res|resolution|height|label)=(?:144|240|360|480|sd|low|lq)p?(?:&|$)"""
@@ -977,14 +993,25 @@ class BackgroundStreamSniffer(private val context: Context) {
         fun isLikelyChildHlsPlaylist(url: String): Boolean {
             val lower = url.lowercase()
             val path = lower.substringBefore('?').substringBefore('#')
+            val query = lower.substringAfter('?', "").substringBefore('#')
+            val decodedQuery = query.replace("%2f", "/").replace("%5c", "/")
+            if (path.endsWith("/api/stream.php")) {
+                // Master Pilavyer stream.php has no `p=` sub-playlist param; sub-playlists use `p=stream_v720/index.m3u8`
+                return decodedQuery.contains("p=") &&
+                    (CHILD_HLS_PLAYLIST_REGEX.containsMatchIn(decodedQuery) ||
+                        AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(decodedQuery) ||
+                        decodedQuery.contains("index.m3u8"))
+            }
             if (path.contains("master.m3u8") || path.contains("master.txt") ||
                 path.contains("junior.txt") || path.contains("playlist.m3u8") ||
                 path.contains("manifest.m3u8") || path.contains("/master/")
             ) {
                 return false
             }
-            val query = lower.substringAfter('?', "").substringBefore('#')
-            if (query.isNotEmpty() && CHILD_HLS_QUERY_RES_REGEX.containsMatchIn("?$query")) {
+            if (decodedQuery.isNotEmpty() &&
+                (CHILD_HLS_QUERY_RES_REGEX.containsMatchIn("?$decodedQuery") ||
+                    CHILD_HLS_PLAYLIST_REGEX.containsMatchIn(decodedQuery))
+            ) {
                 return true
             }
             return CHILD_HLS_PLAYLIST_REGEX.containsMatchIn(path)
@@ -1020,11 +1047,14 @@ class BackgroundStreamSniffer(private val context: Context) {
         fun scoreStreamCandidateUrl(url: String, labelHint: String = ""): Int {
             val lower = url.lowercase()
             val path = lower.substringBefore('?').substringBefore('#')
-            val isExplicitMaster = path.contains("master.m3u8") || path.contains("master.txt") ||
+            val query = lower.substringAfter('?', "").substringBefore('#')
+            val isStreamPhpMaster = path.endsWith("/api/stream.php") && !query.contains("p=")
+            val isExplicitMaster = isStreamPhpMaster ||
+                path.contains("master.m3u8") || path.contains("master.txt") ||
                 path.contains("junior.txt") || path.contains("playlist.m3u8") ||
                 path.contains("manifest.m3u8") || path.contains("/master/") ||
                 labelHint.equals("master", ignoreCase = true)
-            val isHls = path.endsWith(".m3u8") || lower.contains(".m3u8") ||
+            val isHls = isStreamPhpMaster || path.endsWith(".m3u8") || lower.contains(".m3u8") ||
                 path.endsWith("master.txt") || path.endsWith("junior.txt") ||
                 lower.contains("/hls/") || lower.contains("/hls2/") || lower.contains("/m8/")
             val isChild = isLikelyChildHlsPlaylist(url)

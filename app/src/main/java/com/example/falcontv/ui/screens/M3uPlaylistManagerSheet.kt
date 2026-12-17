@@ -46,6 +46,7 @@ fun M3uPlaylistManagerSheet(
     playlists: List<UserM3uPlaylist>,
     isLoading: Boolean,
     onAddFromUrl: (name: String, url: String, onResult: (Result<UserM3uPlaylist>) -> Unit) -> Unit,
+    onAddFromUri: (name: String, uri: Uri, fallbackFileName: String, onResult: (Result<UserM3uPlaylist>) -> Unit) -> Unit,
     onAddFromContent: (name: String, content: String, onResult: (Result<UserM3uPlaylist>) -> Unit) -> Unit,
     onRefreshPlaylist: (playlistId: String, onResult: (Result<Int>) -> Unit) -> Unit,
     onToggleEnabled: (playlistId: String, enabled: Boolean) -> Unit,
@@ -74,8 +75,8 @@ fun M3uPlaylistManagerSheet(
             feedbackError = null
             feedbackSuccess = null
             try {
-                val (fileName, text) = withContext(Dispatchers.IO) {
-                    val resolvedFileName = runCatching {
+                val fileName = withContext(Dispatchers.IO) {
+                    runCatching {
                         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                             ?.use { cursor ->
                                 if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -84,26 +85,16 @@ fun M3uPlaylistManagerSheet(
                         ?.substringBeforeLast('.')
                         ?.trim()
                         .orEmpty()
-
-                    val content = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        stream.bufferedReader(Charsets.UTF_8).readText()
-                    }.orEmpty()
-                    resolvedFileName to content
                 }
 
-                if (text.isBlank()) {
-                    feedbackError = "Seçilen dosya okunamadı veya boş."
-                } else {
-                    val finalName = nameInput.trim().ifBlank { fileName.ifBlank { "Yerel M3U Listem" } }
-                    onAddFromContent(finalName, text) { res ->
-                        res.onSuccess { added ->
-                            feedbackError = null
-                            feedbackSuccess = "\"${added.name}\" eklendi (${added.channelCount} kanal)."
-                            nameInput = ""
-                        }.onFailure { err ->
-                            feedbackSuccess = null
-                            feedbackError = err.message ?: "M3U dosyası ayrıştırılamadı."
-                        }
+                onAddFromUri(nameInput, uri, fileName) { res ->
+                    res.onSuccess { added ->
+                        feedbackError = null
+                        feedbackSuccess = "\"${added.name}\" eklendi (${added.channelCount} kanal)."
+                        nameInput = ""
+                    }.onFailure { err ->
+                        feedbackSuccess = null
+                        feedbackError = err.message ?: "M3U dosyası ayrıştırılamadı."
                     }
                 }
             } catch (e: Exception) {
@@ -373,6 +364,15 @@ fun M3uPlaylistManagerSheet(
                         Text("Metin Listesini Ekle", fontWeight = FontWeight.Bold)
                     }
                 }
+            }
+
+            if (busy) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Büyük IPTV / M3U listeleri 30–60 saniye sürebilir; liste indiriliyor ve kanallar ayrıştırılıyor...",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
 
             feedbackError?.let { err ->

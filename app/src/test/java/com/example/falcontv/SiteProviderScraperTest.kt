@@ -1386,4 +1386,23 @@ class SiteProviderScraperTest {
         assertEquals("İngilizce", extracted.subtitles[1].label)
         assertEquals(listOf("Türkçe"), extracted.audioTrackHints)
     }
+
+    @Test
+    fun pilavyerMasterUrlIsDirectPlayableAndSnifferRejectsDemuxedAudioOrVideoSubPlaylists() {
+        val masterUrl = "https://play2.pilavyerplay.top/api/stream.php?v=5c6b23df&token=abc123"
+        val videoOnlyChildUrl = "https://play2.pilavyerplay.top/api/stream.php?v=5c6b23df&p=stream_v720%2Findex.m3u8&token=abc123"
+        val audioOnlyChildUrl = "https://play2.pilavyerplay.top/api/stream.php?v=5c6b23df&p=stream_a0%2Findex.m3u8&token=abc123"
+
+        assertTrue(com.example.falcontv.data.repository.MediaRepository.isDirectPlayableStreamUrl(masterUrl))
+        assertFalse(com.example.falcontv.data.scraper.BackgroundStreamSniffer.isLikelyChildHlsPlaylist(masterUrl))
+        assertTrue(com.example.falcontv.data.scraper.BackgroundStreamSniffer.isLikelyChildHlsPlaylist(videoOnlyChildUrl))
+        assertTrue(
+            com.example.falcontv.data.scraper.BackgroundStreamSniffer.AUDIO_ONLY_PLAYLIST_REGEX
+                .containsMatchIn(audioOnlyChildUrl.lowercase().replace("%2f", "/"))
+        )
+        assertTrue(
+            com.example.falcontv.data.scraper.BackgroundStreamSniffer.scoreStreamCandidateUrl(masterUrl) >
+                com.example.falcontv.data.scraper.BackgroundStreamSniffer.scoreStreamCandidateUrl(videoOnlyChildUrl)
+        )
+    }
 }

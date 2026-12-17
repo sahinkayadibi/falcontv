@@ -91,4 +91,55 @@ class M3uPlaylistParserTest {
         assertTrue(single[0].name.isNotBlank())
         assertEquals("https://cdn.example.com/my_channel.m3u8", single[0].streamUrl)
     }
+
+    @Test
+    fun parseStream_prioritizesLiveChannelsAndHandlesLargeXtreamPlaylists() {
+        val sb = StringBuilder("#EXTM3U\n")
+        for (i in 1..600) {
+            sb.append("#EXTINF:-1 tvg-id=\"ch$i\" group-title=\"TR Ulusal\",TR Kanal $i\n")
+            sb.append("http://iptv.example.com:8080/live/user1/pass1/$i.ts\n")
+        }
+        for (i in 1..800) {
+            sb.append("#EXTINF:-1 group-title=\"VOD Filmler\",Film $i\n")
+            sb.append("http://iptv.example.com:8080/movie/user1/pass1/$i.mp4\n")
+        }
+        for (i in 1..400) {
+            sb.append("#EXTINF:-1 group-title=\"Diziler\",Dizi S01E$i\n")
+            sb.append("http://iptv.example.com:8080/series/user1/pass1/$i.mkv\n")
+        }
+
+        val result = java.io.BufferedReader(java.io.StringReader(sb.toString())).use { reader ->
+            M3uPlaylistParser.parseStream(
+                reader = reader,
+                playlistId = "pl_xtream",
+                playlistName = "Xtream Test",
+                maxChannels = 1_000
+            )
+        }
+
+        assertEquals(1_000, result.channels.size)
+        assertTrue(result.wasCapped)
+        assertTrue(result.vodSkippedCount > 0)
+        // All 600 live channels must be preserved ahead of VOD/series entries
+        val liveCount = result.channels.count { !M3uPlaylistParser.isVodOrSeriesStreamUrl(it.streamUrl) }
+        assertEquals(600, liveCount)
+    }
+
+    @Test
+    fun derivePlaylistNameFromUrl_usesHostForXtreamGetPhp() {
+        val name = M3uPlaylistParser.derivePlaylistNameFromUrl(
+            "http://panel.example-iptv.net:8080/get.php?username=u1&password=p1&type=m3u_plus"
+        )
+        assertEquals("panel.example-iptv.net", name)
+    }
+
+    @Test
+    fun parseStream_rejectsHtmlErrorPagesWithClearError() {
+        val html = "<!DOCTYPE html><html><body>Access Denied</body></html>"
+        val err = runCatching {
+            M3uPlaylistParser.parse(html, "pl_err", "Hata")
+        }.exceptionOrNull()
+        assertTrue(err is IllegalStateException)
+        assertTrue(err?.message.orEmpty().contains("web sayfası", ignoreCase = true))
+    }
 }

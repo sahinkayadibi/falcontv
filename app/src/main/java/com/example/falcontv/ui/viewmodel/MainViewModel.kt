@@ -1223,41 +1223,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote: Boolean = false) {
-        val playlists = repository.getUserM3uPlaylists()
-        _userM3uPlaylists.value = playlists
-        val userChannels = repository.getAllEnabledM3uChannels()
-        val combinedChannels = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS + userChannels
-        _liveTvChannels.value = combinedChannels
+        viewModelScope.launch {
+            val (playlists, combinedChannels, catList, missingRemote) = withContext(Dispatchers.IO) {
+                val loadedPlaylists = repository.getUserM3uPlaylists()
+                val userChannels = repository.getAllEnabledM3uChannels()
+                val combined = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS + userChannels
 
-        val dynamicCategories = LinkedHashSet<String>()
-        dynamicCategories.add("Tümü")
-        if (userChannels.isNotEmpty()) {
-            dynamicCategories.add(DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY)
-        }
-        DiscoveryCatalogs.LIVE_TV_CATEGORIES.forEach { dynamicCategories.add(it) }
-        userChannels.forEach { ch ->
-            if (ch.category.isNotBlank()) dynamicCategories.add(ch.category)
-        }
-        val catList = dynamicCategories.toList()
-        _liveTvCategories.value = catList
-        if (_selectedLiveTvCategory.value !in catList) {
-            _selectedLiveTvCategory.value = "Tümü"
-        }
+                val dynamicCategories = LinkedHashSet<String>()
+                dynamicCategories.add("Tümü")
+                if (userChannels.isNotEmpty()) {
+                    dynamicCategories.add(DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY)
+                }
+                DiscoveryCatalogs.LIVE_TV_CATEGORIES.forEach { dynamicCategories.add(it) }
+                userChannels.forEach { ch ->
+                    if (ch.category.isNotBlank()) dynamicCategories.add(ch.category)
+                }
 
-        if (fetchMissingRemote) {
-            val missingRemote = playlists.filter {
-                it.enabled && it.isRemoteUrl && repository.getCachedM3uChannels(it.id).isEmpty()
-            }
-            if (missingRemote.isNotEmpty()) {
-                viewModelScope.launch {
-                    missingRemote.forEach { playlist ->
-                        refreshM3uPlaylistInternal(playlist)
+                val missing = if (fetchMissingRemote) {
+                    loadedPlaylists.filter {
+                        it.enabled && it.isRemoteUrl && repository.getCachedM3uChannels(it.id).isEmpty()
                     }
+                } else {
+                    emptyList()
+                }
+                Quadruple(loadedPlaylists, combined, dynamicCategories.toList(), missing)
+            }
+
+            _userM3uPlaylists.value = playlists
+            _liveTvChannels.value = combinedChannels
+            _liveTvCategories.value = catList
+            if (_selectedLiveTvCategory.value !in catList) {
+                _selectedLiveTvCategory.value = "Tümü"
+            }
+
+            if (missingRemote.isNotEmpty()) {
+                var refreshedAny = false
+                missingRemote.forEach { playlist ->
+                    if (refreshM3uPlaylistInternal(playlist).isSuccess) {
+                        refreshedAny = true
+                    }
+                }
+                if (refreshedAny) {
                     refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
                 }
             }
         }
     }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun addM3uPlaylistFromUrl(
         rawName: String,
@@ -1273,38 +1286,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isLoadingM3uPlaylist.value = true
             try {
                 val resolvedName = rawName.trim().ifBlank { M3uPlaylistParser.derivePlaylistNameFromUrl(trimmedUrl) }
-                val fetchRes = repository.fetchM3uPlaylistFromUrl(trimmedUrl)
-                val body = fetchRes.getOrElse { err ->
-                    onResult(Result.failure(err))
-                    return@launch
-                }
                 val playlistId = java.util.UUID.randomUUID().toString()
                 val normalizedUrl = if (trimmedUrl.startsWith("http://", true) || trimmedUrl.startsWith("https://", true)) {
                     trimmedUrl
                 } else {
                     "https://$trimmedUrl"
                 }
-                val parsedChannels = M3uPlaylistParser.parse(
-                    rawText = body,
+                val parseRes = repository.fetchAndParseM3uPlaylistFromUrl(
+                    rawUrl = trimmedUrl,
                     playlistId = playlistId,
-                    playlistName = resolvedName,
-                    sourceUrl = normalizedUrl
+                    playlistName = resolvedName
                 )
+                val parsed = parseRes.getOrElse { err ->
+                    onResult(Result.failure(err))
+                    return@launch
+                }
+                val parsedChannels = parsed.channels
                 if (parsedChannels.isEmpty()) {
                     onResult(Result.failure(IllegalStateException("Bu M3U adresinde oynatılabilir canlı kanal bulunamadı.")))
                     return@launch
                 }
-                val saved = repository.saveUserM3uPlaylist(
-                    playlist = UserM3uPlaylist(
-                        id = playlistId,
-                        name = resolvedName,
-                        sourceUrl = normalizedUrl,
-                        rawContent = "",
-                        channelCount = parsedChannels.size,
-                        enabled = true
-                    ),
-                    parsedChannels = parsedChannels
-                )
+                val saved = withContext(Dispatchers.IO) {
+                    repository.saveUserM3uPlaylist(
+                        playlist = UserM3uPlaylist(
+                            id = playlistId,
+                            name = resolvedName,
+                            sourceUrl = normalizedUrl,
+                            rawContent = "",
+                            channelCount = parsedChannels.size,
+                            enabled = true
+                        ),
+                        parsedChannels = parsedChannels
+                    )
+                }
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                syncManager.scheduleDebouncedAutoSync()
+                onResult(Result.success(saved))
+            } finally {
+                _isLoadingM3uPlaylist.value = false
+            }
+        }
+    }
+
+    fun addM3uPlaylistFromUri(
+        rawName: String,
+        uri: android.net.Uri,
+        fallbackFileName: String = "",
+        onResult: (Result<UserM3uPlaylist>) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isLoadingM3uPlaylist.value = true
+            try {
+                val resolvedName = rawName.trim().ifBlank { fallbackFileName.ifBlank { "Yerel M3U Listem" } }
+                val playlistId = java.util.UUID.randomUUID().toString()
+                val parseRes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val stream = getApplication<Application>().contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Seçilen dosya okunamadı.")
+                        java.io.BufferedReader(
+                            java.io.InputStreamReader(stream.buffered(64 * 1024), Charsets.UTF_8),
+                            64 * 1024
+                        ).use { reader ->
+                            M3uPlaylistParser.parseStream(
+                                reader = reader,
+                                playlistId = playlistId,
+                                playlistName = resolvedName
+                            )
+                        }
+                    }
+                }
+                val parsed = parseRes.getOrElse { err ->
+                    onResult(Result.failure(err))
+                    return@launch
+                }
+                val parsedChannels = parsed.channels
+                if (parsedChannels.isEmpty()) {
+                    onResult(Result.failure(IllegalStateException("Bu M3U dosyasında oynatılabilir canlı kanal bulunamadı.")))
+                    return@launch
+                }
+                val saved = withContext(Dispatchers.IO) {
+                    repository.saveUserM3uPlaylist(
+                        playlist = UserM3uPlaylist(
+                            id = playlistId,
+                            name = resolvedName,
+                            sourceUrl = "",
+                            rawContent = "",
+                            channelCount = parsedChannels.size,
+                            enabled = true
+                        ),
+                        parsedChannels = parsedChannels
+                    )
+                }
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
                 syncManager.scheduleDebouncedAutoSync()
                 onResult(Result.success(saved))
@@ -1329,28 +1401,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val resolvedName = rawName.trim().ifBlank { "Kişisel M3U Listem" }
                 val playlistId = java.util.UUID.randomUUID().toString()
-                val parsedChannels = withContext(Dispatchers.Default) {
-                    M3uPlaylistParser.parse(
-                        rawText = trimmedContent,
-                        playlistId = playlistId,
-                        playlistName = resolvedName
-                    )
+                val parseRes = withContext(Dispatchers.Default) {
+                    runCatching {
+                        M3uPlaylistParser.parse(
+                            rawText = trimmedContent,
+                            playlistId = playlistId,
+                            playlistName = resolvedName
+                        )
+                    }
+                }
+                val parsedChannels = parseRes.getOrElse { err ->
+                    onResult(Result.failure(err))
+                    return@launch
                 }
                 if (parsedChannels.isEmpty()) {
                     onResult(Result.failure(IllegalStateException("Bu M3U içeriğinde oynatılabilir canlı kanal bulunamadı.")))
                     return@launch
                 }
-                val saved = repository.saveUserM3uPlaylist(
-                    playlist = UserM3uPlaylist(
-                        id = playlistId,
-                        name = resolvedName,
-                        sourceUrl = "",
-                        rawContent = trimmedContent,
-                        channelCount = parsedChannels.size,
-                        enabled = true
-                    ),
-                    parsedChannels = parsedChannels
-                )
+                val saved = withContext(Dispatchers.IO) {
+                    repository.saveUserM3uPlaylist(
+                        playlist = UserM3uPlaylist(
+                            id = playlistId,
+                            name = resolvedName,
+                            sourceUrl = "",
+                            rawContent = trimmedContent,
+                            channelCount = parsedChannels.size,
+                            enabled = true
+                        ),
+                        parsedChannels = parsedChannels
+                    )
+                }
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
                 syncManager.scheduleDebouncedAutoSync()
                 onResult(Result.success(saved))
@@ -1405,20 +1485,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshM3uPlaylistInternal(playlist: UserM3uPlaylist): Result<Int> {
-        val body = repository.fetchM3uPlaylistFromUrl(playlist.sourceUrl).getOrElse {
+        val parsed = repository.fetchAndParseM3uPlaylistFromUrl(
+            rawUrl = playlist.sourceUrl,
+            playlistId = playlist.id,
+            playlistName = playlist.name
+        ).getOrElse {
             return Result.failure(it)
         }
-        val parsed = M3uPlaylistParser.parse(
-            rawText = body,
-            playlistId = playlist.id,
-            playlistName = playlist.name,
-            sourceUrl = playlist.sourceUrl
-        )
-        if (parsed.isEmpty()) {
+        val channels = parsed.channels
+        if (channels.isEmpty()) {
             return Result.failure(IllegalStateException("M3U listesinde kanal bulunamadı."))
         }
-        repository.saveUserM3uPlaylist(playlist, parsed)
-        return Result.success(parsed.size)
+        withContext(Dispatchers.IO) {
+            repository.saveUserM3uPlaylist(playlist, channels)
+        }
+        return Result.success(channels.size)
     }
 
     fun toggleM3uPlaylistEnabled(playlistId: String, enabled: Boolean) {

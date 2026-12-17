@@ -1,22 +1,36 @@
 package com.example.falcontv.data.parser
 
 import com.example.falcontv.data.model.LiveTvChannel
+import java.io.BufferedReader
+import java.io.StringReader
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Locale
 
+data class M3uParseResult(
+    val channels: List<LiveTvChannel>,
+    val totalEntriesSeen: Int = channels.size,
+    val vodSkippedCount: Int = 0,
+    val wasCapped: Boolean = false
+)
+
 /**
- * Pure-Kotlin parser for personal M3U / M3U8 Live TV playlists.
+ * Pure-Kotlin streaming parser for personal M3U / M3U8 Live TV playlists (including large Xtream Codes `m3u_plus` lists).
  * Supports:
+ * - Streaming line-by-line parsing from [BufferedReader] without loading multi-megabyte files into a single [String]
  * - Standard `#EXTM3U` + `#EXTINF` attributes (`tvg-name`, `tvg-logo`, `group-title`, `tvg-id`)
  * - `#EXTGRP:` category fallback
  * - Custom headers via `#EXTVLCOPT:`, `#KODIPROP:inputstream.adaptive.stream_headers=...`,
  *   and Kodi/IPTV pipe-suffix (`https://.../stream.m3u8|User-Agent=...&Referer=...`)
  * - Single direct `.m3u8` / `.ts` / `.mpd` stream URLs pasted without `#EXTINF` headers
+ * - Smart live-TV prioritization when very large Xtream Codes playlists mix tens of thousands of VOD/Series items
  */
 object M3uPlaylistParser {
 
+    const val DEFAULT_MAX_CHANNELS = 25_000
+
     private val ATTR_REGEX = Regex("""([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
+    private val HEX_CHARS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 
     private val CATEGORY_ACCENT_PALETTE = longArrayOf(
         0xFF8B5CF6, // Violet
@@ -35,44 +49,36 @@ object M3uPlaylistParser {
         playlistName: String,
         sourceUrl: String = ""
     ): List<LiveTvChannel> {
-        val cleanedText = rawText.removePrefix("\uFEFF").trim()
-        if (cleanedText.isBlank()) return emptyList()
-
-        val lines = cleanedText.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toList()
-
-        // If the fetched response is itself an HLS media/master playlist (#EXT-X-STREAM-INF / #EXTINF:6.0,)
-        // rather than a channel list, treat the sourceUrl itself as a single direct live channel!
-        val looksLikeHlsMediaManifest = lines.any {
-            it.startsWith("#EXT-X-STREAM-INF", ignoreCase = true) ||
-                it.startsWith("#EXT-X-TARGETDURATION", ignoreCase = true) ||
-                it.startsWith("#EXT-X-MEDIA-SEQUENCE", ignoreCase = true)
+        if (rawText.isBlank()) return emptyList()
+        return BufferedReader(StringReader(rawText)).use { reader ->
+            parseStream(
+                reader = reader,
+                playlistId = playlistId,
+                playlistName = playlistName,
+                sourceUrl = sourceUrl
+            ).channels
         }
-        if (looksLikeHlsMediaManifest && sourceUrl.isNotBlank()) {
-            return listOf(
-                buildDirectUrlChannel(
-                    rawUrl = sourceUrl,
-                    playlistId = playlistId,
-                    playlistName = playlistName
-                )
-            )
-        }
+    }
 
-        // Single direct URL pasted as text
-        if (lines.size == 1 && isPlayableStreamUrl(lines.first())) {
-            return listOf(
-                buildDirectUrlChannel(
-                    rawUrl = lines.first(),
-                    playlistId = playlistId,
-                    playlistName = playlistName
-                )
-            )
-        }
-
-        val channels = ArrayList<LiveTvChannel>()
+    fun parseStream(
+        reader: BufferedReader,
+        playlistId: String,
+        playlistName: String,
+        sourceUrl: String = "",
+        maxChannels: Int = DEFAULT_MAX_CHANNELS
+    ): M3uParseResult {
+        val effectiveMax = maxChannels.coerceAtLeast(1)
+        val liveChannels = ArrayList<LiveTvChannel>()
+        val vodChannels = ArrayList<LiveTvChannel>()
         val seenUrls = HashSet<String>()
+        val sha256 = runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull()
+
+        var nonEmptyLineCount = 0
+        var firstNonEmptyLine = ""
+        var sawExtTag = false
+        var totalEntriesSeen = 0
+        var vodSkippedCount = 0
+        var wasCapped = false
 
         var pendingName = ""
         var pendingLogo = ""
@@ -92,36 +98,82 @@ object M3uPlaylistParser {
             pendingOrigin = null
         }
 
-        for (line in lines) {
+        while (true) {
+            val rawLine = reader.readLine() ?: break
+            var line = rawLine.trim()
+            if (nonEmptyLineCount == 0 && line.startsWith("\uFEFF")) {
+                line = line.removePrefix("\uFEFF").trim()
+            }
+            if (line.isEmpty()) continue
+            nonEmptyLineCount++
+
+            if (nonEmptyLineCount == 1) {
+                firstNonEmptyLine = line
+                val lowerFirst = line.lowercase(Locale.ROOT)
+                if (lowerFirst.startsWith("<!doctype") ||
+                    lowerFirst.startsWith("<html") ||
+                    lowerFirst.startsWith("<head") ||
+                    lowerFirst.startsWith("<?xml") ||
+                    (lowerFirst.startsWith("{") && (lowerFirst.contains("\"user_info\"") || lowerFirst.contains("\"error\"")))
+                ) {
+                    throw IllegalStateException(
+                        "Sunucu M3U listesi yerine web sayfası veya hata yanıtı döndürdü. Adresi ve hesap bilgilerinizi kontrol edin."
+                    )
+                }
+            }
+
+            // Detect direct HLS media/master manifests within the first 25 lines
+            if (nonEmptyLineCount <= 25 &&
+                (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true) ||
+                    line.startsWith("#EXT-X-TARGETDURATION", ignoreCase = true) ||
+                    line.startsWith("#EXT-X-MEDIA-SEQUENCE", ignoreCase = true))
+            ) {
+                if (sourceUrl.isNotBlank()) {
+                    val direct = buildDirectUrlChannel(
+                        rawUrl = sourceUrl,
+                        playlistId = playlistId,
+                        playlistName = playlistName,
+                        sha256 = sha256
+                    )
+                    return M3uParseResult(channels = listOf(direct), totalEntriesSeen = 1)
+                }
+                return M3uParseResult(channels = emptyList())
+            }
+
             when {
-                line.startsWith("#EXTM3U", ignoreCase = true) -> Unit
+                line.startsWith("#EXTM3U", ignoreCase = true) -> {
+                    sawExtTag = true
+                }
 
                 line.startsWith("#EXTINF", ignoreCase = true) -> {
-                    // Start a fresh entry on every #EXTINF
+                    sawExtTag = true
                     resetPending()
                     val commaIdx = findDisplayNameCommaIndex(line)
                     val metaPart = if (commaIdx >= 0) line.substring(0, commaIdx) else line
                     val trailingName = if (commaIdx >= 0) line.substring(commaIdx + 1).trim() else ""
 
                     var attrTvgName = ""
-                    ATTR_REGEX.findAll(metaPart).forEach { match ->
-                        val key = match.groupValues[1].lowercase(Locale.ROOT)
-                        val value = match.groupValues[2]
-                            .ifEmpty { match.groupValues[3] }
-                            .ifEmpty { match.groupValues[4] }
-                            .trim()
-                        when (key) {
-                            "tvg-logo", "logo" -> if (value.isNotBlank()) pendingLogo = value
-                            "group-title", "group" -> if (value.isNotBlank()) pendingGroup = value
-                            "tvg-name" -> if (value.isNotBlank()) attrTvgName = value
-                            "http-user-agent", "user-agent" -> if (value.isNotBlank()) pendingUserAgent = value
-                            "http-referrer", "http-referer", "referer", "referrer" -> if (value.isNotBlank()) pendingReferer = value
+                    if (metaPart.indexOf('=') >= 0) {
+                        ATTR_REGEX.findAll(metaPart).forEach { match ->
+                            val key = match.groupValues[1].lowercase(Locale.ROOT)
+                            val value = match.groupValues[2]
+                                .ifEmpty { match.groupValues[3] }
+                                .ifEmpty { match.groupValues[4] }
+                                .trim()
+                            when (key) {
+                                "tvg-logo", "logo" -> if (value.isNotBlank()) pendingLogo = value
+                                "group-title", "group" -> if (value.isNotBlank()) pendingGroup = value
+                                "tvg-name" -> if (value.isNotBlank()) attrTvgName = value
+                                "http-user-agent", "user-agent" -> if (value.isNotBlank()) pendingUserAgent = value
+                                "http-referrer", "http-referer", "referer", "referrer" -> if (value.isNotBlank()) pendingReferer = value
+                            }
                         }
                     }
                     pendingName = trailingName.ifBlank { attrTvgName }
                 }
 
                 line.startsWith("#EXTGRP:", ignoreCase = true) -> {
+                    sawExtTag = true
                     val grp = line.substringAfter(':').trim()
                     if (grp.isNotBlank() && pendingGroup.isBlank()) {
                         pendingGroup = grp
@@ -129,6 +181,7 @@ object M3uPlaylistParser {
                 }
 
                 line.startsWith("#EXTVLCOPT:", ignoreCase = true) -> {
+                    sawExtTag = true
                     val opt = line.substringAfter(':').trim()
                     val eqIdx = opt.indexOf('=')
                     if (eqIdx > 0) {
@@ -145,6 +198,7 @@ object M3uPlaylistParser {
                 }
 
                 line.startsWith("#KODIPROP:", ignoreCase = true) -> {
+                    sawExtTag = true
                     val prop = line.substringAfter(':').trim()
                     val eqIdx = prop.indexOf('=')
                     if (eqIdx > 0) {
@@ -166,20 +220,40 @@ object M3uPlaylistParser {
 
                 isPlayableStreamUrl(line) -> {
                     val (cleanUrl, pipeHeaders, pipeUa, pipeRef, pipeOrigin) = splitPipeHeaders(line)
-                    if (cleanUrl.isNotBlank() && seenUrls.add(cleanUrl)) {
-                        val mergedHeaders = LinkedHashMap<String, String>()
-                        mergedHeaders.putAll(pendingHeaders)
-                        mergedHeaders.putAll(pipeHeaders)
+                    if (cleanUrl.isNotBlank()) {
+                        val isVod = isVodOrSeriesStreamUrl(cleanUrl)
+                        // Fast-skip excess VOD entries once we already have plenty of channels so huge Xtream lists stay light
+                        val canAcceptVod = liveChannels.size < effectiveMax &&
+                            (liveChannels.size + vodChannels.size) < effectiveMax
+                        val canAcceptLive = liveChannels.size < effectiveMax
 
-                        val finalUa = pipeUa ?: pendingUserAgent
-                        val finalRef = pipeRef ?: pendingReferer
-                        val finalOrigin = pipeOrigin ?: pendingOrigin
-                        val finalCategory = normalizeCategory(pendingGroup, playlistName)
-                        val finalName = pendingName.ifBlank { deriveChannelNameFromUrl(cleanUrl, channels.size + 1) }
+                        if (isVod && !canAcceptVod) {
+                            totalEntriesSeen++
+                            vodSkippedCount++
+                            wasCapped = true
+                        } else if (!isVod && !canAcceptLive) {
+                            totalEntriesSeen++
+                            wasCapped = true
+                        } else if (seenUrls.add(cleanUrl)) {
+                            totalEntriesSeen++
+                            val mergedHeaders = if (pendingHeaders.isEmpty() && pipeHeaders.isEmpty()) {
+                                emptyMap()
+                            } else {
+                                LinkedHashMap<String, String>(pendingHeaders.size + pipeHeaders.size).apply {
+                                    putAll(pendingHeaders)
+                                    putAll(pipeHeaders)
+                                }
+                            }
 
-                        channels.add(
-                            LiveTvChannel(
-                                id = buildStableChannelId(playlistId, cleanUrl, channels.size),
+                            val finalUa = pipeUa ?: pendingUserAgent
+                            val finalRef = pipeRef ?: pendingReferer
+                            val finalOrigin = pipeOrigin ?: pendingOrigin
+                            val finalCategory = normalizeCategory(pendingGroup, playlistName)
+                            val indexForName = liveChannels.size + vodChannels.size + 1
+                            val finalName = pendingName.ifBlank { deriveChannelNameFromUrl(cleanUrl, indexForName) }
+
+                            val channel = LiveTvChannel(
+                                id = buildStableChannelId(playlistId, cleanUrl, indexForName - 1, sha256),
                                 name = finalName,
                                 category = finalCategory,
                                 logoUrl = pendingLogo,
@@ -192,14 +266,61 @@ object M3uPlaylistParser {
                                 playlistId = playlistId,
                                 playlistName = playlistName
                             )
-                        )
+
+                            if (isVod) {
+                                vodChannels.add(channel)
+                            } else {
+                                liveChannels.add(channel)
+                            }
+                        }
                     }
                     resetPending()
                 }
             }
         }
 
-        return channels
+        // Single direct URL pasted as text without any #EXT headers
+        if (nonEmptyLineCount == 1 && !sawExtTag && isPlayableStreamUrl(firstNonEmptyLine)) {
+            val direct = buildDirectUrlChannel(
+                rawUrl = firstNonEmptyLine,
+                playlistId = playlistId,
+                playlistName = playlistName,
+                sha256 = sha256
+            )
+            return M3uParseResult(channels = listOf(direct), totalEntriesSeen = 1)
+        }
+
+        val combined = when {
+            vodChannels.isEmpty() -> liveChannels
+            liveChannels.isEmpty() -> vodChannels
+            else -> {
+                val remaining = (effectiveMax - liveChannels.size).coerceAtLeast(0)
+                if (remaining <= 0) {
+                    vodSkippedCount += vodChannels.size
+                    wasCapped = true
+                    liveChannels
+                } else {
+                    val keptVod = if (vodChannels.size > remaining) {
+                        vodSkippedCount += (vodChannels.size - remaining)
+                        wasCapped = true
+                        vodChannels.subList(0, remaining)
+                    } else {
+                        vodChannels
+                    }
+                    ArrayList<LiveTvChannel>(liveChannels.size + keptVod.size).apply {
+                        addAll(liveChannels)
+                        addAll(keptVod)
+                    }
+                }
+            }
+        }
+
+        return M3uParseResult(
+            channels = combined,
+            totalEntriesSeen = totalEntriesSeen,
+            vodSkippedCount = vodSkippedCount,
+            wasCapped = wasCapped
+        )
     }
 
     fun isPlayableStreamUrl(line: String): Boolean {
@@ -210,6 +331,15 @@ object M3uPlaylistParser {
             lower.startsWith("rtsp://")
     }
 
+    internal fun isVodOrSeriesStreamUrl(url: String): Boolean {
+        val lower = url.lowercase(Locale.ROOT)
+        val path = lower.substringBefore('?').substringBefore('#')
+        if (path.contains("/movie/") || path.contains("/series/") || path.contains("/vod/")) {
+            return true
+        }
+        return path.endsWith(".mkv") || path.endsWith(".avi") || path.endsWith(".mov") || path.endsWith(".wmv")
+    }
+
     fun derivePlaylistNameFromUrl(rawUrl: String): String {
         val cleaned = rawUrl.trim().substringBefore('?').substringBefore('|').trimEnd('/')
         val lastSeg = cleaned.substringAfterLast('/', "")
@@ -218,23 +348,34 @@ object M3uPlaylistParser {
             .replace('_', ' ')
             .replace('-', ' ')
             .trim()
-        if (lastSeg.isNotBlank() && !lastSeg.equals("playlist", ignoreCase = true) && !lastSeg.equals("index", ignoreCase = true)) {
+        val isGenericScript = lastSeg.equals("playlist", ignoreCase = true) ||
+            lastSeg.equals("index", ignoreCase = true) ||
+            lastSeg.equals("get.php", ignoreCase = true) ||
+            lastSeg.equals("playlist.php", ignoreCase = true) ||
+            lastSeg.equals("player api.php", ignoreCase = true) ||
+            lastSeg.endsWith(".php", ignoreCase = true)
+        if (lastSeg.isNotBlank() && !isGenericScript) {
             return lastSeg.replaceFirstChar { it.titlecase(Locale.getDefault()) }.take(32)
         }
-        val host = cleaned.removePrefix("https://").removePrefix("http://").substringBefore('/').removePrefix("www.")
+        val host = cleaned.removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore(':')
+            .removePrefix("www.")
         return host.ifBlank { "M3U Listem" }.take(32)
     }
 
     private fun buildDirectUrlChannel(
         rawUrl: String,
         playlistId: String,
-        playlistName: String
+        playlistName: String,
+        sha256: MessageDigest? = null
     ): LiveTvChannel {
         val (cleanUrl, headers, ua, ref, origin) = splitPipeHeaders(rawUrl)
         val displayName = playlistName.ifBlank { deriveChannelNameFromUrl(cleanUrl, 1) }
         val category = "M3U Listelerim"
         return LiveTvChannel(
-            id = buildStableChannelId(playlistId, cleanUrl, 0),
+            id = buildStableChannelId(playlistId, cleanUrl, 0, sha256),
             name = displayName,
             category = category,
             logoUrl = "",
@@ -343,12 +484,23 @@ object M3uPlaylistParser {
         }
     }
 
-    private fun buildStableChannelId(playlistId: String, streamUrl: String, index: Int): String {
+    private fun buildStableChannelId(
+        playlistId: String,
+        streamUrl: String,
+        index: Int,
+        sha256: MessageDigest?
+    ): String {
         val hash = runCatching {
-            val md = MessageDigest.getInstance("SHA-256")
-            md.digest("$playlistId|$streamUrl".toByteArray(Charsets.UTF_8))
-                .take(6)
-                .joinToString("") { "%02x".format(it) }
+            val md = sha256 ?: MessageDigest.getInstance("SHA-256")
+            md.reset()
+            val digest = md.digest("$playlistId|$streamUrl".toByteArray(Charsets.UTF_8))
+            val chars = CharArray(12)
+            for (i in 0 until 6) {
+                val b = digest[i].toInt() and 0xFF
+                chars[i * 2] = HEX_CHARS[b ushr 4]
+                chars[i * 2 + 1] = HEX_CHARS[b and 0x0F]
+            }
+            String(chars)
         }.getOrDefault(index.toString())
         return "m3u_${playlistId.take(8)}_$hash"
     }

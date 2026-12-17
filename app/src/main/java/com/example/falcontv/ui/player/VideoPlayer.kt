@@ -603,17 +603,30 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                val parsedAudios = rawAudioEntries.mapIndexed { idx, (group, trackIndex, format) ->
+                val rawAudioLabels = rawAudioEntries.mapIndexed { idx, (_, _, format) ->
+                    formatAudioTrackLabel(
+                        format = format,
+                        trackIndex = idx,
+                        totalTracks = rawAudioEntries.size,
+                        audioTrackHints = itemForMeta.audioTrackHints,
+                        activeSourceLang = activeSourceLang
+                    )
+                }
+                val labelTotals = rawAudioLabels.groupingBy { it }.eachCount()
+                val labelSeen = HashMap<String, Int>()
+                val parsedAudios = rawAudioEntries.mapIndexed { idx, (group, trackIndex, _) ->
+                    val baseLabel = rawAudioLabels[idx]
+                    val finalLabel = if ((labelTotals[baseLabel] ?: 0) > 1) {
+                        val n = (labelSeen[baseLabel] ?: 0) + 1
+                        labelSeen[baseLabel] = n
+                        "$baseLabel ($n)"
+                    } else {
+                        baseLabel
+                    }
                     AudioTrackUi(
                         group = group,
                         trackIndex = trackIndex,
-                        label = formatAudioTrackLabel(
-                            format = format,
-                            trackIndex = idx,
-                            totalTracks = rawAudioEntries.size,
-                            audioTrackHints = itemForMeta.audioTrackHints,
-                            activeSourceLang = activeSourceLang
-                        ),
+                        label = finalLabel,
                         isSelected = group.isTrackSelected(trackIndex)
                     )
                 }

@@ -239,18 +239,23 @@ fun LiveTvTabContent(
     onRefreshRemoteM3u: () -> Unit = {}
 ) {
     val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
-    val filteredChannels = remember(channels, selectedCategory, normSearch) {
-        channels.filter { channel ->
+    val indexedChannels = remember(channels) {
+        channels.map { ch ->
+            ch to ProviderContentMatcher.normalizeForFilter("${ch.name} ${ch.category} ${ch.playlistName}")
+        }
+    }
+    val filteredChannels = remember(indexedChannels, selectedCategory, normSearch) {
+        indexedChannels.mapNotNull { (channel, searchBlob) ->
             val matchesCategory = when (selectedCategory) {
                 "Tümü" -> true
                 DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY -> channel.playlistId.isNotBlank()
                 else -> channel.category.equals(selectedCategory, ignoreCase = true)
             }
-            val matchesQuery = normSearch.isBlank() ||
-                ProviderContentMatcher.normalizeForFilter(channel.name).contains(normSearch) ||
-                ProviderContentMatcher.normalizeForFilter(channel.category).contains(normSearch) ||
-                ProviderContentMatcher.normalizeForFilter(channel.playlistName).contains(normSearch)
-            matchesCategory && matchesQuery
+            if (matchesCategory && (normSearch.isBlank() || searchBlob.contains(normSearch))) {
+                channel
+            } else {
+                null
+            }
         }
     }
 

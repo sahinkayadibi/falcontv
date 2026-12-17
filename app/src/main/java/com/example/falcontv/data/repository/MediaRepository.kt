@@ -22,6 +22,7 @@ import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
+import com.example.falcontv.data.parser.M3uParseResult
 import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.sync.SyncSnapshot
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
@@ -40,11 +41,20 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
+import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 private data class CfCredentials(
     val cookie: String,
@@ -470,6 +480,25 @@ class MediaRepository(
         }
         .build()
 
+    /**
+     * Dedicated OkHttp client for large IPTV / Xtream Codes (`type=m3u_plus`) playlists.
+     * Large providers dynamically generate 20–150 MB playlists on the fly and regularly take 20–90 seconds
+     * before finishing delivery; keeping this isolated avoids interfering with normal scraping timeouts
+     * and avoids attaching unrelated Cloudflare cookies/UAs to IPTV requests.
+     */
+    private val m3uClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(ResilientDns)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(180, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     // --- REPOSITORY / PLAYLIST SAVING ---
 
     fun getSavedJsonUrl(): String {
@@ -879,7 +908,14 @@ class MediaRepository(
         parsedChannels: List<LiveTvChannel>
     ): UserM3uPlaylist = synchronized(syncStorageLock) {
         val now = System.currentTimeMillis()
+        // Never persist huge raw M3U text (> 150 KB) into SharedPreferences; parsed channels live in file cache
+        val safeRawContent = when {
+            playlist.isRemoteUrl -> ""
+            playlist.rawContent.length > 150_000 -> ""
+            else -> playlist.rawContent
+        }
         val finalPlaylist = playlist.copy(
+            rawContent = safeRawContent,
             channelCount = parsedChannels.size,
             lastUpdatedAt = now
         )
@@ -935,22 +971,77 @@ class MediaRepository(
             .remove("user_m3u_channels_${playlistId}")
             .putLong("sync_local_updated_at_v1", now)
             .apply()
+
+        runCatching { m3uCacheFileFor(playlistId).delete() }
+    }
+
+    private fun m3uCacheFileFor(playlistId: String): File {
+        val dir = File(appContext.filesDir, "m3u_cache")
+        if (!dir.exists()) dir.mkdirs()
+        val safeName = playlistId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifBlank { "default" }
+        return File(dir, "$safeName.json.gz")
     }
 
     fun getCachedM3uChannels(playlistId: String): List<LiveTvChannel> {
-        val json = prefs.getString("user_m3u_channels_${playlistId}", null) ?: return emptyList()
-        return try {
-            val type = object : TypeToken<List<LiveTvChannel>>() {}.type
+        val cacheFile = m3uCacheFileFor(playlistId)
+        val type = object : TypeToken<List<LiveTvChannel>>() {}.type
+        if (cacheFile.exists() && cacheFile.length() > 0L) {
+            val fromDisk = runCatching {
+                BufferedReader(
+                    InputStreamReader(
+                        GZIPInputStream(cacheFile.inputStream().buffered(32 * 1024)),
+                        Charsets.UTF_8
+                    ),
+                    32 * 1024
+                ).use { reader ->
+                    gson.fromJson<List<LiveTvChannel>>(reader, type) ?: emptyList()
+                }
+            }.getOrNull()
+            if (fromDisk != null) return fromDisk
+        }
+
+        // Migrate legacy SharedPreferences cache to compressed file cache automatically
+        val legacyKey = "user_m3u_channels_${playlistId}"
+        val json = prefs.getString(legacyKey, null) ?: return emptyList()
+        val migrated = try {
             gson.fromJson<List<LiveTvChannel>>(json, type) ?: emptyList()
         } catch (_: Exception) {
             emptyList()
         }
+        if (migrated.isNotEmpty()) {
+            saveCachedM3uChannels(playlistId, migrated)
+        } else {
+            prefs.edit().remove(legacyKey).apply()
+        }
+        return migrated
     }
 
     fun saveCachedM3uChannels(playlistId: String, channels: List<LiveTvChannel>) {
-        prefs.edit()
-            .putString("user_m3u_channels_${playlistId}", gson.toJson(channels))
-            .apply()
+        val targetFile = m3uCacheFileFor(playlistId)
+        val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        runCatching {
+            BufferedWriter(
+                OutputStreamWriter(
+                    GZIPOutputStream(tempFile.outputStream().buffered(32 * 1024)),
+                    Charsets.UTF_8
+                ),
+                32 * 1024
+            ).use { writer ->
+                gson.toJson(channels, writer)
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+        }.onFailure {
+            runCatching { tempFile.delete() }
+        }
+        // Clean up legacy SharedPreferences key so falcontv_prefs.xml never bloats
+        val legacyKey = "user_m3u_channels_${playlistId}"
+        if (prefs.contains(legacyKey)) {
+            prefs.edit().remove(legacyKey).apply()
+        }
     }
 
     fun getAllEnabledM3uChannels(): List<LiveTvChannel> {
@@ -971,6 +1062,73 @@ class MediaRepository(
         return result
     }
 
+    suspend fun fetchAndParseM3uPlaylistFromUrl(
+        rawUrl: String,
+        playlistId: String,
+        playlistName: String
+    ): Result<M3uParseResult> = withContext(Dispatchers.IO) {
+        val trimmed = rawUrl.trim()
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val parsedUrl = withScheme.toHttpUrlOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("Geçerli bir M3U / M3U8 URL adresi girin."))
+
+        val userAgents = listOf(
+            "VLC/3.0.20 LibVLC/3.0.20",
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+        )
+
+        var lastError: Throwable? = null
+        for ((attemptIdx, ua) in userAgents.withIndex()) {
+            val req = Request.Builder()
+                .url(parsedUrl)
+                .header("User-Agent", ua)
+                .header("Accept", "*/*")
+                .build()
+
+            val attempt = runCatching {
+                m3uClient.executeCancellable(req).use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw M3uHttpStatusException(resp.code)
+                    }
+                    val body = resp.body
+                        ?: throw IllegalStateException("M3U listesi boş döndü.")
+                    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    BufferedReader(
+                        InputStreamReader(body.byteStream().buffered(64 * 1024), charset),
+                        64 * 1024
+                    ).use { reader ->
+                        M3uPlaylistParser.parseStream(
+                            reader = reader,
+                            playlistId = playlistId,
+                            playlistName = playlistName,
+                            sourceUrl = parsedUrl.toString()
+                        )
+                    }
+                }
+            }
+            if (attempt.isSuccess) {
+                return@withContext attempt
+            }
+            val err = attempt.exceptionOrNull()
+            lastError = err
+            // Retry with browser User-Agent only if server explicitly blocked the IPTV User-Agent
+            val retryWithAlternateUa = err is M3uHttpStatusException &&
+                err.code in setOf(403, 406, 451) &&
+                attemptIdx < userAgents.lastIndex
+            if (!retryWithAlternateUa) {
+                break
+            }
+        }
+
+        Result.failure(Exception(formatM3uFetchError(lastError)))
+    }
+
     suspend fun fetchM3uPlaylistFromUrl(rawUrl: String): Result<String> = withContext(Dispatchers.IO) {
         val trimmed = rawUrl.trim()
         val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
@@ -985,14 +1143,14 @@ class MediaRepository(
 
         val req = Request.Builder()
             .url(parsedUrl)
-            .header("User-Agent", "FalconTV/5.5 (Android; IPTV)")
+            .header("User-Agent", "VLC/3.0.20 LibVLC/3.0.20")
             .header("Accept", "*/*")
             .build()
 
         runCatching {
-            client.executeCancellable(req).use { resp ->
+            m3uClient.executeCancellable(req).use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException("M3U adresi indirilemedi (HTTP ${resp.code}).")
+                    throw M3uHttpStatusException(resp.code)
                 }
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) {
@@ -1000,6 +1158,28 @@ class MediaRepository(
                 }
                 body
             }
+        }.recoverCatching { err ->
+            throw Exception(formatM3uFetchError(err), err)
+        }
+    }
+
+    private class M3uHttpStatusException(val code: Int) :
+        IllegalStateException("M3U adresi indirilemedi (HTTP $code).")
+
+    private fun formatM3uFetchError(err: Throwable?): String {
+        return when (err) {
+            is SocketTimeoutException ->
+                "Sunucu çok geç yanıt verdi (zaman aşımı). Büyük IPTV sunucuları yoğun olabilir; birkaç saniye sonra tekrar deneyin."
+            is UnknownHostException ->
+                "M3U sunucu adresi çözümlenemedi. Bağlantı adresini ve internet bağlantınızı kontrol edin."
+            is ConnectException ->
+                "M3U sunucusuna bağlanılamadı. Sunucu kapalı veya erişilemiyor olabilir."
+            is M3uHttpStatusException -> when (err.code) {
+                401, 403 -> "M3U sunucusu erişimi reddetti (HTTP ${err.code}). Kullanıcı adı, şifre veya abonelik durumunu kontrol edin."
+                404 -> "M3U listesi bu adreste bulunamadı (HTTP 404)."
+                else -> "M3U adresi indirilemedi (HTTP ${err.code})."
+            }
+            else -> err?.message?.takeIf { it.isNotBlank() } ?: "M3U listesi indirilemedi."
         }
     }
 
@@ -2027,18 +2207,21 @@ class MediaRepository(
         )
     }
 
-    private fun isDirectPlayableStreamUrl(url: String): Boolean {
-        return url.contains(".m3u8", ignoreCase = true) ||
-            url.contains("/m3u8", ignoreCase = true) ||
-            url.contains("/m8/", ignoreCase = true) ||
-            url.contains(".mp4", ignoreCase = true) ||
-            url.contains("master.txt", ignoreCase = true) ||
-            url.contains("junior.txt", ignoreCase = true) ||
-            url.contains("/hls/", ignoreCase = true) ||
-            url.contains("/hls2/", ignoreCase = true) ||
-            url.contains("sibnet.ru", ignoreCase = true) ||
-            url.contains("/embed/sheila/", ignoreCase = true) ||
-            (url.contains("vixolity", ignoreCase = true) && url.contains("/vs/", ignoreCase = true))
+    internal companion object {
+        fun isDirectPlayableStreamUrl(url: String): Boolean {
+            return url.contains(".m3u8", ignoreCase = true) ||
+                url.contains("/m3u8", ignoreCase = true) ||
+                url.contains("/m8/", ignoreCase = true) ||
+                url.contains(".mp4", ignoreCase = true) ||
+                url.contains("master.txt", ignoreCase = true) ||
+                url.contains("junior.txt", ignoreCase = true) ||
+                url.contains("/hls/", ignoreCase = true) ||
+                url.contains("/hls2/", ignoreCase = true) ||
+                url.contains("/api/stream.php", ignoreCase = true) ||
+                url.contains("sibnet.ru", ignoreCase = true) ||
+                url.contains("/embed/sheila/", ignoreCase = true) ||
+                (url.contains("vixolity", ignoreCase = true) && url.contains("/vs/", ignoreCase = true))
+        }
     }
 
     fun getDefaultSiteProviders(): List<SiteProvider> {

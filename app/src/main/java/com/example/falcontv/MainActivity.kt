@@ -504,6 +504,9 @@ fun FalconTvApp(
                 onAddFromUrl = { name, url, onDone ->
                     viewModel.addM3uPlaylistFromUrl(name, url, onDone)
                 },
+                onAddFromUri = { name, uri, fallbackFileName, onDone ->
+                    viewModel.addM3uPlaylistFromUri(name, uri, fallbackFileName, onDone)
+                },
                 onAddFromContent = { name, content, onDone ->
                     viewModel.addM3uPlaylistFromContent(name, content, onDone)
                 },
