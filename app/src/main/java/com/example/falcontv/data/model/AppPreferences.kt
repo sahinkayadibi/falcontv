@@ -204,6 +204,65 @@ data class PlaybackSettings(
             subtitleEdgeStyle = defaults.subtitleEdgeStyle
         )
     }
+
+    companion object {
+        /**
+         * Alan alan (field-by-field) tolerant ayrıştırma.
+         * Sürüm güncellemesinde eklenen / yeniden adlandırılan / bozuk tek bir alan yüzünden
+         * tüm ayarların (özellikle harici altyazı stilinin) varsayılana dönmesini engeller.
+         * Ayrıştırılamayan JSON için null döner.
+         */
+        fun fromJsonLenient(json: String?): PlaybackSettings? {
+            if (json.isNullOrBlank()) return null
+            val obj = try {
+                com.google.gson.JsonParser.parseString(json).takeIf { it.isJsonObject }?.asJsonObject
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            val d = PlaybackSettings()
+
+            fun str(name: String): String? = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asString
+            } catch (_: Exception) {
+                null
+            }
+            fun bool(name: String, def: Boolean): Boolean = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asBoolean ?: def
+            } catch (_: Exception) {
+                def
+            }
+            fun float(name: String, def: Float): Float = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asFloat ?: def
+            } catch (_: Exception) {
+                def
+            }
+            fun long(name: String, def: Long): Long = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asLong ?: def
+            } catch (_: Exception) {
+                def
+            }
+            fun <E : Enum<E>> enumOf(name: String, values: Array<E>, def: E): E {
+                val raw = str(name) ?: return def
+                return values.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: def
+            }
+
+            return PlaybackSettings(
+                sourceSelectionMode = enumOf("sourceSelectionMode", SourceSelectionMode.values(), d.sourceSelectionMode),
+                lastUsedProviderName = str("lastUsedProviderName") ?: d.lastUsedProviderName,
+                autoPlayNextEpisode = bool("autoPlayNextEpisode", d.autoPlayNextEpisode),
+                skipIntrosAndCredits = bool("skipIntrosAndCredits", d.skipIntrosAndCredits),
+                videoQuality = enumOf("videoQuality", VideoQualityPreference.values(), d.videoQuality),
+                preferredAudioLanguage = enumOf("preferredAudioLanguage", AudioLanguagePreference.values(), d.preferredAudioLanguage),
+                preferredSubtitleLanguage = enumOf("preferredSubtitleLanguage", SubtitleLanguagePreference.values(), d.preferredSubtitleLanguage),
+                subtitleTextSizeScale = float("subtitleTextSizeScale", d.subtitleTextSizeScale),
+                subtitleFontFamily = enumOf("subtitleFontFamily", SubtitleFontFamily.values(), d.subtitleFontFamily),
+                subtitleBold = bool("subtitleBold", d.subtitleBold),
+                subtitleTextColorHex = long("subtitleTextColorHex", d.subtitleTextColorHex),
+                subtitleBackgroundStyle = enumOf("subtitleBackgroundStyle", SubtitleBackgroundStyle.values(), d.subtitleBackgroundStyle),
+                subtitleEdgeStyle = enumOf("subtitleEdgeStyle", SubtitleEdgeStyle.values(), d.subtitleEdgeStyle)
+            ).normalized()
+        }
+    }
 }
 
 object HiddenContentHelper {

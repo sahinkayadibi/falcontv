@@ -260,9 +260,26 @@ fun HomeScreen(
     val focusManager = LocalFocusManager.current
     val drawerFirstItemFocusRequester = remember { FocusRequester() }
     val menuButtonFocusRequester = remember { FocusRequester() }
+    val activeContentFocusRequester = remember { FocusRequester() }
+    val bottomNavFocusRequester = remember { FocusRequester() }
     var isMenuButtonFocused by remember { mutableStateOf(false) }
     var isSearchFieldFocused by remember { mutableStateOf(false) }
     var wasDrawerOpen by remember { mutableStateOf(false) }
+
+    fun focusActiveMiddleContent(): Boolean {
+        if (activeContentFocusRequester.safeRequestFocus()) return true
+        return focusManager.moveFocus(FocusDirection.Down)
+    }
+
+    // TV'de ilk açılışta veya alt sekme değiştiğinde odağı otomatik olarak orta içeriğe ver
+    LaunchedEffect(activeBottomTab, isMyListView, isTv) {
+        if (isTv && !drawerState.isOpen) {
+            repeat(6) { attempt ->
+                delay(if (attempt == 0) 90L else 60L)
+                if (activeContentFocusRequester.safeRequestFocus()) return@LaunchedEffect
+            }
+        }
+    }
 
     // Kumandanın Menü tuşuna (KEYCODE_MENU) basıldığında sol menüyü aç / kapat
     LaunchedEffect(menuKeyToggleCount) {
@@ -275,7 +292,7 @@ fun HomeScreen(
         }
     }
 
-    // Sol menü açılınca kumanda odağını menü içine al, kapanınca üst menü tuşuna döndür
+    // Sol menü açılınca kumanda odağını menü içine al, kapanınca orta içeriğe (veya menü tuşuna) döndür
     LaunchedEffect(drawerState.currentValue, drawerState.isAnimationRunning) {
         if (drawerState.isOpen && !drawerState.isAnimationRunning) {
             wasDrawerOpen = true
@@ -284,7 +301,9 @@ fun HomeScreen(
         } else if (!drawerState.isOpen && !drawerState.isAnimationRunning && wasDrawerOpen) {
             wasDrawerOpen = false
             delay(100)
-            runCatching { menuButtonFocusRequester.requestFocus() }
+            if (!activeContentFocusRequester.safeRequestFocus()) {
+                runCatching { menuButtonFocusRequester.requestFocus() }
+            }
         }
     }
 
@@ -842,18 +861,27 @@ fun HomeScreen(
                     },
                     menuButtonFocusRequester = menuButtonFocusRequester,
                     onMenuFocusChanged = { isMenuButtonFocused = it },
-                    onSearchFocusChanged = { isSearchFieldFocused = it }
+                    onSearchFocusChanged = { isSearchFieldFocused = it },
+                    onMoveDownToContent = { focusActiveMiddleContent() }
                 )
             },
             bottomBar = {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 4.dp,
-                    modifier = Modifier.tvSafeOverscanPadding(
-                        isTv = isTv,
-                        horizontal = 16.dp,
-                        vertical = 4.dp
-                    )
+                    modifier = Modifier
+                        .tvSafeOverscanPadding(
+                            isTv = isTv,
+                            horizontal = 16.dp,
+                            vertical = 4.dp
+                        )
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionUp) {
+                                focusActiveMiddleContent()
+                            } else {
+                                false
+                            }
+                        }
                 ) {
                     val navItems = listOf(
                         Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
@@ -862,8 +890,9 @@ fun HomeScreen(
                         Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
                         Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps)
                     )
-                    navItems.forEach { (tab, label, icon) ->
+                    navItems.forEachIndexed { idx, (tab, label, icon) ->
                         val isSelected = !isMyListView && activeBottomTab == tab
+                        val attachBottomRequester = isSelected || (isMyListView && idx == 0)
                         NavigationBarItem(
                             selected = isSelected,
                             onClick = { viewModel.selectBottomTab(tab) },
@@ -888,7 +917,13 @@ fun HomeScreen(
                                 indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            ),
+                            modifier = Modifier
+                                .then(
+                                    if (attachBottomRequester) Modifier.focusRequester(bottomNavFocusRequester)
+                                    else Modifier
+                                )
+                                .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
                         )
                     }
                 }
@@ -996,7 +1031,14 @@ fun HomeScreen(
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 4.dp)
+                                .onPreviewKeyEvent { ev ->
+                                    if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
+                                        menuButtonFocusRequester.safeRequestFocus()
+                                    } else {
+                                        false
+                                    }
+                                },
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -1009,7 +1051,9 @@ fun HomeScreen(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = Color.White
                                     ),
-                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                                    modifier = Modifier
+                                        .focusRequester(activeContentFocusRequester)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 )
                             }
                             item(key = "mylist_favorites") {
@@ -1150,7 +1194,10 @@ fun HomeScreen(
                             onSelectGenre = { viewModel.selectMovieGenre(it) },
                             onRetry = { viewModel.loadMoviesForGenre(selectedMovieGenreId) },
                             onContentItemSelected = onContentItemSelected,
-                            onToggleFavorite = onToggleFavorite
+                            onToggleFavorite = onToggleFavorite,
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.SERIES && searchQuery.isBlank()) {
                         GenrePosterTabContent(
@@ -1163,7 +1210,10 @@ fun HomeScreen(
                             onSelectGenre = { viewModel.selectSeriesGenre(it) },
                             onRetry = { viewModel.loadSeriesForGenre(selectedSeriesGenreId) },
                             onContentItemSelected = onContentItemSelected,
-                            onToggleFavorite = onToggleFavorite
+                            onToggleFavorite = onToggleFavorite,
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.LIVE_TV) {
                         LiveTvTabContent(
@@ -1187,7 +1237,10 @@ fun HomeScreen(
                             onMoveCategory = { fromCat, toCat -> viewModel.moveLiveTvCategory(fromCat, toCat) },
                             onCommitCategoryOrder = { viewModel.commitLiveTvCategoryOrder() },
                             onMoveChannel = { fromId, toId -> viewModel.moveLiveTvChannel(fromId, toId) },
-                            onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) }
+                            onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) },
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
                         PlatformsTabContent(
@@ -1203,7 +1256,10 @@ fun HomeScreen(
                             onSelectPlatform = { viewModel.selectPlatform(it) },
                             onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
                             onContentItemSelected = onContentItemSelected,
-                            onToggleFavorite = onToggleFavorite
+                            onToggleFavorite = onToggleFavorite,
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.HOME && searchQuery.isBlank() && activeFolder == null && selectedCategory == "Tümü") {
                         val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
@@ -1234,7 +1290,10 @@ fun HomeScreen(
                             onPlayLiveTvChannel = { viewModel.playLiveTvChannel(it) },
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
-                            onOpenProviderManager = onOpenProviderManager
+                            onOpenProviderManager = onOpenProviderManager,
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else {
                     // Catalog State Processing
@@ -1761,6 +1820,8 @@ fun ChannelCard(
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.05f else 1f,
@@ -1771,7 +1832,7 @@ fun ChannelCard(
     Card(
         modifier = modifier
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { isFocused = it.hasFocus }
             .then(
                 if (isFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(12.dp))
                 else Modifier
@@ -1815,6 +1876,7 @@ fun ChannelCard(
                         .align(Alignment.TopEnd)
                         .padding(2.dp)
                         .size(30.dp)
+                        .focusProperties { canFocus = !isTv }
                 ) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -1846,6 +1908,8 @@ fun FalconPosterCard(
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.05f else 1f,
@@ -1856,7 +1920,7 @@ fun FalconPosterCard(
     Column(
         modifier = modifier
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { isFocused = it.hasFocus }
             .clickable { onClick() }
     ) {
         Box(
@@ -1879,12 +1943,22 @@ fun FalconPosterCard(
                 )
             }
 
+            if (contentItem.rating.isNotBlank()) {
+                PosterRatingBadge(
+                    rating = contentItem.rating,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                )
+            }
+
             IconButton(
                 onClick = onToggleFavorite,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(4.dp)
                     .size(32.dp)
+                    .focusProperties { canFocus = !isTv }
             ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -1915,6 +1989,37 @@ fun FalconPosterCard(
     }
 }
 
+/** Posterin sol üst köşesinde gösterilen IMDb/TMDb puan rozeti. */
+@Composable
+fun PosterRatingBadge(
+    rating: String,
+    modifier: Modifier = Modifier
+) {
+    if (rating.isBlank()) return
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "★",
+            color = Color(0xFFF5C518),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.width(3.dp))
+        Text(
+            text = rating,
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
 @Composable
 fun ContinueWatchingCard(
     progress: WatchProgress,
@@ -1922,6 +2027,8 @@ fun ContinueWatchingCard(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     var isCardFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isCardFocused) 1.04f else 1f,
@@ -1933,7 +2040,7 @@ fun ContinueWatchingCard(
         modifier = modifier
             .width(196.dp)
             .scale(scale)
-            .onFocusChanged { isCardFocused = it.isFocused }
+            .onFocusChanged { isCardFocused = it.hasFocus }
             .clickable { onClick() }
     ) {
         Box(
@@ -2015,6 +2122,7 @@ fun ContinueWatchingCard(
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .size(24.dp)
+                    .focusProperties { canFocus = !isTv }
                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.15f)
                     .clickable { onRemove() }
             ) {

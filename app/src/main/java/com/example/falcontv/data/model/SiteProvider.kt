@@ -27,7 +27,8 @@ data class ContentItem(
     val detailUrl: String,
     val category: String = "Genel",
     val providerName: String = "",
-    val year: String = ""
+    val year: String = "",
+    val rating: String = ""
 )
 
 data class CastMember(

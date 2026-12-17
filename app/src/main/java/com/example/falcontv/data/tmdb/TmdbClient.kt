@@ -1,6 +1,7 @@
 package com.example.falcontv.data.tmdb
 
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.scraper.ResilientDns
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -71,13 +72,19 @@ class TmdbClient(private val apiKey: String) {
 
     suspend fun discoverMovies(
         genreId: Int? = null,
+        genreIds: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         watchRegion: String = "TR",
-        page: Int = 1
+        page: Int = 1,
+        sortBy: String = "popularity.desc"
     ): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
+        val validGenres = buildList {
+            if (genreId != null && genreId > 0) add(genreId)
+            genreIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
         val url = buildString {
-            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=popularity.desc&page=$page")
-            if (genreId != null && genreId > 0) append("&with_genres=$genreId")
+            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
+            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
             if (watchProviderId != null && watchProviderId > 0) {
                 append("&with_watch_providers=$watchProviderId&watch_region=$watchRegion")
             }
@@ -87,14 +94,20 @@ class TmdbClient(private val apiKey: String) {
 
     suspend fun discoverTvShows(
         genreId: Int? = null,
+        genreIds: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         networkId: Int? = null,
         watchRegion: String = "TR",
-        page: Int = 1
+        page: Int = 1,
+        sortBy: String = "popularity.desc"
     ): Result<List<TmdbTvShow>> = withContext(Dispatchers.IO) {
+        val validGenres = buildList {
+            if (genreId != null && genreId > 0) add(genreId)
+            genreIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
         val url = buildString {
-            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=popularity.desc&page=$page")
-            if (genreId != null && genreId > 0) append("&with_genres=$genreId")
+            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
+            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
             if (watchProviderId != null && watchProviderId > 0) {
                 append("&with_watch_providers=$watchProviderId&watch_region=$watchRegion")
             }
@@ -104,6 +117,22 @@ class TmdbClient(private val apiKey: String) {
         }
         fetchData<TmdbResponse<TmdbTvShow>>(url).map { it.results }
     }
+
+    suspend fun getMovieRecommendations(movieId: Int, page: Int = 1): Result<List<TmdbMovie>> =
+        withContext(Dispatchers.IO) {
+            if (movieId <= 0) return@withContext Result.success(emptyList())
+            fetchData<TmdbResponse<TmdbMovie>>(
+                "$baseUrl/movie/$movieId/recommendations?api_key=$apiKey&language=$defaultLanguage&page=$page"
+            ).map { it.results }
+        }
+
+    suspend fun getTvRecommendations(tvId: Int, page: Int = 1): Result<List<TmdbTvShow>> =
+        withContext(Dispatchers.IO) {
+            if (tvId <= 0) return@withContext Result.success(emptyList())
+            fetchData<TmdbResponse<TmdbTvShow>>(
+                "$baseUrl/tv/$tvId/recommendations?api_key=$apiKey&language=$defaultLanguage&page=$page"
+            ).map { it.results }
+        }
 
     suspend fun getWatchProviderLogos(region: String = "TR"): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         val tvRes = fetchData<TmdbWatchProvidersResponse>(
@@ -208,7 +237,8 @@ class TmdbClient(private val apiKey: String) {
                         detailUrl = "tmdb://$detailPath/${credit.id}?title=${URLEncoder.encode(title, "UTF-8")}",
                         category = if (isTv) "Dizi" else "Film",
                         providerName = credit.character?.trim()?.takeIf { it.isNotBlank() }.orEmpty(),
-                        year = credit.releaseYear
+                        year = credit.releaseYear,
+                        rating = DiscoveryCatalogs.formatImdbScore(credit.voteAverage)
                     )
                 }
             if (items.isNotEmpty()) {

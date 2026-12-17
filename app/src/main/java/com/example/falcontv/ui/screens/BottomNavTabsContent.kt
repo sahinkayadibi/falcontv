@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,16 +38,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
@@ -86,17 +96,75 @@ fun GenrePosterTabContent(
     onSelectGenre: (Int) -> Unit,
     onRetry: () -> Unit,
     onContentItemSelected: (ContentItem) -> Unit,
-    onToggleFavorite: (ContentItem) -> Unit
+    onToggleFavorite: (ContentItem) -> Unit,
+    contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onMoveUpToTopBar: (() -> Boolean)? = null,
+    onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val scope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
+    val gridItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+
+    val filteredItems = remember(catalogState, searchQuery) {
+        val raw = (catalogState as? CatalogUiState.Success)?.items.orEmpty()
+        val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
+        if (normSearch.isBlank()) raw
+        else raw.filter { item ->
+            ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
+                ProviderContentMatcher.normalizeForFilter(item.category).contains(normSearch) ||
+                item.year.contains(normSearch)
+        }
+    }
+
+    fun resolveColumnsCount(): Int {
+        val visible = gridState.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) return if (isTv) 5 else 3
+        val firstRowY = visible.first().offset.y
+        return visible.count { it.offset.y == firstRowY }.coerceAtLeast(1)
+    }
+
+    fun scrollAndFocusGridIndex(targetIndex: Int): Boolean {
+        if (!isTv || filteredItems.isEmpty()) return false
+        val clamped = targetIndex.coerceIn(0, filteredItems.lastIndex)
+        scope.launch {
+            runCatching { gridState.scrollToItem(clamped) }
+            repeat(10) { attempt ->
+                delay(if (attempt == 0) 35L else 40L)
+                val req = gridItemRequesters[clamped]
+                if (req != null && req.safeRequestFocus()) return@launch
+            }
+        }
+        return true
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = 4.dp)
+                .onPreviewKeyEvent { ev ->
+                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.DirectionUp -> onMoveUpToTopBar?.invoke() ?: false
+                            Key.DirectionDown -> {
+                                if (filteredItems.isNotEmpty()) {
+                                    scrollAndFocusGridIndex(0)
+                                } else {
+                                    onMoveDownToBottomBar?.invoke() ?: false
+                                }
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(genres, key = { it.id }) { genre ->
+            itemsIndexed(genres, key = { _, g -> g.id }) { idx, genre ->
                 val isSelected = genre.id == selectedGenreId
                 FilterChip(
                     selected = isSelected,
@@ -112,7 +180,9 @@ fun GenrePosterTabContent(
                         selectedLabelColor = Color.White
                     ),
                     shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(20.dp))
+                    modifier = Modifier
+                        .then(if (idx == 0) Modifier.focusRequester(contentEntryFocusRequester) else Modifier)
+                        .tvFocusHighlight(shape = RoundedCornerShape(20.dp))
                 )
             }
         }
@@ -176,16 +246,6 @@ fun GenrePosterTabContent(
                 }
             }
             is CatalogUiState.Success -> {
-                val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
-                val filteredItems = remember(catalogState.items, normSearch) {
-                    if (normSearch.isBlank()) catalogState.items
-                    else catalogState.items.filter { item ->
-                        ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
-                            ProviderContentMatcher.normalizeForFilter(item.category).contains(normSearch) ||
-                            item.year.contains(normSearch)
-                    }
-                }
-
                 if (filteredItems.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -206,7 +266,8 @@ fun GenrePosterTabContent(
                     }
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 110.dp),
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = if (isTv) 128.dp else 110.dp),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -215,14 +276,52 @@ fun GenrePosterTabContent(
                         itemsIndexed(
                             filteredItems,
                             key = { idx, item -> "tab_${idx}_${item.id}_${item.detailUrl}" }
-                        ) { _, item ->
+                        ) { idx, item ->
                             val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                            val itemRequester = remember(idx) { FocusRequester() }
+                            DisposableEffect(idx) {
+                                gridItemRequesters[idx] = itemRequester
+                                onDispose {
+                                    if (gridItemRequesters[idx] === itemRequester) {
+                                        gridItemRequesters.remove(idx)
+                                    }
+                                }
+                            }
                             FalconPosterCard(
                                 contentItem = item,
                                 isFavorite = isFav,
                                 onClick = { onContentItemSelected(item) },
                                 onToggleFavorite = { onToggleFavorite(item) },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(itemRequester)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                                            val cols = resolveColumnsCount()
+                                            when (ev.key) {
+                                                Key.DirectionDown -> {
+                                                    val nextIdx = idx + cols
+                                                    if (nextIdx < filteredItems.size) {
+                                                        scrollAndFocusGridIndex(nextIdx)
+                                                    } else {
+                                                        onMoveDownToBottomBar?.invoke() ?: false
+                                                    }
+                                                }
+                                                Key.DirectionUp -> {
+                                                    val prevIdx = idx - cols
+                                                    if (prevIdx >= 0) {
+                                                        scrollAndFocusGridIndex(prevIdx)
+                                                    } else {
+                                                        contentEntryFocusRequester.safeRequestFocus()
+                                                        true
+                                                    }
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
                             )
                         }
                     }
@@ -258,8 +357,17 @@ fun LiveTvTabContent(
     onMoveCategory: (fromCategory: String, toCategory: String) -> Unit = { _, _ -> },
     onCommitCategoryOrder: () -> Unit = {},
     onMoveChannel: (fromChannelId: String, toChannelId: String) -> Unit = { _, _ -> },
-    onCommitChannelOrder: (selectedCategory: String) -> Unit = {}
+    onCommitChannelOrder: (selectedCategory: String) -> Unit = {},
+    contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onMoveUpToTopBar: (() -> Boolean)? = null,
+    onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val scope = rememberCoroutineScope()
+    val m3uFirstFocusRequester = remember { FocusRequester() }
+    val categoryFirstFocusRequester = contentEntryFocusRequester
+    val channelItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val latestOnMoveCategory by rememberUpdatedState(onMoveCategory)
@@ -404,12 +512,40 @@ fun LiveTvTabContent(
         }
     }
 
+    fun scrollAndFocusChannelIndex(targetIndex: Int): Boolean {
+        if (!isTv || filteredChannels.isEmpty()) return false
+        val clamped = targetIndex.coerceIn(0, filteredChannels.lastIndex)
+        scope.launch {
+            runCatching { channelListState.scrollToItem(clamped) }
+            repeat(10) { attempt ->
+                delay(if (attempt == 0) 35L else 40L)
+                val req = channelItemRequesters[clamped]
+                if (req != null && req.safeRequestFocus()) return@launch
+            }
+        }
+        return true
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Kişisel M3U / M3U8 Liste & Klasör Yönetim Çubuğu
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = 4.dp)
+                .onPreviewKeyEvent { ev ->
+                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.DirectionUp -> onMoveUpToTopBar?.invoke() ?: false
+                            Key.DirectionDown -> {
+                                categoryFirstFocusRequester.safeRequestFocus()
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -419,7 +555,9 @@ fun LiveTvTabContent(
                     onClick = onOpenM3uManager,
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                    modifier = Modifier
+                        .focusRequester(m3uFirstFocusRequester)
+                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
@@ -501,6 +639,29 @@ fun LiveTvTabContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp)
+                .onPreviewKeyEvent { ev ->
+                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.DirectionUp -> {
+                                if (!m3uFirstFocusRequester.safeRequestFocus()) {
+                                    onMoveUpToTopBar?.invoke() ?: false
+                                } else {
+                                    true
+                                }
+                            }
+                            Key.DirectionDown -> {
+                                if (filteredChannels.isNotEmpty()) {
+                                    scrollAndFocusChannelIndex(0)
+                                } else {
+                                    onMoveDownToBottomBar?.invoke() ?: false
+                                }
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
                 .pointerInput(density) {
                     val edgeZonePx = with(density) { 44.dp.toPx() }
                     detectDragGesturesAfterLongPress(
@@ -552,7 +713,7 @@ fun LiveTvTabContent(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(categories, key = { it }) { category ->
+            itemsIndexed(categories, key = { _, cat -> cat }) { catIdx, category ->
                 val isSelected = category == selectedCategory
                 val isDragging = category == draggingCategory
                 val dragScale by animateFloatAsState(
@@ -582,6 +743,7 @@ fun LiveTvTabContent(
                     ),
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
+                        .then(if (catIdx == 0) Modifier.focusRequester(categoryFirstFocusRequester) else Modifier)
                         .zIndex(if (isDragging) 20f else 0f)
                         .tvFocusHighlight(shape = RoundedCornerShape(20.dp))
                         .graphicsLayer {
@@ -718,10 +880,10 @@ fun LiveTvTabContent(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(
+                itemsIndexed(
                     filteredChannels,
-                    key = { channel -> channel.id }
-                ) { channel ->
+                    key = { _, channel -> channel.id }
+                ) { chIdx, channel ->
                     val contentItem = remember(channel) { channel.toContentItem() }
                     val isFav = WatchProgressHelper.extractContentKey(contentItem.detailUrl) in favoriteKeySet
                     val isDragging = channel.id == draggingChannelId
@@ -729,6 +891,15 @@ fun LiveTvTabContent(
                         targetValue = if (isDragging) 1.03f else 1f,
                         label = "ch_drag_scale_${channel.id}"
                     )
+                    val rowRequester = remember(chIdx) { FocusRequester() }
+                    DisposableEffect(chIdx) {
+                        channelItemRequesters[chIdx] = rowRequester
+                        onDispose {
+                            if (channelItemRequesters[chIdx] === rowRequester) {
+                                channelItemRequesters.remove(chIdx)
+                            }
+                        }
+                    }
                     LiveTvChannelListRow(
                         channel = channel,
                         isFavorite = isFav,
@@ -741,6 +912,31 @@ fun LiveTvTabContent(
                             null
                         },
                         modifier = Modifier
+                            .focusRequester(rowRequester)
+                            .onPreviewKeyEvent { ev ->
+                                if (isTv && ev.type == KeyEventType.KeyDown) {
+                                    when (ev.key) {
+                                        Key.DirectionDown -> {
+                                            if (chIdx < filteredChannels.lastIndex) {
+                                                scrollAndFocusChannelIndex(chIdx + 1)
+                                            } else {
+                                                onMoveDownToBottomBar?.invoke() ?: false
+                                            }
+                                        }
+                                        Key.DirectionUp -> {
+                                            if (chIdx > 0) {
+                                                scrollAndFocusChannelIndex(chIdx - 1)
+                                            } else {
+                                                categoryFirstFocusRequester.safeRequestFocus()
+                                                true
+                                            }
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
                             .zIndex(if (isDragging) 20f else 0f)
                             .graphicsLayer {
                                 translationY = if (isDragging) channelDragOffsetY else 0f
@@ -1433,8 +1629,14 @@ fun PlatformsTabContent(
     onSelectPlatform: (StreamingPlatform?) -> Unit,
     onRetryPlatformContent: () -> Unit,
     onContentItemSelected: (ContentItem) -> Unit,
-    onToggleFavorite: (ContentItem) -> Unit
+    onToggleFavorite: (ContentItem) -> Unit,
+    contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onMoveUpToTopBar: (() -> Boolean)? = null,
+    onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val platformListState = rememberLazyListState()
     val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
 
     val visiblePlatforms = remember(orderedPlatforms, selectedCategory, normSearch, selectedPlatform) {
@@ -1453,6 +1655,7 @@ fun PlatformsTabContent(
     }
 
     LazyColumn(
+        state = platformListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
@@ -1461,11 +1664,18 @@ fun PlatformsTabContent(
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = 4.dp)
+                    .onPreviewKeyEvent { ev ->
+                        if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
+                            onMoveUpToTopBar?.invoke() ?: false
+                        } else {
+                            false
+                        }
+                    },
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(categories, key = { it }) { category ->
+                itemsIndexed(categories, key = { _, cat -> cat }) { idx, category ->
                     val isSelected = category == selectedCategory
                     FilterChip(
                         selected = isSelected,
@@ -1481,7 +1691,9 @@ fun PlatformsTabContent(
                             selectedLabelColor = Color.White
                         ),
                         shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(20.dp))
+                        modifier = Modifier
+                            .then(if (idx == 0) Modifier.focusRequester(contentEntryFocusRequester) else Modifier)
+                            .tvFocusHighlight(shape = RoundedCornerShape(20.dp))
                     )
                 }
             }
@@ -1698,15 +1910,26 @@ fun PlatformsTabContent(
                             }
                         }
                     } else {
-                        val rows = filteredContent.chunked(3)
+                        val rows = filteredContent.chunked(if (isTv) 5 else 3)
+                        val colsCount = if (isTv) 5 else 3
                         itemsIndexed(
                             items = rows,
                             key = { idx, row -> "plat_row_${idx}_" + row.joinToString("_") { it.id } }
-                        ) { _, rowItems ->
+                        ) { rowIdx, rowItems ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (isTv && ev.type == KeyEventType.KeyDown &&
+                                            ev.key == Key.DirectionDown &&
+                                            rowIdx == rows.lastIndex
+                                        ) {
+                                            onMoveDownToBottomBar?.invoke() ?: false
+                                        } else {
+                                            false
+                                        }
+                                    },
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 rowItems.forEach { item ->
@@ -1719,7 +1942,7 @@ fun PlatformsTabContent(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
-                                repeat(3 - rowItems.size) {
+                                repeat(colsCount - rowItems.size) {
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }

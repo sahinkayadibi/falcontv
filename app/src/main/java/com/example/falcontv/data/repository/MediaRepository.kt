@@ -18,7 +18,6 @@ import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
-import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
@@ -60,6 +59,9 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
+private const val PLAYBACK_SETTINGS_KEY = "playback_settings_v1"
+private const val PLAYBACK_BACKUP_FILE_NAME = "playback_settings_backup.json"
+
 private data class CfCredentials(
     val cookie: String,
     val userAgent: String,
@@ -76,6 +78,9 @@ class MediaRepository(
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
+    private val playbackBackupPrefs by lazy {
+        appContext.getSharedPreferences("falcontv_playback_backup", Context.MODE_PRIVATE)
+    }
     private val gson = Gson()
     private val cfCredentialsByHost = ConcurrentHashMap<String, CfCredentials>()
     private val defaultWebViewUserAgent: String by lazy {
@@ -1453,28 +1458,36 @@ class MediaRepository(
     // --- PLAYBACK SETTINGS (OYNATMA AYARLARI) ---
 
     fun getPlaybackSettings(): PlaybackSettings {
-        val json = prefs.getString("playback_settings_v1", null) ?: return PlaybackSettings()
-        return try {
-            val parsed = gson.fromJson(json, PlaybackSettings::class.java) ?: return PlaybackSettings()
-            var normalized = parsed.normalized()
-            if (!json.contains("\"autoPlayNextEpisode\"")) {
-                normalized = normalized.copy(autoPlayNextEpisode = PlaybackSettings().autoPlayNextEpisode)
+        val primaryJson = prefs.getString(PLAYBACK_SETTINGS_KEY, null)
+        val backupPrefsJson = playbackBackupPrefs.getString(PLAYBACK_SETTINGS_KEY, null)
+        val backupFileJson = readPlaybackBackupFile()
+
+        // 1) Ana kayıt, 2) ikinci SharedPreferences yedeği, 3) dosya yedeği sırasıyla dene.
+        for ((index, candidate) in listOf(primaryJson, backupPrefsJson, backupFileJson).withIndex()) {
+            val parsed = PlaybackSettings.fromJsonLenient(candidate) ?: continue
+            if (index > 0) {
+                // Ana kayıt eksik/bozuksa yedekten geri yükle
+                persistPlaybackSettings(parsed)
             }
-            if (!json.contains("\"subtitleTextSizeScale\"")) {
-                normalized = normalized.copy(subtitleTextSizeScale = SubtitleStyleDefaults.DEFAULT_TEXT_SIZE_SCALE)
-            }
-            if (!json.contains("\"subtitleTextColorHex\"")) {
-                normalized = normalized.copy(subtitleTextColorHex = SubtitleStyleDefaults.DEFAULT_TEXT_COLOR_HEX)
-            }
-            normalized
-        } catch (_: Exception) {
-            PlaybackSettings()
+            return parsed
         }
+        return PlaybackSettings()
     }
 
     fun savePlaybackSettings(settings: PlaybackSettings) {
-        prefs.edit().putString("playback_settings_v1", gson.toJson(settings)).apply()
+        persistPlaybackSettings(settings)
     }
+
+    private fun persistPlaybackSettings(settings: PlaybackSettings) {
+        val json = gson.toJson(settings)
+        prefs.edit().putString(PLAYBACK_SETTINGS_KEY, json).apply()
+        playbackBackupPrefs.edit().putString(PLAYBACK_SETTINGS_KEY, json).apply()
+        runCatching { File(appContext.filesDir, PLAYBACK_BACKUP_FILE_NAME).writeText(json) }
+    }
+
+    private fun readPlaybackBackupFile(): String? = runCatching {
+        File(appContext.filesDir, PLAYBACK_BACKUP_FILE_NAME).takeIf { it.isFile }?.readText()
+    }.getOrNull()
 
     // --- APP SETTINGS (TEMA & UYGULAMA DİLİ) ---
 

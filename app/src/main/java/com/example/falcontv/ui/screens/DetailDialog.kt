@@ -1166,6 +1166,14 @@ fun ContentDetailScreen(
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }
+                                            if (similar.rating.isNotBlank()) {
+                                                PosterRatingBadge(
+                                                    rating = similar.rating,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(6.dp)
+                                                )
+                                            }
                                         }
                                         Column(modifier = Modifier.padding(8.dp)) {
                                             Text(
@@ -1858,6 +1866,14 @@ private fun ActorFilmographyDialog(
                                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                                     )
                                                 }
+                                            }
+                                            if (item.rating.isNotBlank()) {
+                                                PosterRatingBadge(
+                                                    rating = item.rating,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(6.dp)
+                                                )
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(6.dp))

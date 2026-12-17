@@ -1,10 +1,12 @@
 package com.example.falcontv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -16,6 +18,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -51,9 +55,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,14 +96,61 @@ fun FalconTopHeaderBar(
     onToggleMyList: () -> Unit,
     menuButtonFocusRequester: FocusRequester = remember { FocusRequester() },
     onMenuFocusChanged: (Boolean) -> Unit = {},
-    onSearchFocusChanged: (Boolean) -> Unit = {}
+    onSearchFocusChanged: (Boolean) -> Unit = {},
+    onMoveDownToContent: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val searchContainerFocusRequester = remember { FocusRequester() }
+    val searchInputFocusRequester = remember { FocusRequester() }
     var isMenuFocused by remember { mutableStateOf(false) }
     var isSearchFocused by remember { mutableStateOf(false) }
+    var isSearchEditingOnTv by remember { mutableStateOf(false) }
     var isMyListFocused by remember { mutableStateOf(false) }
+
+    fun exitTvSearchEditing(moveDown: Boolean = false) {
+        isSearchEditingOnTv = false
+        onSearchFocusChanged(false)
+        runCatching { keyboardController?.hide() }
+        hideSoftKeyboardForcefully(context, view)
+        scope.launch {
+            delay(50L)
+            if (moveDown) {
+                if (onMoveDownToContent?.invoke() != true) {
+                    focusManager.moveFocus(FocusDirection.Down)
+                }
+            } else {
+                searchContainerFocusRequester.safeRequestFocus()
+            }
+        }
+    }
+
+    LaunchedEffect(isSearchEditingOnTv) {
+        if (isTv && isSearchEditingOnTv) {
+            delay(70L)
+            if (searchInputFocusRequester.safeRequestFocus()) {
+                runCatching { keyboardController?.show() }
+            }
+        }
+    }
+
+    if (isTv) {
+        ForceHideImeOnPauseEffect(
+            onPauseOrStop = {
+                if (isSearchEditingOnTv) {
+                    isSearchEditingOnTv = false
+                    onSearchFocusChanged(false)
+                }
+            }
+        )
+        BackHandler(enabled = isSearchEditingOnTv) {
+            exitTvSearchEditing(moveDown = false)
+        }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -135,6 +189,13 @@ fun FalconTopHeaderBar(
                         isMenuFocused = state.isFocused
                         onMenuFocusChanged(state.isFocused)
                     }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
+                            onMoveDownToContent?.invoke() ?: false
+                        } else {
+                            false
+                        }
+                    }
                     .clickable { onOpenDrawer() },
                 contentAlignment = Alignment.Center
             ) {
@@ -160,7 +221,7 @@ fun FalconTopHeaderBar(
                 )
             }
 
-            // Arama Kutusu
+            // Arama Kutusu (TV'de tıklayarak-yazma; odaklanınca klavyeyi otomatik açmaz ve Aşağı tuşunda orta içeriğe geçer)
             Surface(
                 modifier = Modifier
                     .weight(1f)
@@ -168,9 +229,9 @@ fun FalconTopHeaderBar(
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
-                    width = if (isSearchFocused) 2.dp else 1.dp,
+                    width = if (isSearchFocused || isSearchEditingOnTv) 2.2.dp else 1.dp,
                     color = when {
-                        isSearchFocused -> Color.White
+                        isSearchFocused || isSearchEditingOnTv -> Color.White
                         searchQuery.isNotEmpty() -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     }
@@ -193,60 +254,154 @@ fun FalconTopHeaderBar(
                         modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = searchPlaceholder,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChanged,
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { state ->
-                                    isSearchFocused = state.isFocused
-                                    onSearchFocusChanged(state.isFocused)
-                                }
-                                .onPreviewKeyEvent { keyEvent ->
-                                    if (keyEvent.type == KeyEventType.KeyDown) {
-                                        when (keyEvent.key) {
-                                            Key.DirectionLeft -> {
-                                                if (searchQuery.isEmpty()) {
+                        if (isTv && !isSearchEditingOnTv) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .focusRequester(searchContainerFocusRequester)
+                                    .onFocusChanged { state ->
+                                        isSearchFocused = state.hasFocus
+                                        onSearchFocusChanged(false)
+                                    }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type == KeyEventType.KeyDown) {
+                                            when (keyEvent.key) {
+                                                Key.DirectionDown -> {
+                                                    onMoveDownToContent?.invoke() ?: focusManager.moveFocus(FocusDirection.Down)
+                                                    true
+                                                }
+                                                Key.DirectionLeft -> {
                                                     menuButtonFocusRequester.safeRequestFocus()
                                                     true
-                                                } else {
-                                                    false
                                                 }
+                                                else -> false
                                             }
-                                            Key.DirectionRight -> {
-                                                if (searchQuery.isEmpty()) {
-                                                    focusManager.moveFocus(FocusDirection.Right)
-                                                    true
-                                                } else {
-                                                    false
-                                                }
-                                            }
-                                            Key.DirectionDown -> {
-                                                focusManager.moveFocus(FocusDirection.Down)
-                                                true
-                                            }
-                                            else -> false
+                                        } else {
+                                            false
                                         }
-                                    } else {
-                                        false
+                                    }
+                                    .clickable {
+                                        isSearchEditingOnTv = true
+                                        onSearchFocusChanged(true)
+                                    },
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = searchQuery.ifEmpty { searchPlaceholder },
+                                        color = if (searchQuery.isEmpty()) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isSearchFocused && searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "OK • Ara",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
-                        )
+                            }
+                        } else {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = searchPlaceholder,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchQueryChanged,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        if (isTv) exitTvSearchEditing(moveDown = true)
+                                        else keyboardController?.hide()
+                                    },
+                                    onDone = {
+                                        if (isTv) exitTvSearchEditing(moveDown = true)
+                                        else keyboardController?.hide()
+                                    }
+                                ),
+                                textStyle = TextStyle(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 14.sp
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchInputFocusRequester)
+                                    .onFocusChanged { state ->
+                                        isSearchFocused = state.isFocused
+                                        onSearchFocusChanged(state.isFocused)
+                                    }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type == KeyEventType.KeyDown) {
+                                            when (keyEvent.key) {
+                                                Key.Back, Key.Escape -> {
+                                                    if (isTv) {
+                                                        exitTvSearchEditing(moveDown = false)
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                Key.DirectionLeft -> {
+                                                    if (searchQuery.isEmpty()) {
+                                                        if (isTv) {
+                                                            isSearchEditingOnTv = false
+                                                            hideSoftKeyboardForcefully(context, view)
+                                                        }
+                                                        menuButtonFocusRequester.safeRequestFocus()
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                Key.DirectionRight -> {
+                                                    if (searchQuery.isEmpty()) {
+                                                        if (isTv) {
+                                                            isSearchEditingOnTv = false
+                                                            hideSoftKeyboardForcefully(context, view)
+                                                        }
+                                                        focusManager.moveFocus(FocusDirection.Right)
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                Key.DirectionDown -> {
+                                                    if (isTv) {
+                                                        exitTvSearchEditing(moveDown = true)
+                                                    } else {
+                                                        if (onMoveDownToContent?.invoke() != true) {
+                                                            focusManager.moveFocus(FocusDirection.Down)
+                                                        }
+                                                    }
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                            )
+                        }
                     }
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
@@ -254,6 +409,13 @@ fun FalconTopHeaderBar(
                             modifier = Modifier
                                 .size(28.dp)
                                 .tvFocusHighlight(shape = CircleShape)
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
+                                        onMoveDownToContent?.invoke() ?: false
+                                    } else {
+                                        false
+                                    }
+                                }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -289,6 +451,13 @@ fun FalconTopHeaderBar(
                         shape = RoundedCornerShape(13.dp)
                     )
                     .onFocusChanged { isMyListFocused = it.isFocused }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
+                            onMoveDownToContent?.invoke() ?: false
+                        } else {
+                            false
+                        }
+                    }
                     .clickable { onToggleMyList() },
                 contentAlignment = Alignment.Center
             ) {
@@ -325,6 +494,7 @@ fun HeroMovieCarousel(
     onToggleSave: (HeroBannerItem) -> Unit,
     modifier: Modifier = Modifier,
     playButtonFocusRequester: FocusRequester? = null,
+    onMoveUpFromActions: (() -> Boolean)? = null,
     onMoveDownFromActions: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
@@ -332,7 +502,7 @@ fun HeroMovieCarousel(
     val heroCardHeight = if (isTv) 206.dp else 352.dp
 
     if (items.isEmpty()) {
-        // Yüklenirken sade yer tutucu kart
+        // Yüklenirken sade yer tutucu kart (TV'de odak alınabilir ki aşağı/yukarı navigasyon kesilmesin)
         Box(
             modifier = modifier
                 .fillMaxWidth()
@@ -346,7 +516,19 @@ fun HeroMovieCarousel(
                     } else {
                         Modifier
                     }
-                ),
+                )
+                .onPreviewKeyEvent { ev ->
+                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.DirectionUp -> onMoveUpFromActions?.invoke() ?: false
+                            Key.DirectionDown -> onMoveDownFromActions?.invoke() ?: false
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                .then(if (isTv) Modifier.focusable() else Modifier),
             contentAlignment = Alignment.Center
         ) {
             CircularProgressIndicator(
@@ -540,8 +722,12 @@ fun HeroMovieCarousel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onPreviewKeyEvent { ev ->
-                                if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                                    onMoveDownFromActions?.invoke() ?: false
+                                if (isTv && ev.type == KeyEventType.KeyDown) {
+                                    when (ev.key) {
+                                        Key.DirectionUp -> onMoveUpFromActions?.invoke() ?: false
+                                        Key.DirectionDown -> onMoveDownFromActions?.invoke() ?: false
+                                        else -> false
+                                    }
                                 } else {
                                     false
                                 }
@@ -743,7 +929,10 @@ fun HomeShowcaseFeed(
     onPlayLiveTvChannel: (LiveTvChannel) -> Unit,
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
-    onOpenProviderManager: () -> Unit
+    onOpenProviderManager: () -> Unit,
+    contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onMoveUpToTopBar: (() -> Boolean)? = null,
+    onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
@@ -762,7 +951,7 @@ fun HomeShowcaseFeed(
     val idxPlatforms = idxLiveTv + 1
     val idxProvider = if (hasActiveProviderSection) idxPlatforms + 1 else -1
 
-    val heroPlayFocusRequester = remember { FocusRequester() }
+    val heroPlayFocusRequester = contentEntryFocusRequester
     val continueFocusRequester = remember { FocusRequester() }
     val moviesFirstFocusRequester = remember { FocusRequester() }
     val moviesSeeAllFocusRequester = remember { FocusRequester() }
@@ -775,17 +964,18 @@ fun HomeShowcaseFeed(
     val platformsPosterFocusRequester = remember { FocusRequester() }
     val providerFirstFocusRequester = remember { FocusRequester() }
 
-    fun scrollAndFocusSection(targetIndex: Int, primaryRequester: FocusRequester, fallbackRequester: FocusRequester? = null): Boolean {
+    fun scrollAndFocusSection(
+        targetIndex: Int,
+        primaryRequester: FocusRequester,
+        fallbackRequester: FocusRequester? = null
+    ): Boolean {
         if (!isTv || targetIndex < 0) return false
         scope.launch {
-            feedListState.scrollToItem(targetIndex)
-            delay(30L)
-            val focused = runCatching {
-                primaryRequester.requestFocus()
-                true
-            }.getOrDefault(false)
-            if (!focused && fallbackRequester != null) {
-                fallbackRequester.safeRequestFocus()
+            runCatching { feedListState.scrollToItem(targetIndex) }
+            repeat(10) { attempt ->
+                delay(if (attempt == 0) 35L else 45L)
+                if (primaryRequester.safeRequestFocus()) return@launch
+                if (fallbackRequester != null && fallbackRequester.safeRequestFocus()) return@launch
             }
         }
         return true
@@ -805,6 +995,9 @@ fun HomeShowcaseFeed(
                 onOpenDetails = onOpenHeroDetails,
                 onToggleSave = onToggleSaveHero,
                 playButtonFocusRequester = heroPlayFocusRequester,
+                onMoveUpFromActions = {
+                    onMoveUpToTopBar?.invoke() ?: false
+                },
                 onMoveDownFromActions = {
                     if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
                         scrollAndFocusSection(idxContinue, continueFocusRequester)
@@ -1174,7 +1367,7 @@ fun HomeShowcaseFeed(
                                     hasActiveProviderSection -> {
                                         scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
                                     }
-                                    else -> false
+                                    else -> onMoveDownToBottomBar?.invoke() ?: false
                                 }
                             }
                             else -> false
@@ -1217,7 +1410,7 @@ fun HomeShowcaseFeed(
                                     if (hasActiveProviderSection) {
                                         scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
                                     } else {
-                                        false
+                                        onMoveDownToBottomBar?.invoke() ?: false
                                     }
                                 }
                                 else -> false
@@ -1267,16 +1460,20 @@ fun HomeShowcaseFeed(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
-                        if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
-                            scrollAndFocusSection(
-                                idxPlatforms,
-                                if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                    platformsPosterFocusRequester
-                                } else {
+                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> scrollAndFocusSection(
+                                    idxPlatforms,
+                                    if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                        platformsPosterFocusRequester
+                                    } else {
+                                        platformsChipFocusRequester
+                                    },
                                     platformsChipFocusRequester
-                                },
-                                platformsChipFocusRequester
-                            )
+                                )
+                                Key.DirectionDown -> onMoveDownToBottomBar?.invoke() ?: false
+                                else -> false
+                            }
                         } else {
                             false
                         }

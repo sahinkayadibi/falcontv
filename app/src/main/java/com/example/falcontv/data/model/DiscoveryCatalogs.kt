@@ -89,7 +89,8 @@ data class HeroBannerItem(
         detailUrl = detailUrl,
         category = primaryGenre.ifBlank { if (isMovie) "Film" else "Dizi" },
         providerName = "TMDb",
-        year = year
+        year = year,
+        rating = DiscoveryCatalogs.formatImdbScore(rating)
     )
 }
 
@@ -860,5 +861,47 @@ object DiscoveryCatalogs {
         val list = if (isMovie) DEFAULT_MOVIE_GENRES else DEFAULT_SERIES_GENRES
         val firstId = genreIds?.firstOrNull() ?: return if (isMovie) "Film" else "Dizi"
         return list.firstOrNull { it.id == firstId }?.name ?: if (isMovie) "Film" else "Dizi"
+    }
+
+    /**
+     * Sayısal puanı (örn: 8.34 -> "8.3") poster sol üst köşesinde gösterilmek üzere biçimlendirir.
+     */
+    fun formatImdbScore(score: Double?): String {
+        if (score == null || score.isNaN() || score <= 0.0 || score > 10.0) return ""
+        return String.format(java.util.Locale.US, "%.1f", score)
+    }
+
+    /**
+     * Metin tabanlı IMDb / TMDb puanını (örn: "IMDb 8,4", "7.9/10") temiz "8.4" biçimine çevirir.
+     */
+    fun sanitizeImdbScoreText(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isBlank()) return ""
+        val match = Regex("""(\d{1,2}[.,]\d)""").find(text)?.value?.replace(',', '.')
+            ?: Regex("""\b(10|[1-9])\b""").find(text)?.value
+            ?: return ""
+        val parsed = match.toDoubleOrNull() ?: return ""
+        return formatImdbScore(parsed)
+    }
+
+    /**
+     * Türkçe tür adından (veya kategori etiketinden) karşılık gelen TMDb film/dizi tür kimliğini eşler.
+     */
+    fun matchGenreIdsFromCategoryText(categoryText: String, isSeries: Boolean): List<Int> {
+        val lower = categoryText.lowercase(java.util.Locale("tr", "TR"))
+        if (lower.isBlank()) return emptyList()
+        val source = if (isSeries) DEFAULT_SERIES_GENRES else DEFAULT_MOVIE_GENRES
+        val matched = linkedSetOf<Int>()
+        for (genre in source) {
+            if (genre.id <= 0) continue
+            val parts = genre.name.lowercase(java.util.Locale("tr", "TR"))
+                .split("&", "/", ",")
+                .map { it.trim() }
+                .filter { it.length >= 3 }
+            if (parts.any { lower.contains(it) }) {
+                matched.add(genre.id)
+            }
+        }
+        return matched.toList()
     }
 }

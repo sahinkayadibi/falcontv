@@ -113,6 +113,7 @@ import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.ui.theme.LocalFalconStrings
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -148,8 +149,16 @@ fun AccountSheet(
     val strings = LocalFalconStrings.current
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
-    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val primaryFocusRequester = remember { FocusRequester() }
+    val emailFieldFocusRequester = remember { FocusRequester() }
+    val passwordFieldFocusRequester = remember { FocusRequester() }
+    val displayNameFieldFocusRequester = remember { FocusRequester() }
+    val emailSubmitFocusRequester = remember { FocusRequester() }
+    val pairingCodeFieldFocusRequester = remember { FocusRequester() }
+    val deviceNameFieldFocusRequester = remember { FocusRequester() }
+    val pairingSubmitFocusRequester = remember { FocusRequester() }
+    var passwordEditTrigger by remember { mutableIntStateOf(0) }
     var activeTab by remember(initialMode) { mutableStateOf(initialMode) }
     var emailInput by remember(account.email) { mutableStateOf(account.email) }
     var passwordInput by remember { mutableStateOf("") }
@@ -169,10 +178,21 @@ fun AccountSheet(
 
     val isSyncingNow = isBusy || syncStatus is SyncStatusState.Syncing
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeTab, account.isSignedIn) {
         if (isTv) {
             delay(120)
-            runCatching { primaryFocusRequester.requestFocus() }
+            val focused = if (account.isSignedIn) {
+                primaryFocusRequester.safeRequestFocus()
+            } else {
+                false
+            }
+            if (!focused) {
+                when (activeTab) {
+                    AccountSheetTab.EMAIL -> emailFieldFocusRequester.safeRequestFocus()
+                    AccountSheetTab.PAIRING_CODE -> pairingCodeFieldFocusRequester.safeRequestFocus()
+                    AccountSheetTab.PAIRED_DEVICES -> primaryFocusRequester.safeRequestFocus()
+                }
+            }
         }
     }
 
@@ -525,79 +545,89 @@ fun AccountSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
+                    TvFriendlyOutlinedTextField(
                         value = emailInput,
                         onValueChange = {
                             emailInput = it
                             feedbackError = null
                         },
-                        label = { Text("E-posta adresi") },
-                        placeholder = { Text("ornek@mail.com") },
-                        singleLine = true,
+                        labelText = "E-posta adresi",
+                        placeholderText = "ornek@mail.com",
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Email,
                             autoCorrectEnabled = false,
                             imeAction = ImeAction.Next
                         ),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvDpadTextFieldNavigation(focusManager)
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                        containerFocusRequester = emailFieldFocusRequester,
+                        onNextOrDone = {
+                            if (isTv) {
+                                // E-posta yazıp Next'e basınca doğrudan Şifre alanını yazma modunda aç
+                                passwordEditTrigger++
+                            } else {
+                                passwordFieldFocusRequester.safeRequestFocus()
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
+                    TvFriendlyOutlinedTextField(
                         value = passwordInput,
                         onValueChange = {
                             passwordInput = it
                             feedbackError = null
                         },
-                        label = { Text("Şifre") },
-                        singleLine = true,
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        labelText = "Şifre",
+                        placeholderText = "Şifrenizi girin",
+                        isPassword = true,
+                        passwordVisible = passwordVisible,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
                             autoCorrectEnabled = false,
-                            imeAction = ImeAction.Next
+                            imeAction = if (isTv) ImeAction.Done else ImeAction.Next
                         ),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { passwordVisible = !passwordVisible },
-                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = null
-                                )
+                        trailingIcon = if (!isTv) {
+                            {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null
+                                    )
+                                }
                             }
-                        },
+                        } else null,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvDpadTextFieldNavigation(focusManager)
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                        containerFocusRequester = passwordFieldFocusRequester,
+                        externalEditTrigger = passwordEditTrigger,
+                        onNextOrDone = {
+                            scope.launch {
+                                delay(60L)
+                                if (isTv) {
+                                    // Şifre tamamlanınca klavyeyi kapat ve doğrudan Giriş Yap butonuna odaklan
+                                    emailSubmitFocusRequester.safeRequestFocus()
+                                } else {
+                                    displayNameFieldFocusRequester.safeRequestFocus()
+                                }
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
+                    TvFriendlyOutlinedTextField(
                         value = displayNameInput,
                         onValueChange = { displayNameInput = it },
-                        label = { Text("Görünen ad (isteğe bağlı)") },
-                        singleLine = true,
+                        labelText = "Görünen ad (isteğe bağlı)",
+                        placeholderText = "Örn: Salon TV",
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(
-                            onDone = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvDpadTextFieldNavigation(focusManager)
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                        containerFocusRequester = displayNameFieldFocusRequester,
+                        onNextOrDone = {
+                            scope.launch {
+                                delay(60L)
+                                emailSubmitFocusRequester.safeRequestFocus()
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -651,6 +681,7 @@ fun AccountSheet(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(emailSubmitFocusRequester)
                             .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         if (isSyncingNow) {
@@ -721,7 +752,7 @@ fun AccountSheet(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    OutlinedTextField(
+                    TvFriendlyOutlinedTextField(
                         value = pairingCodeInput,
                         onValueChange = { raw ->
                             pairingCodeInput = raw
@@ -732,39 +763,41 @@ fun AccountSheet(
                                 .take(9)
                             feedbackError = null
                         },
-                        label = { Text("Diğer Cihazın Eşleştirme Kodu (6 karakter)") },
-                        placeholder = { Text("ABC-123") },
-                        singleLine = true,
+                        labelText = "Diğer Cihazın Eşleştirme Kodu (6 karakter)",
+                        placeholderText = "ABC-123",
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Ascii,
                             autoCorrectEnabled = false,
-                            imeAction = ImeAction.Next
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                            imeAction = if (isTv) ImeAction.Done else ImeAction.Next
                         ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvDpadTextFieldNavigation(focusManager)
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                        containerFocusRequester = pairingCodeFieldFocusRequester,
+                        onNextOrDone = {
+                            scope.launch {
+                                delay(60L)
+                                if (isTv) {
+                                    pairingSubmitFocusRequester.safeRequestFocus()
+                                } else {
+                                    deviceNameFieldFocusRequester.safeRequestFocus()
+                                }
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
+                    TvFriendlyOutlinedTextField(
                         value = deviceNameInput,
                         onValueChange = { deviceNameInput = it },
-                        label = { Text("Cihaz Adı (isteğe bağlı, örn. Salon TV)") },
-                        placeholder = { Text("Fire TV / Telefonum") },
-                        singleLine = true,
+                        labelText = "Cihaz Adı (isteğe bağlı, örn. Salon TV)",
+                        placeholderText = "Fire TV / Telefonum",
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(
-                            onDone = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvDpadTextFieldNavigation(focusManager)
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                        containerFocusRequester = deviceNameFieldFocusRequester,
+                        onNextOrDone = {
+                            scope.launch {
+                                delay(60L)
+                                pairingSubmitFocusRequester.safeRequestFocus()
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -814,6 +847,7 @@ fun AccountSheet(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(pairingSubmitFocusRequester)
                             .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     ) {
                         if (isSyncingNow) {
@@ -1032,37 +1066,23 @@ private fun AdvancedSyncOptionsSection(
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TvFriendlyOutlinedTextField(
                         value = manualPeerInput,
                         onValueChange = onManualPeerChange,
-                        label = { Text("Diğer Cihaz IP Adresi (isteğe bağlı)") },
-                        placeholder = { Text("192.168.1.42:45872") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
+                        labelText = "Diğer Cihaz IP Adresi (isteğe bağlı)",
+                        placeholderText = "192.168.1.42:45872",
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvDpadTextFieldNavigation(focusManager)
-                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                        onNextOrDone = { focusManager.moveFocus(FocusDirection.Down) }
                     )
-                    OutlinedTextField(
+                    TvFriendlyOutlinedTextField(
                         value = cloudUrlInput,
                         onValueChange = onCloudUrlChange,
-                        label = { Text("Özel Firebase RTDB URL (boş = varsayılan Falcon Bulut)") },
-                        placeholder = { Text("Varsayılan Falcon Bulut sunucusu aktif") },
-                        singleLine = true,
+                        labelText = "Özel Firebase RTDB URL (boş = varsayılan Falcon Bulut)",
+                        placeholderText = "Varsayılan Falcon Bulut sunucusu aktif",
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(
-                            onDone = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvDpadTextFieldNavigation(focusManager)
-                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                        onNextOrDone = { focusManager.moveFocus(FocusDirection.Down) }
                     )
                     Text(
                         text = if (localSyncAddress.isNotBlank()) {
@@ -2021,16 +2041,16 @@ fun AppSettingsSheet(
                     }
 
                     if (showFeedEditor) {
-                        OutlinedTextField(
+                        TvFriendlyOutlinedTextField(
                             value = feedUrlInput,
                             onValueChange = {
                                 feedUrlInput = it
                                 feedSavedMessage = null
                             },
-                            label = { Text(strings.updateSourceUrl) },
-                            placeholder = { Text("https://github.com/kullanici/repo veya update.json") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            labelText = strings.updateSourceUrl,
+                            placeholderText = "https://github.com/kullanici/repo veya update.json",
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            shape = RoundedCornerShape(12.dp)
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),

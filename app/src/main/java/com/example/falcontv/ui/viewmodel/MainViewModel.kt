@@ -1298,7 +1298,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (detailUrl.startsWith("tmdb://", ignoreCase = true)) "TMDb"
                 else _activeProvider.value?.name.orEmpty()
             } ?: "",
-            year = detail?.year?.ifBlank { baseItem?.year.orEmpty() } ?: baseItem?.year.orEmpty()
+            year = detail?.year?.ifBlank { baseItem?.year.orEmpty() } ?: baseItem?.year.orEmpty(),
+            rating = baseItem?.rating.orEmpty()
         )
     }
 
@@ -1527,7 +1528,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
                             category = if (genreId == 0) "Film" else genreName,
                             providerName = "TMDb",
-                            year = m.releaseYear
+                            year = m.releaseYear,
+                            rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
                         )
                     }
             }
@@ -1569,7 +1571,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
                             category = if (genreId == 0) "Dizi" else genreName,
                             providerName = "TMDb",
-                            year = tv.releaseYear
+                            year = tv.releaseYear,
+                            rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage)
                         )
                     }
             }
@@ -2223,7 +2226,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
                     category = "Dizi",
                     providerName = platform.name,
-                    year = tv.releaseYear
+                    year = tv.releaseYear,
+                    rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage)
                 )
             }
             val movieItems = moviesDeferred.await().mapNotNull { m ->
@@ -2235,7 +2239,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
                     category = "Film",
                     providerName = platform.name,
-                    year = m.releaseYear
+                    year = m.releaseYear,
+                    rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
                 )
             }
 
@@ -2268,7 +2273,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             detailUrl = "tmdb://$detailPath/${best.id}?title=${URLEncoder.encode(title, "UTF-8")}",
                             category = if (isTv) "Dizi" else "Film",
                             providerName = platform.name,
-                            year = year
+                            year = year,
+                            rating = DiscoveryCatalogs.formatImdbScore(best.voteAverage)
                         )
                     }
                 }.awaitAll().filterNotNull()
@@ -2360,7 +2366,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
                                 category = "Film",
                                 providerName = "TMDb",
-                                year = m.releaseYear
+                                year = m.releaseYear,
+                                rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
                             )
                         }
                     if (movies.isNotEmpty()) break
@@ -2394,7 +2401,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
                                 category = "Dizi",
                                 providerName = "TMDb",
-                                year = tv.releaseYear
+                                year = tv.releaseYear,
+                                rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage)
                             )
                         }
                     if (series.isNotEmpty()) break
@@ -2571,7 +2579,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
                                 category = "Trend Filmler",
                                 providerName = "TMDb",
-                                year = m.releaseYear
+                                year = m.releaseYear,
+                                rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
                             )
                         )
                     }
@@ -2589,7 +2598,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
                                 category = "Trend Diziler",
                                 providerName = "TMDb",
-                                year = tv.releaseYear
+                                year = tv.releaseYear,
+                                rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage)
                             )
                         )
                     }
@@ -2607,7 +2617,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
                                 category = "Popüler Filmler",
                                 providerName = "TMDb",
-                                year = m.releaseYear
+                                year = m.releaseYear,
+                                rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
                             )
                         )
                     }
@@ -2855,7 +2866,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 detailUrl = "tmdb://$detailPath/${item.id}?title=$encodedTitle",
                 category = if (mediaType == "tv") "Dizi" else "Film",
                 providerName = "TMDb",
-                year = year
+                year = year,
+                rating = DiscoveryCatalogs.formatImdbScore(item.voteAverage)
             )
         }.distinctBy { it.detailUrl }
     }

@@ -54,6 +54,8 @@ import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
 import com.example.falcontv.ui.screens.SplashAnimationOverlay
+import com.example.falcontv.ui.screens.ForceHideImeOnPauseEffect
+import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
 import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvFocusHighlight
@@ -82,13 +84,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        hideSoftKeyboardForcefully(this, currentFocus ?: window?.decorView)
+        super.onUserLeaveHint()
+    }
+
     override fun onPause() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSoftKeyboardForcefully(this, currentFocus ?: window?.decorView)
         super.onPause()
     }
 
     override fun onStop() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSoftKeyboardForcefully(this, currentFocus ?: window?.decorView)
         super.onStop()
     }
 
@@ -211,6 +220,8 @@ fun FalconTvApp(
     }
 
     val isTvDevice = remember(context) { isTelevisionDevice(context) }
+
+    ForceHideImeOnPauseEffect()
 
     LaunchedEffect(showSplashOverlay, appSettings.autoCheckUpdates, hasNotificationPermission, isTvDevice) {
         if (!isTvDevice &&

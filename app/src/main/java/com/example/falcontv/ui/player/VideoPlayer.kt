@@ -1629,6 +1629,20 @@ fun VideoPlayerScreen(
         }
     }
 
+    // Önceki / sonraki kanal adları (VM'deki wrap-around mantığıyla aynı)
+    val adjacentLiveChannelNames = remember(liveTvChannels, activeLiveChannelIndex, showLiveChannelDrawer) {
+        if (!showLiveChannelDrawer || liveTvChannels.size < 2) {
+            "" to ""
+        } else {
+            val size = liveTvChannels.size
+            val prevIndex = if (activeLiveChannelIndex < 0) size - 1 else (activeLiveChannelIndex - 1 + size) % size
+            val nextIndex = if (activeLiveChannelIndex < 0) 0 else (activeLiveChannelIndex + 1) % size
+            liveTvChannels[prevIndex].name to liveTvChannels[nextIndex].name
+        }
+    }
+    val previousLiveChannelName = adjacentLiveChannelNames.first
+    val nextLiveChannelName = adjacentLiveChannelNames.second
+
     // Auto-scroll left Live TV channel list so the currently playing channel is comfortably visible when HUD opens
     LaunchedEffect(areControlsVisible, activeLiveChannelIndex, showLiveChannelDrawer) {
         if (areControlsVisible && showLiveChannelDrawer && activeLiveChannelIndex >= 0) {
@@ -2245,6 +2259,7 @@ fun VideoPlayerScreen(
                             LiveChannelTransportButton(
                                 icon = Icons.Default.SkipPrevious,
                                 label = "Önceki",
+                                channelName = previousLiveChannelName,
                                 enabled = !isSwitchingSource,
                                 onClick = {
                                     controlsInteractionNonce++
@@ -2282,6 +2297,7 @@ fun VideoPlayerScreen(
                             LiveChannelTransportButton(
                                 icon = Icons.Default.SkipNext,
                                 label = "Sonraki",
+                                channelName = nextLiveChannelName,
                                 enabled = !isSwitchingSource,
                                 onClick = {
                                     controlsInteractionNonce++
@@ -4172,14 +4188,17 @@ private fun applySubtitleStyleToView(
 private fun LiveChannelTransportButton(
     icon: ImageVector,
     label: String,
+    channelName: String,
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val isPrevious = label == "Önceki"
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = Color(0xFF0C111E).copy(alpha = 0.62f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         modifier = Modifier
+            .widthIn(max = 168.dp)
             .tvFocusHighlight(
                 shape = RoundedCornerShape(22.dp),
                 scaleOnFocus = 1.08f,
@@ -4188,11 +4207,11 @@ private fun LiveChannelTransportButton(
             .clickable(enabled = enabled, onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (label == "Önceki") {
+            if (isPrevious) {
                 Icon(
                     imageVector = icon,
                     contentDescription = "$label Kanal",
@@ -4200,13 +4219,26 @@ private fun LiveChannelTransportButton(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            Text(
-                text = label,
-                color = if (enabled) Color.White else Color.White.copy(alpha = 0.38f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            if (label != "Önceki") {
+            Column(
+                modifier = Modifier.weight(1f, fill = false),
+                horizontalAlignment = if (isPrevious) Alignment.Start else Alignment.End
+            ) {
+                Text(
+                    text = label,
+                    color = if (enabled) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.38f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = channelName.ifBlank { "Kanal" },
+                    color = if (enabled) Color.White else Color.White.copy(alpha = 0.38f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!isPrevious) {
                 Icon(
                     imageVector = icon,
                     contentDescription = "$label Kanal",
