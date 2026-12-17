@@ -24,6 +24,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,8 +35,11 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +59,7 @@ import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
@@ -68,8 +74,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -79,6 +87,8 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -88,6 +98,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -145,9 +158,12 @@ import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import coil.compose.AsyncImage
 import com.example.falcontv.R
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AudioLanguagePreference
+import com.example.falcontv.data.model.DiscoveryCatalogs
+import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.StreamSourceOption
@@ -161,13 +177,18 @@ import com.example.falcontv.data.subtitle.ExternalSubtitleResult
 import com.example.falcontv.data.subtitle.SubtitleSearchContext
 import com.example.falcontv.data.subtitle.SubtitleSearchLanguage
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import java.net.URI
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -176,18 +197,22 @@ import kotlin.math.roundToInt
  * Shared OkHttp connection pool for ExoPlayer playback so DNS, TCP, and TLS sessions
  * are reused across streams and subtitle fetches never stall initial playback.
  */
-private object PlayerNetworkPool {
+internal object PlayerNetworkPool {
+    private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prewarmedHosts = ConcurrentHashMap<String, Long>()
+    private const val PREWARM_HOST_TTL_MS = 60_000L
+
     val mediaClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 16
+            maxRequests = 96
+            maxRequestsPerHost = 24
         }
         OkHttpClient.Builder()
             .dns(ResilientDns)
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -198,6 +223,28 @@ private object PlayerNetworkPool {
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(2500, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    /**
+     * Asynchronously resolves the stream host via ResilientDns so DNS cache is hot
+     * before ExoPlayer opens the HTTP socket.
+     */
+    fun prewarmUrl(url: String?) {
+        val trimmed = url?.trim().orEmpty()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
+        val host = runCatching { URI(trimmed).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        if (host.isBlank()) return
+        val now = System.currentTimeMillis()
+        val last = prewarmedHosts[host] ?: 0L
+        if (now - last < PREWARM_HOST_TTL_MS) return
+        prewarmedHosts[host] = now
+        prewarmScope.launch {
+            runCatching { ResilientDns.lookup(host) }
+        }
     }
 }
 
@@ -457,6 +504,18 @@ private class GracefulSubtitleDataSource(
     }
 }
 
+data class PlayerPausedContentInfo(
+    val title: String,
+    val episodeLabel: String = "",
+    val posterUrl: String = "",
+    val year: String = "",
+    val rating: String = "",
+    val duration: String = "",
+    val genresLabel: String = "",
+    val description: String = "",
+    val isSeries: Boolean = false
+)
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(
@@ -468,6 +527,14 @@ fun VideoPlayerScreen(
     isSeries: Boolean = false,
     hasPreviousEpisode: Boolean = false,
     hasNextEpisode: Boolean = false,
+    pausedContentInfo: PlayerPausedContentInfo? = null,
+    isLiveTv: Boolean = false,
+    liveTvChannels: List<LiveTvChannel> = emptyList(),
+    activeLiveTvChannelId: String? = null,
+    liveTvFavoriteKeySet: Set<String> = emptySet(),
+    onSelectLiveTvChannel: (LiveTvChannel) -> Unit = {},
+    onPlayPreviousLiveChannel: () -> Unit = {},
+    onPlayNextLiveChannel: () -> Unit = {},
     pendingQualityUpgrade: MediaItem? = null,
     onPlayPreviousEpisode: () -> Unit = {},
     onPlayNextEpisode: () -> Unit = {},
@@ -512,6 +579,9 @@ fun VideoPlayerScreen(
     val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
     val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
+    val latestOnSelectLiveTvChannel by rememberUpdatedState(onSelectLiveTvChannel)
+    val latestOnPlayPreviousLiveChannel by rememberUpdatedState(onPlayPreviousLiveChannel)
+    val latestOnPlayNextLiveChannel by rememberUpdatedState(onPlayNextLiveChannel)
     val latestOnVideoQualityDetected by rememberUpdatedState(onVideoQualityDetected)
     val latestOnManualQualitySelected by rememberUpdatedState(onManualQualitySelected)
     val latestOnSeamlessQualityUpgradeApplied by rememberUpdatedState(onSeamlessQualityUpgradeApplied)
@@ -543,6 +613,12 @@ fun VideoPlayerScreen(
     val playPauseFocusRequester = remember { FocusRequester() }
     val retryButtonFocusRequester = remember { FocusRequester() }
     val skipPillFocusRequester = remember { FocusRequester() }
+    val activeLiveChannelFocusRequester = remember { FocusRequester() }
+    var requestLiveChannelListFocusOnOpen by remember { mutableStateOf(false) }
+    val liveChannelListState = rememberLazyListState()
+    var liveChannelDrawerBounds by remember { mutableStateOf<Rect?>(null) }
+    val showLiveChannelDrawer = isLiveTv && liveTvChannels.isNotEmpty()
+    val hasAdjacentLiveChannels = isLiveTv && liveTvChannels.size > 1
     var isSkipPillFocused by remember { mutableStateOf(false) }
     var controlsInteractionNonce by remember { mutableIntStateOf(0) }
 
@@ -840,16 +916,11 @@ fun VideoPlayerScreen(
         return listener
     }
 
-    fun buildConfiguredExoPlayer(
+    fun buildMediaSourceForStream(
         item: MediaItem,
-        streamUrl: String,
-        startPositionMs: Long,
-        muted: Boolean = false
-    ): ExoPlayer {
-        Log.d(
-            "FalconTV",
-            "VideoPlayer preparing stream: $streamUrl (muted=$muted, startMs=$startPositionMs, subs=${item.subtitles.size}, sources=${item.sourceOptions.size})"
-        )
+        streamUrl: String
+    ): MediaSource {
+        PlayerNetworkPool.prewarmUrl(streamUrl)
         val ua = item.userAgent
             ?: item.headers["User-Agent"]
             ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
@@ -952,15 +1023,23 @@ fun VideoPlayerScreen(
             return if (sources.size > 1) MergingMediaSource(*sources.toTypedArray()) else primarySource
         }
 
-        val mediaSource: MediaSource = if (isHlsStream) {
-            val hlsItem = ExoMediaItem.Builder()
+        return if (isHlsStream) {
+            val hlsItemBuilder = ExoMediaItem.Builder()
                 .setUri(Uri.parse(streamUrl))
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
-                .build()
+            if (isLiveTv) {
+                hlsItemBuilder.setLiveConfiguration(
+                    ExoMediaItem.LiveConfiguration.Builder()
+                        .setTargetOffsetMs(2_000L)
+                        .setMinOffsetMs(1_000L)
+                        .setMaxOffsetMs(6_000L)
+                        .build()
+                )
+            }
             val primaryHlsSource = HlsMediaSource.Factory(dataSourceFactory)
                 .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 .setAllowChunklessPreparation(true)
-                .createMediaSource(hlsItem)
+                .createMediaSource(hlsItemBuilder.build())
             mergeGracefulSubtitles(primaryHlsSource)
         } else {
             val exoMediaItem = ExoMediaItem.Builder()
@@ -971,6 +1050,19 @@ fun VideoPlayerScreen(
                 .createMediaSource(exoMediaItem)
             mergeGracefulSubtitles(primarySource)
         }
+    }
+
+    fun buildConfiguredExoPlayer(
+        item: MediaItem,
+        streamUrl: String,
+        startPositionMs: Long,
+        muted: Boolean = false
+    ): ExoPlayer {
+        Log.d(
+            "FalconTV",
+            "VideoPlayer preparing stream: $streamUrl (live=$isLiveTv, muted=$muted, startMs=$startPositionMs, subs=${item.subtitles.size}, sources=${item.sourceOptions.size})"
+        )
+        val mediaSource = buildMediaSourceForStream(item, streamUrl)
 
         val trackSelector = DefaultTrackSelector(context).apply {
             val paramsBuilder = buildUponParameters()
@@ -999,29 +1091,61 @@ fun VideoPlayerScreen(
         }
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
-        val loadControl = if (isLowRamDevice) {
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    /* minBufferMs = */ 10_000,
-                    /* maxBufferMs = */ 22_000,
-                    /* bufferForPlaybackMs = */ 750,
-                    /* bufferForPlaybackAfterRebufferMs = */ 2_000
-                )
-                .setTargetBufferBytes(16 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .setBackBuffer(0, false)
-                .build()
-        } else {
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    /* minBufferMs = */ 15_000,
-                    /* maxBufferMs = */ 45_000,
-                    /* bufferForPlaybackMs = */ 500,
-                    /* bufferForPlaybackAfterRebufferMs = */ 1_500
-                )
-                .setTargetBufferBytes(48 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build()
+
+        // Low-latency first-frame buffer thresholds: start rendering immediately on the first keyframe
+        // while keeping ample steady-state buffer to avoid mid-stream stalls.
+        val loadControl = when {
+            isLowRamDevice && isLiveTv -> {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 6_000,
+                        /* maxBufferMs = */ 16_000,
+                        /* bufferForPlaybackMs = */ 300,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_100
+                    )
+                    .setTargetBufferBytes(14 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .setBackBuffer(0, false)
+                    .build()
+            }
+            isLowRamDevice -> {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 10_000,
+                        /* maxBufferMs = */ 22_000,
+                        /* bufferForPlaybackMs = */ 350,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_300
+                    )
+                    .setTargetBufferBytes(16 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .setBackBuffer(0, false)
+                    .build()
+            }
+            isLiveTv -> {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 8_000,
+                        /* maxBufferMs = */ 28_000,
+                        /* bufferForPlaybackMs = */ 200,
+                        /* bufferForPlaybackAfterRebufferMs = */ 800
+                    )
+                    .setTargetBufferBytes(36 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .setBackBuffer(0, false)
+                    .build()
+            }
+            else -> {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 15_000,
+                        /* maxBufferMs = */ 45_000,
+                        /* bufferForPlaybackMs = */ 250,
+                        /* bufferForPlaybackAfterRebufferMs = */ 950
+                    )
+                    .setTargetBufferBytes(48 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            }
         }
 
         return ExoPlayer.Builder(context, renderersFactory)
@@ -1047,7 +1171,8 @@ fun VideoPlayerScreen(
     var lastAppliedSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var activeListener by remember { mutableStateOf<Player.Listener?>(null) }
 
-    // Create/replace primary player on initial load, manual source switch, external subtitle attach, explicit retry, or ON_START restore
+    // Create/replace primary player on initial load, manual source switch, external subtitle attach, explicit retry, or ON_START restore.
+    // Reuses the active ExoPlayer + hardware MediaCodec pipeline on fast channel/source switches instead of tearing down & reallocating.
     LaunchedEffect(
         resolvedStreamUrl,
         mediaItem.subtitles,
@@ -1073,6 +1198,7 @@ fun VideoPlayerScreen(
         val isSubtitleReload = activeExoPlayer != null &&
             activeStreamUrl == resolvedStreamUrl &&
             lastAppliedSubtitles != mediaItem.subtitles
+        val isExplicitRetry = retryTrigger != lastAppliedRetry && lastAppliedRetry >= 0
 
         hasReachedReady = false
         isBuffering = true
@@ -1094,25 +1220,55 @@ fun VideoPlayerScreen(
         } else {
             previousPlayer?.playWhenReady ?: true
         }
-        val newPlayer = buildConfiguredExoPlayer(
-            item = latestMediaItem,
-            streamUrl = resolvedStreamUrl,
-            startPositionMs = resumePosOnRebuild
-        )
-        newPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
-        newPlayer.playWhenReady = wasPlayingBeforeRebuild
-        val listener = attachPlayerListener(newPlayer, latestMediaItem)
 
-        activeStreamUrl = resolvedStreamUrl
-        lastAppliedRetry = retryTrigger
-        lastAppliedBackgroundRestore = backgroundRestoreTrigger
-        lastAppliedSubtitles = mediaItem.subtitles
-        activeListener = listener
-        activeExoPlayer = newPlayer
+        val canReuseExistingPlayer = previousPlayer != null &&
+            !isRestoringFromBackground &&
+            !isExplicitRetry &&
+            previousPlayer.playerError == null
 
-        if (previousPlayer != null) {
+        if (canReuseExistingPlayer) {
+            Log.d("FalconTV", "Fast ExoPlayer reuse for stream switch: $resolvedStreamUrl")
             previousListener?.let { previousPlayer.removeListener(it) }
-            previousPlayer.release()
+            val nextMediaSource = buildMediaSourceForStream(latestMediaItem, resolvedStreamUrl)
+            previousPlayer.stop()
+            previousPlayer.clearMediaItems()
+            if (resumePosOnRebuild > 0L) {
+                previousPlayer.setMediaSource(nextMediaSource, resumePosOnRebuild)
+            } else {
+                previousPlayer.setMediaSource(nextMediaSource)
+            }
+            previousPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+            previousPlayer.playWhenReady = wasPlayingBeforeRebuild
+            val listener = attachPlayerListener(previousPlayer, latestMediaItem)
+            previousPlayer.prepare()
+
+            activeStreamUrl = resolvedStreamUrl
+            lastAppliedRetry = retryTrigger
+            lastAppliedBackgroundRestore = backgroundRestoreTrigger
+            lastAppliedSubtitles = mediaItem.subtitles
+            activeListener = listener
+            activeExoPlayer = previousPlayer
+        } else {
+            val newPlayer = buildConfiguredExoPlayer(
+                item = latestMediaItem,
+                streamUrl = resolvedStreamUrl,
+                startPositionMs = resumePosOnRebuild
+            )
+            newPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+            newPlayer.playWhenReady = wasPlayingBeforeRebuild
+            val listener = attachPlayerListener(newPlayer, latestMediaItem)
+
+            activeStreamUrl = resolvedStreamUrl
+            lastAppliedRetry = retryTrigger
+            lastAppliedBackgroundRestore = backgroundRestoreTrigger
+            lastAppliedSubtitles = mediaItem.subtitles
+            activeListener = listener
+            activeExoPlayer = newPlayer
+
+            if (previousPlayer != null) {
+                previousListener?.let { previousPlayer.removeListener(it) }
+                previousPlayer.release()
+            }
         }
     }
 
@@ -1287,10 +1443,34 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto hide controls (6s on TV for comfortable D-Pad navigation, 4s on touch; resets on every interaction)
-    LaunchedEffect(areControlsVisible, isPlaying, activeModal, controlsInteractionNonce) {
-        if (areControlsVisible && isPlaying && activeModal == PlayerSettingsModal.NONE) {
-            delay(if (isTv) 6_000L else 4_000L)
+    // Keep HUD open while scrolling the Live TV channel list, and reset auto-hide timer when scroll finishes
+    val isChannelListScrolling = liveChannelListState.isScrollInProgress
+    LaunchedEffect(isChannelListScrolling) {
+        if (!isChannelListScrolling && areControlsVisible) {
+            controlsInteractionNonce++
+        }
+    }
+
+    // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list)
+    LaunchedEffect(
+        areControlsVisible,
+        isPlaying,
+        activeModal,
+        controlsInteractionNonce,
+        isChannelListScrolling,
+        showLiveChannelDrawer
+    ) {
+        if (areControlsVisible &&
+            isPlaying &&
+            activeModal == PlayerSettingsModal.NONE &&
+            !isChannelListScrolling
+        ) {
+            val hideDelayMs = when {
+                showLiveChannelDrawer -> 6_500L
+                isTv -> 6_000L
+                else -> 4_000L
+            }
+            delay(hideDelayMs)
             areControlsVisible = false
         }
     }
@@ -1437,14 +1617,47 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Keep D-Pad focus anchored at all times (Error Retry -> Play/Pause when HUD opens -> Root player when HUD hides)
+    val activeLiveChannelIndex = remember(liveTvChannels, activeLiveTvChannelId, mediaItem.id, resolvedStreamUrl) {
+        if (!showLiveChannelDrawer) {
+            -1
+        } else {
+            val targetId = activeLiveTvChannelId ?: mediaItem.id
+            liveTvChannels.indexOfFirst { ch ->
+                ch.id == targetId ||
+                    (resolvedStreamUrl.isNotBlank() && ch.streamUrl.equals(resolvedStreamUrl, ignoreCase = true))
+            }
+        }
+    }
+
+    // Auto-scroll left Live TV channel list so the currently playing channel is comfortably visible when HUD opens
+    LaunchedEffect(areControlsVisible, activeLiveChannelIndex, showLiveChannelDrawer) {
+        if (areControlsVisible && showLiveChannelDrawer && activeLiveChannelIndex >= 0) {
+            val visibleIndices = liveChannelListState.layoutInfo.visibleItemsInfo.map { it.index }
+            if (activeLiveChannelIndex !in visibleIndices) {
+                liveChannelListState.scrollToItem((activeLiveChannelIndex - 2).coerceAtLeast(0))
+            }
+        }
+    }
+
+    // Keep D-Pad focus anchored at all times (Error Retry -> Channel List / Play-Pause when HUD opens -> Root player when HUD hides)
     LaunchedEffect(areControlsVisible, activeModal, errorMessage) {
         if (activeModal != PlayerSettingsModal.NONE) return@LaunchedEffect
         delay(60L)
         when {
             errorMessage != null -> retryButtonFocusRequester.safeRequestFocus()
-            areControlsVisible -> playPauseFocusRequester.safeRequestFocus()
-            else -> rootPlayerFocusRequester.safeRequestFocus()
+            areControlsVisible -> {
+                if (requestLiveChannelListFocusOnOpen && showLiveChannelDrawer) {
+                    requestLiveChannelListFocusOnOpen = false
+                    activeLiveChannelFocusRequester.safeRequestFocus()
+                } else {
+                    requestLiveChannelListFocusOnOpen = false
+                    playPauseFocusRequester.safeRequestFocus()
+                }
+            }
+            else -> {
+                requestLiveChannelListFocusOnOpen = false
+                rootPlayerFocusRequester.safeRequestFocus()
+            }
         }
     }
 
@@ -1572,20 +1785,50 @@ fun VideoPlayerScreen(
                         controlsInteractionNonce++
                         true
                     }
-                    Key.MediaNext -> {
-                        if (hasNextEpisode && !isSwitchingSource) {
-                            latestOnPlayNextEpisode()
+                    Key.ChannelUp, Key.PageUp -> {
+                        if (hasAdjacentLiveChannels && !isSwitchingSource) {
+                            latestOnPlayNextLiveChannel()
+                            controlsInteractionNonce++
                             true
                         } else {
                             false
                         }
                     }
-                    Key.MediaPrevious -> {
-                        if (hasPreviousEpisode && !isSwitchingSource) {
-                            latestOnPlayPreviousEpisode()
+                    Key.ChannelDown, Key.PageDown -> {
+                        if (hasAdjacentLiveChannels && !isSwitchingSource) {
+                            latestOnPlayPreviousLiveChannel()
+                            controlsInteractionNonce++
                             true
                         } else {
                             false
+                        }
+                    }
+                    Key.MediaNext -> {
+                        when {
+                            hasAdjacentLiveChannels && !isSwitchingSource -> {
+                                latestOnPlayNextLiveChannel()
+                                controlsInteractionNonce++
+                                true
+                            }
+                            hasNextEpisode && !isSwitchingSource -> {
+                                latestOnPlayNextEpisode()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    Key.MediaPrevious -> {
+                        when {
+                            hasAdjacentLiveChannels && !isSwitchingSource -> {
+                                latestOnPlayPreviousLiveChannel()
+                                controlsInteractionNonce++
+                                true
+                            }
+                            hasPreviousEpisode && !isSwitchingSource -> {
+                                latestOnPlayPreviousEpisode()
+                                true
+                            }
+                            else -> false
                         }
                     }
                     Key.Menu, Key.Info -> {
@@ -1608,9 +1851,15 @@ fun VideoPlayerScreen(
                     }
                     Key.DirectionLeft -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            seekByDeltaMs(-10_000L)
-                            areControlsVisible = true
-                            controlsInteractionNonce++
+                            if (showLiveChannelDrawer) {
+                                requestLiveChannelListFocusOnOpen = true
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                            } else {
+                                seekByDeltaMs(-10_000L)
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                            }
                             true
                         } else {
                             false
@@ -1618,9 +1867,14 @@ fun VideoPlayerScreen(
                     }
                     Key.DirectionRight -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            seekByDeltaMs(10_000L)
-                            areControlsVisible = true
-                            controlsInteractionNonce++
+                            if (isLiveTv) {
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                            } else {
+                                seekByDeltaMs(10_000L)
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                            }
                             true
                         } else {
                             false
@@ -1642,10 +1896,21 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(showLiveChannelDrawer) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
                     val downPos = down.position
+                    // Let the left Live TV channel list consume its own taps and vertical scrolling
+                    // without triggering screen brightness drag or closing the HUD overlay.
+                    val drawerRect = if (areControlsVisible && showLiveChannelDrawer) {
+                        liveChannelDrawerBounds
+                    } else {
+                        null
+                    }
+                    if (drawerRect != null && drawerRect.contains(downPos)) {
+                        controlsInteractionNonce++
+                        return@awaitEachGesture
+                    }
                     val boxW = size.width.toFloat().coerceAtLeast(1f)
                     val boxH = size.height.toFloat().coerceAtLeast(1f)
                     val touchSlop = viewConfiguration.touchSlop
@@ -1908,105 +2173,170 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Center Controls (Prev Episode [Series], Rewind, Play/Pause, Forward, Next Episode [Series])
-                val showEpisodeTransport = isSeries || hasPreviousEpisode || hasNextEpisode
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (showEpisodeTransport) 16.dp else 24.dp)
-                ) {
-                    if (showEpisodeTransport) {
-                        IconButton(
-                            onClick = { latestOnPlayPreviousEpisode() },
-                            enabled = hasPreviousEpisode && !isSwitchingSource,
+                // Left Semi-Transparent Channel List Overlay (Live TV)
+                val liveDrawerWidth = when {
+                    isTv -> 252.dp
+                    isLandscape -> 224.dp
+                    else -> 192.dp
+                }
+                if (showLiveChannelDrawer) {
+                    DisposableEffect(Unit) {
+                        onDispose { liveChannelDrawerBounds = null }
+                    }
+                    LiveTvPlayerChannelDrawer(
+                        channels = liveTvChannels,
+                        activeChannelIndex = activeLiveChannelIndex,
+                        favoriteKeySet = liveTvFavoriteKeySet,
+                        listState = liveChannelListState,
+                        activeChannelFocusRequester = activeLiveChannelFocusRequester,
+                        hasAdjacentChannels = hasAdjacentLiveChannels,
+                        isSwitching = isSwitchingSource,
+                        onSelectChannel = { channel ->
+                            controlsInteractionNonce++
+                            latestOnSelectLiveTvChannel(channel)
+                        },
+                        onPreviousChannel = {
+                            controlsInteractionNonce++
+                            latestOnPlayPreviousLiveChannel()
+                        },
+                        onNextChannel = {
+                            controlsInteractionNonce++
+                            latestOnPlayNextLiveChannel()
+                        },
+                        onMoveFocusToControls = {
+                            controlsInteractionNonce++
+                            playPauseFocusRequester.safeRequestFocus()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                            .padding(
+                                start = 12.dp,
+                                top = if (isTv) 62.dp else 58.dp,
+                                bottom = if (isTv) 68.dp else 64.dp
+                            )
+                            .width(liveDrawerWidth)
+                            .fillMaxHeight()
+                            .onGloballyPositioned { coords ->
+                                liveChannelDrawerBounds = coords.boundsInRoot()
+                            }
+                    )
+                }
+
+                // Center Controls:
+                // - Live TV: [Önceki Kanal] — [Oynat/Durdur] — [Sonraki Kanal] (shifted right of channel list in landscape)
+                // - Movies/Series: [Prev Episode] — [10s Geri] — [Oynat/Durdur] — [10s İleri] — [Next Episode]
+                val centerControlsHorizontalOffset = if (showLiveChannelDrawer && (isLandscape || isTv)) {
+                    (liveDrawerWidth / 2) + 8.dp
+                } else {
+                    0.dp
+                }
+                if (isLiveTv) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset(x = centerControlsHorizontalOffset),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        if (hasAdjacentLiveChannels) {
+                            LiveChannelTransportButton(
+                                icon = Icons.Default.SkipPrevious,
+                                label = "Önceki",
+                                enabled = !isSwitchingSource,
+                                onClick = {
+                                    controlsInteractionNonce++
+                                    latestOnPlayPreviousLiveChannel()
+                                }
+                            )
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(64.dp)
+                                .focusRequester(playPauseFocusRequester)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
-                                    scaleOnFocus = 1.12f,
-                                    focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                    borderWidth = 3.dp,
+                                    scaleOnFocus = 1.10f
                                 )
+                                .clickable {
+                                    togglePlayPauseFromRemote()
+                                }
                         ) {
                             Icon(
-                                imageVector = Icons.Default.SkipPrevious,
-                                contentDescription = "Önceki Bölüm",
-                                tint = if (hasPreviousEpisode) Color.White else Color.White.copy(alpha = 0.32f),
-                                modifier = Modifier.size(34.dp)
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Oynat/Durdur",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(14.dp)
+                                    .fillMaxSize()
+                            )
+                        }
+
+                        if (hasAdjacentLiveChannels) {
+                            LiveChannelTransportButton(
+                                icon = Icons.Default.SkipNext,
+                                label = "Sonraki",
+                                enabled = !isSwitchingSource,
+                                onClick = {
+                                    controlsInteractionNonce++
+                                    latestOnPlayNextLiveChannel()
+                                }
                             )
                         }
                     }
-
-                    IconButton(
-                        onClick = { seekByDeltaMs(-10_000L) },
-                        modifier = Modifier
-                            .size(52.dp)
-                            .tvFocusHighlight(
-                                shape = CircleShape,
-                                scaleOnFocus = 1.12f,
-                                focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
-                            )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Replay10,
-                            contentDescription = "10s Geri",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .padding(4.dp)
-                                .fillMaxSize()
-                        )
+                } else {
+                    val showPausedSideCard = pausedContentInfo != null &&
+                        !isPlaying &&
+                        hasReachedReady &&
+                        !isBuffering &&
+                        !isSwitchingSource &&
+                        errorMessage == null &&
+                        activeModal == PlayerSettingsModal.NONE
+                    val pausedSideOffset = if (showPausedSideCard && (isLandscape || isTv)) {
+                        val cardW = if (isTv) 304.dp else 264.dp
+                        (cardW / 2) + 10.dp
+                    } else {
+                        0.dp
                     }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary,
+                    val showEpisodeTransport = isSeries || hasPreviousEpisode || hasNextEpisode
+                    Row(
                         modifier = Modifier
-                            .size(66.dp)
-                            .focusRequester(playPauseFocusRequester)
-                            .tvFocusHighlight(
-                                shape = CircleShape,
-                                borderWidth = 3.dp,
-                                scaleOnFocus = 1.10f
-                            )
-                            .clickable {
-                                togglePlayPauseFromRemote()
+                            .align(Alignment.Center)
+                            .offset(x = pausedSideOffset),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (showEpisodeTransport) 16.dp else 24.dp)
+                    ) {
+                        if (showEpisodeTransport) {
+                            IconButton(
+                                onClick = { latestOnPlayPreviousEpisode() },
+                                enabled = hasPreviousEpisode && !isSwitchingSource,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .tvFocusHighlight(
+                                        shape = CircleShape,
+                                        scaleOnFocus = 1.12f,
+                                        focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SkipPrevious,
+                                    contentDescription = "Önceki Bölüm",
+                                    tint = if (hasPreviousEpisode) Color.White else Color.White.copy(alpha = 0.32f),
+                                    modifier = Modifier.size(34.dp)
+                                )
                             }
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Oynat/Durdur",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .padding(14.dp)
-                                .fillMaxSize()
-                        )
-                    }
+                        }
 
-                    IconButton(
-                        onClick = { seekByDeltaMs(10_000L) },
-                        modifier = Modifier
-                            .size(52.dp)
-                            .tvFocusHighlight(
-                                shape = CircleShape,
-                                scaleOnFocus = 1.12f,
-                                focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
-                            )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Forward10,
-                            contentDescription = "10s İleri",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .padding(4.dp)
-                                .fillMaxSize()
-                        )
-                    }
-
-                    if (showEpisodeTransport) {
                         IconButton(
-                            onClick = { latestOnPlayNextEpisode() },
-                            enabled = hasNextEpisode && !isSwitchingSource,
+                            onClick = { seekByDeltaMs(-10_000L) },
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(52.dp)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     scaleOnFocus = 1.12f,
@@ -2014,11 +2344,79 @@ fun VideoPlayerScreen(
                                 )
                         ) {
                             Icon(
-                                imageVector = Icons.Default.SkipNext,
-                                contentDescription = "Sonraki Bölüm",
-                                tint = if (hasNextEpisode) Color.White else Color.White.copy(alpha = 0.32f),
-                                modifier = Modifier.size(34.dp)
+                                imageVector = Icons.Default.Replay10,
+                                contentDescription = "10s Geri",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .fillMaxSize()
                             )
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(66.dp)
+                                .focusRequester(playPauseFocusRequester)
+                                .tvFocusHighlight(
+                                    shape = CircleShape,
+                                    borderWidth = 3.dp,
+                                    scaleOnFocus = 1.10f
+                                )
+                                .clickable {
+                                    togglePlayPauseFromRemote()
+                                }
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Oynat/Durdur",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(14.dp)
+                                    .fillMaxSize()
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { seekByDeltaMs(10_000L) },
+                            modifier = Modifier
+                                .size(52.dp)
+                                .tvFocusHighlight(
+                                    shape = CircleShape,
+                                    scaleOnFocus = 1.12f,
+                                    focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Forward10,
+                                contentDescription = "10s İleri",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .fillMaxSize()
+                            )
+                        }
+
+                        if (showEpisodeTransport) {
+                            IconButton(
+                                onClick = { latestOnPlayNextEpisode() },
+                                enabled = hasNextEpisode && !isSwitchingSource,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .tvFocusHighlight(
+                                        shape = CircleShape,
+                                        scaleOnFocus = 1.12f,
+                                        focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SkipNext,
+                                    contentDescription = "Sonraki Bölüm",
+                                    tint = if (hasNextEpisode) Color.White else Color.White.copy(alpha = 0.32f),
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2035,87 +2433,89 @@ fun VideoPlayerScreen(
                     var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
                     val displayedPositionMs = scrubPositionMs ?: currentPositionMs
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = formatTime(displayedPositionMs),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = if (totalDurationMs > 0) formatTime(totalDurationMs) else "CANLI YAYIN",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    if (totalDurationMs > 0) {
-                        val maxRange = totalDurationMs.toFloat().coerceAtLeast(1f)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .tvFocusHighlight(
-                                    shape = RoundedCornerShape(10.dp),
-                                    scaleOnFocus = 1.0f,
-                                    focusedBackgroundColor = Color.White.copy(alpha = 0.10f)
-                                )
-                                .onPreviewKeyEvent { keyEvent ->
-                                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                    when (keyEvent.key) {
-                                        Key.DirectionLeft -> {
-                                            seekByDeltaMs(-10_000L)
-                                            controlsInteractionNonce++
-                                            true
-                                        }
-                                        Key.DirectionRight -> {
-                                            seekByDeltaMs(10_000L)
-                                            controlsInteractionNonce++
-                                            true
-                                        }
-                                        Key.DirectionUp -> {
-                                            focusManager.moveFocus(FocusDirection.Up)
-                                            true
-                                        }
-                                        Key.DirectionDown -> {
-                                            focusManager.moveFocus(FocusDirection.Down)
-                                            true
-                                        }
-                                        else -> false
-                                    }
-                                }
-                                .padding(horizontal = 4.dp)
+                    if (!isLiveTv) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Slider(
-                                value = displayedPositionMs.toFloat().coerceIn(0f, maxRange),
-                                onValueChange = { newValue ->
-                                    scrubPositionMs = newValue.toLong().coerceIn(0L, totalDurationMs)
-                                },
-                                onValueChangeFinished = {
-                                    val target = scrubPositionMs
-                                    scrubPositionMs = null
-                                    if (target != null) {
-                                        currentPositionMs = target
-                                        activeExoPlayer?.seekTo(target)
-                                    }
-                                },
-                                valueRange = 0f..maxRange,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                )
+                            Text(
+                                text = formatTime(displayedPositionMs),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (totalDurationMs > 0) formatTime(totalDurationMs) else "CANLI YAYIN",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
+
+                        if (totalDurationMs > 0) {
+                            val maxRange = totalDurationMs.toFloat().coerceAtLeast(1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .tvFocusHighlight(
+                                        shape = RoundedCornerShape(10.dp),
+                                        scaleOnFocus = 1.0f,
+                                        focusedBackgroundColor = Color.White.copy(alpha = 0.10f)
+                                    )
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (keyEvent.key) {
+                                            Key.DirectionLeft -> {
+                                                seekByDeltaMs(-10_000L)
+                                                controlsInteractionNonce++
+                                                true
+                                            }
+                                            Key.DirectionRight -> {
+                                                seekByDeltaMs(10_000L)
+                                                controlsInteractionNonce++
+                                                true
+                                            }
+                                            Key.DirectionUp -> {
+                                                focusManager.moveFocus(FocusDirection.Up)
+                                                true
+                                            }
+                                            Key.DirectionDown -> {
+                                                focusManager.moveFocus(FocusDirection.Down)
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp)
+                            ) {
+                                Slider(
+                                    value = displayedPositionMs.toFloat().coerceIn(0f, maxRange),
+                                    onValueChange = { newValue ->
+                                        scrubPositionMs = newValue.toLong().coerceIn(0L, totalDurationMs)
+                                    },
+                                    onValueChangeFinished = {
+                                        val target = scrubPositionMs
+                                        scrubPositionMs = null
+                                        if (target != null) {
+                                            currentPositionMs = target
+                                            activeExoPlayer?.seekTo(target)
+                                        }
+                                    },
+                                    valueRange = 0f..maxRange,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                    )
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Feature Action Chips: Audio/Language, Subtitles, Quality, Speed
+                    // Feature Action Chips: Live TV Prev/Next Channel + Audio/Language, Subtitles, Quality, Speed
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2124,18 +2524,40 @@ fun VideoPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (hasAdjacentLiveChannels) {
+                            PlayerActionPill(
+                                icon = Icons.Default.SkipPrevious,
+                                label = "Önceki Kanal",
+                                highlighted = false,
+                                onClick = {
+                                    controlsInteractionNonce++
+                                    latestOnPlayPreviousLiveChannel()
+                                }
+                            )
+                            PlayerActionPill(
+                                icon = Icons.Default.SkipNext,
+                                label = "Sonraki Kanal",
+                                highlighted = false,
+                                onClick = {
+                                    controlsInteractionNonce++
+                                    latestOnPlayNextLiveChannel()
+                                }
+                            )
+                        }
                         PlayerActionPill(
                             icon = Icons.Default.Audiotrack,
                             label = "Dil: $activeAudioSummary",
                             highlighted = audioTracks.size > 1,
                             onClick = { activeModal = PlayerSettingsModal.AUDIO_LANGUAGE }
                         )
-                        PlayerActionPill(
-                            icon = Icons.Default.Subtitles,
-                            label = "Altyazı: $activeSubtitleSummary",
-                            highlighted = !areSubtitlesOff && subtitleTracks.isNotEmpty(),
-                            onClick = { activeModal = PlayerSettingsModal.SUBTITLE }
-                        )
+                        if (!isLiveTv || subtitleTracks.isNotEmpty()) {
+                            PlayerActionPill(
+                                icon = Icons.Default.Subtitles,
+                                label = "Altyazı: $activeSubtitleSummary",
+                                highlighted = !areSubtitlesOff && subtitleTracks.isNotEmpty(),
+                                onClick = { activeModal = PlayerSettingsModal.SUBTITLE }
+                            )
+                        }
                         if (videoQualities.isNotEmpty()) {
                             PlayerActionPill(
                                 icon = Icons.Default.HighQuality,
@@ -2144,14 +2566,63 @@ fun VideoPlayerScreen(
                                 onClick = { activeModal = PlayerSettingsModal.QUALITY }
                             )
                         }
-                        PlayerActionPill(
-                            icon = Icons.Default.Speed,
-                            label = "${formatSpeed(playbackSpeed)}x",
-                            highlighted = playbackSpeed != 1.0f,
-                            onClick = { activeModal = PlayerSettingsModal.SPEED }
-                        )
+                        if (!isLiveTv) {
+                            PlayerActionPill(
+                                icon = Icons.Default.Speed,
+                                label = "${formatSpeed(playbackSpeed)}x",
+                                highlighted = playbackSpeed != 1.0f,
+                                onClick = { activeModal = PlayerSettingsModal.SPEED }
+                            )
+                        }
                     }
                 }
+            }
+        }
+
+        // Paused Movie/Series Side Content Info Card (shown on the left edge whenever VOD playback is paused)
+        val showPausedContentOverlay = !isLiveTv &&
+            pausedContentInfo != null &&
+            !isPlaying &&
+            hasReachedReady &&
+            !isBuffering &&
+            !isSwitchingSource &&
+            errorMessage == null &&
+            activeModal == PlayerSettingsModal.NONE
+        val isWidePausedLayout = isLandscape || isTv
+        AnimatedVisibility(
+            visible = showPausedContentOverlay,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { -it / 3 }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { -it / 3 }),
+            modifier = if (isWidePausedLayout) {
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                    .padding(
+                        start = 14.dp,
+                        top = if (isTv) 64.dp else 58.dp,
+                        bottom = if (isTv) 76.dp else 72.dp
+                    )
+                    .width(if (isTv) 304.dp else 264.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        bottom = if (areControlsVisible) 114.dp else 26.dp
+                    )
+                    .fillMaxWidth()
+            }
+        ) {
+            if (pausedContentInfo != null) {
+                PausedContentSideCard(
+                    info = pausedContentInfo,
+                    isTv = isTv,
+                    isCompactHorizontal = !isWidePausedLayout
+                )
             }
         }
 
@@ -3696,4 +4167,477 @@ private fun applySubtitleStyleToView(
     view.setApplyEmbeddedStyles(false)
     view.setApplyEmbeddedFontSizes(false)
 }
+
+@Composable
+private fun LiveChannelTransportButton(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = Color(0xFF0C111E).copy(alpha = 0.62f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        modifier = Modifier
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(22.dp),
+                scaleOnFocus = 1.08f,
+                focusedBackgroundColor = Color.White.copy(alpha = 0.20f)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (label == "Önceki") {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = "$label Kanal",
+                    tint = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Text(
+                text = label,
+                color = if (enabled) Color.White else Color.White.copy(alpha = 0.38f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (label != "Önceki") {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = "$label Kanal",
+                    tint = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveTvPlayerChannelDrawer(
+    channels: List<LiveTvChannel>,
+    activeChannelIndex: Int,
+    favoriteKeySet: Set<String>,
+    listState: LazyListState,
+    activeChannelFocusRequester: FocusRequester,
+    hasAdjacentChannels: Boolean,
+    isSwitching: Boolean,
+    onSelectChannel: (LiveTvChannel) -> Unit,
+    onPreviousChannel: () -> Unit,
+    onNextChannel: () -> Unit,
+    onMoveFocusToControls: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF080C16).copy(alpha = 0.56f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Header: "Kanallar" + active index + quick Önceki / Sonraki Kanal buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.24f))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Kanallar",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    val subtitle = if (activeChannelIndex >= 0) {
+                        "${activeChannelIndex + 1} / ${channels.size}"
+                    } else {
+                        "${channels.size} kanal"
+                    }
+                    Text(
+                        text = subtitle,
+                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
+
+                if (hasAdjacentChannels) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .size(28.dp)
+                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
+                                .clickable(enabled = !isSwitching, onClick = onPreviousChannel)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.SkipPrevious,
+                                    contentDescription = "Önceki Kanal",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .size(28.dp)
+                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                                        onMoveFocusToControls()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clickable(enabled = !isSwitching, onClick = onNextChannel)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.SkipNext,
+                                    contentDescription = "Sonraki Kanal",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(
+                    items = channels,
+                    key = { idx, ch -> "player_ltv_${idx}_${ch.id}" }
+                ) { index, channel ->
+                    val isCurrent = index == activeChannelIndex
+                    val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
+                    val attachActiveRequester = isCurrent || (activeChannelIndex < 0 && index == 0)
+                    LiveTvPlayerChannelRow(
+                        index = index,
+                        channel = channel,
+                        isCurrent = isCurrent,
+                        isFavorite = isFav,
+                        focusRequester = if (attachActiveRequester) activeChannelFocusRequester else null,
+                        onClick = { onSelectChannel(channel) },
+                        onMoveFocusRight = onMoveFocusToControls
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveTvPlayerChannelRow(
+    index: Int,
+    channel: LiveTvChannel,
+    isCurrent: Boolean,
+    isFavorite: Boolean,
+    focusRequester: FocusRequester?,
+    onClick: () -> Unit,
+    onMoveFocusRight: () -> Unit
+) {
+    var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
+    val accent = Color(channel.accentHex)
+    val rowShape = RoundedCornerShape(10.dp)
+    val bgColor = when {
+        isCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
+        else -> Color.White.copy(alpha = 0.05f)
+    }
+    val borderColor = when {
+        isCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.80f)
+        isFavorite -> Color(0xFFEF4444).copy(alpha = 0.30f)
+        else -> Color.Transparent
+    }
+
+    Surface(
+        shape = rowShape,
+        color = bgColor,
+        border = if (borderColor != Color.Transparent) BorderStroke(1.dp, borderColor) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .tvFocusHighlight(
+                shape = rowShape,
+                scaleOnFocus = 1.02f,
+                focusedBackgroundColor = Color.White.copy(alpha = 0.18f)
+            )
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                    onMoveFocusRight()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${index + 1}",
+                color = if (isCurrent) Color.White else Color.White.copy(alpha = 0.58f),
+                fontSize = 11.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier.widthIn(min = 18.dp)
+            )
+
+            Spacer(modifier = Modifier.width(5.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(accent.copy(alpha = 0.88f), accent.copy(alpha = 0.55f))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!logoLoaded) {
+                    Icon(
+                        imageVector = Icons.Default.Tv,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                if (channel.logoUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(if (logoLoaded) Color.White.copy(alpha = 0.93f) else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = channel.logoUrl,
+                            contentDescription = channel.name,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { logoLoaded = true },
+                            onError = { logoLoaded = false },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(3.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = channel.name,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (channel.category.isNotBlank()) {
+                    Text(
+                        text = channel.category,
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isFavorite) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = "Favori",
+                    tint = Color(0xFFEF4444),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+
+            if (isCurrent) {
+                Spacer(modifier = Modifier.width(5.dp))
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PausedContentSideCard(
+    info: PlayerPausedContentInfo,
+    isTv: Boolean,
+    isCompactHorizontal: Boolean
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF0A0E1A).copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+    ) {
+        Column(
+            modifier = Modifier.padding(if (isTv) 14.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Top row: Poster thumbnail + Title / Episode / Metadata badges
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (info.posterUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = info.posterUrl,
+                        contentDescription = info.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(if (isTv) 62.dp else 54.dp)
+                            .height(if (isTv) 90.dp else 78.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                    ) {
+                        Text(
+                            text = if (info.isSeries) "DURAKLATILDI • DİZİ" else "DURAKLATILDI • FİLM",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.4.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    Text(
+                        text = info.title,
+                        color = Color.White,
+                        fontSize = if (isTv) 15.sp else 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = if (isTv) 19.sp else 17.sp
+                    )
+
+                    if (info.episodeLabel.isNotBlank()) {
+                        Text(
+                            text = info.episodeLabel,
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    val metaTokens = remember(info.year, info.duration) {
+                        buildList {
+                            if (info.year.isNotBlank()) add(info.year)
+                            if (info.duration.isNotBlank()) add(info.duration)
+                        }
+                    }
+                    if (info.rating.isNotBlank() || metaTokens.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (info.rating.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFBBF24),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = info.rating,
+                                        color = Color(0xFFFBBF24),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            if (metaTokens.isNotEmpty()) {
+                                Text(
+                                    text = metaTokens.joinToString(" • "),
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (info.genresLabel.isNotBlank()) {
+                Text(
+                    text = info.genresLabel,
+                    color = Color.White.copy(alpha = 0.74f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (info.description.isNotBlank()) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                Text(
+                    text = info.description,
+                    color = Color.White.copy(alpha = 0.84f),
+                    fontSize = if (isTv) 12.sp else 11.sp,
+                    lineHeight = if (isTv) 17.sp else 15.sp,
+                    maxLines = if (isCompactHorizontal) 2 else if (isTv) 5 else 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+
 

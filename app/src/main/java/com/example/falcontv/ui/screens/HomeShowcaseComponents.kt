@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -59,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.HeroBannerItem
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.SiteProvider
@@ -320,17 +323,30 @@ fun HeroMovieCarousel(
     onPlayNow: (HeroBannerItem) -> Unit,
     onOpenDetails: (HeroBannerItem) -> Unit,
     onToggleSave: (HeroBannerItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    playButtonFocusRequester: FocusRequester? = null,
+    onMoveDownFromActions: (() -> Boolean)? = null
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val heroCardHeight = if (isTv) 206.dp else 352.dp
+
     if (items.isEmpty()) {
         // Yüklenirken sade yer tutucu kart
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .height(340.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .height(if (isTv) 196.dp else 340.dp)
+                .clip(RoundedCornerShape(if (isTv) 20.dp else 24.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                .then(
+                    if (playButtonFocusRequester != null) {
+                        Modifier.focusRequester(playButtonFocusRequester)
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             CircularProgressIndicator(
@@ -364,20 +380,24 @@ fun HeroMovieCarousel(
             modifier = Modifier.fillMaxWidth()
         ) { page ->
             val hero = items[page]
+            val isCurrentPage = page == pagerState.currentPage
             val isSaved = WatchProgressHelper.extractContentKey(hero.detailUrl) in savedKeySet
+            val cardShape = RoundedCornerShape(if (isTv) 20.dp else 24.dp)
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(352.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .height(heroCardHeight)
+                    .clip(cardShape)
                     .background(Color(0xFF141620))
                     .border(
                         width = 1.dp,
                         color = Color.White.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(24.dp)
+                        shape = cardShape
                     )
-                    .clickable { onOpenDetails(hero) }
+                    .then(
+                        if (!isTv) Modifier.clickable { onOpenDetails(hero) } else Modifier
+                    )
             ) {
                 // Arka Plan Görseli
                 AsyncImage(
@@ -408,7 +428,7 @@ fun HeroMovieCarousel(
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(14.dp),
+                            .padding(if (isTv) 10.dp else 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
@@ -416,7 +436,7 @@ fun HeroMovieCarousel(
                             color = Color.Black.copy(alpha = 0.45f),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(if (isTv) 30.dp else 34.dp)
                                 .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                 .clickable {
                                     val prev = if (pagerState.currentPage == 0) items.lastIndex else pagerState.currentPage - 1
@@ -427,7 +447,7 @@ fun HeroMovieCarousel(
                                 imageVector = Icons.Default.ChevronLeft,
                                 contentDescription = "Önceki",
                                 tint = Color.White,
-                                modifier = Modifier.padding(6.dp)
+                                modifier = Modifier.padding(5.dp)
                             )
                         }
                         Surface(
@@ -435,7 +455,7 @@ fun HeroMovieCarousel(
                             color = Color.Black.copy(alpha = 0.45f),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(if (isTv) 30.dp else 34.dp)
                                 .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                 .clickable {
                                     val next = (pagerState.currentPage + 1) % items.size
@@ -446,7 +466,7 @@ fun HeroMovieCarousel(
                                 imageVector = Icons.Default.ChevronRight,
                                 contentDescription = "Sonraki",
                                 tint = Color.White,
-                                modifier = Modifier.padding(6.dp)
+                                modifier = Modifier.padding(5.dp)
                             )
                         }
                     }
@@ -457,87 +477,100 @@ fun HeroMovieCarousel(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (isTv) 11.dp else 16.dp
+                        )
                 ) {
                     // Metadata Etiket Şeridi
-                    LazyRow(
+                    Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        item(key = "badge") {
+                        HeroMetaPill(
+                            text = hero.badgeLabel,
+                            highlighted = true
+                        )
+                        if (hero.rating > 0.0) {
                             HeroMetaPill(
-                                text = hero.badgeLabel,
-                                highlighted = true
+                                text = "★ ${String.format(Locale.US, "%.1f", hero.rating)}"
                             )
                         }
-                        if (hero.rating > 0.0) {
-                            item(key = "rating") {
-                                HeroMetaPill(
-                                    text = "★ ${String.format(Locale.US, "%.1f", hero.rating)}"
-                                )
-                            }
-                        }
                         if (hero.year.isNotBlank()) {
-                            item(key = "year") {
-                                HeroMetaPill(text = hero.year)
-                            }
+                            HeroMetaPill(text = hero.year)
                         }
                         if (hero.durationLabel.isNotBlank()) {
-                            item(key = "duration") {
-                                HeroMetaPill(text = hero.durationLabel)
-                            }
+                            HeroMetaPill(text = hero.durationLabel)
                         }
                         if (hero.primaryGenre.isNotBlank()) {
-                            item(key = "genre") {
-                                HeroMetaPill(text = hero.primaryGenre)
-                            }
+                            HeroMetaPill(text = hero.primaryGenre)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(if (isTv) 6.dp else 10.dp))
 
                     Text(
                         text = hero.title,
                         color = Color.White,
-                        fontSize = 24.sp,
-                        lineHeight = 28.sp,
+                        fontSize = if (isTv) 19.sp else 24.sp,
+                        lineHeight = if (isTv) 23.sp else 28.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        maxLines = 2,
+                        maxLines = if (isTv) 1 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(if (isTv) 3.dp else 6.dp))
 
                     Text(
                         text = hero.overview,
                         color = Color.White.copy(alpha = 0.80f),
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        maxLines = 2,
+                        fontSize = if (isTv) 11.5.sp else 12.5.sp,
+                        lineHeight = if (isTv) 15.sp else 17.sp,
+                        maxLines = if (isTv) 1 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(if (isTv) 9.dp else 14.dp))
+
+                    val actionButtonHeight = if (isTv) 38.dp else 46.dp
+                    val actionButtonShape = RoundedCornerShape(if (isTv) 13.dp else 16.dp)
 
                     // Aksiyon Butonları: Hemen İzle | Detaylar | Kaydet
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onPreviewKeyEvent { ev ->
+                                if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                    onMoveDownFromActions?.invoke() ?: false
+                                } else {
+                                    false
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Button(
                             onClick = { onPlayNow(hero) },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = actionButtonShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFF7ED89A),
                                 contentColor = Color(0xFF0A2414)
                             ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .weight(1.1f)
-                                .height(46.dp)
+                                .then(
+                                    if (isTv) Modifier.widthIn(min = 148.dp) else Modifier.weight(1.1f)
+                                )
+                                .height(actionButtonHeight)
+                                .then(
+                                    if (isCurrentPage && playButtonFocusRequester != null) {
+                                        Modifier.focusRequester(playButtonFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .tvFocusHighlight(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = actionButtonShape,
                                     borderColor = Color.White,
                                     borderWidth = 2.5.dp,
                                     scaleOnFocus = 1.04f
@@ -546,20 +579,20 @@ fun HeroMovieCarousel(
                             Icon(
                                 imageVector = Icons.Default.PlayArrow,
                                 contentDescription = null,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(if (isTv) 18.dp else 20.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Hemen İzle",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
+                                fontSize = if (isTv) 13.sp else 14.sp,
                                 maxLines = 1
                             )
                         }
 
                         OutlinedButton(
                             onClick = { onOpenDetails(hero) },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = actionButtonShape,
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = Color.White.copy(alpha = 0.12f),
@@ -567,23 +600,25 @@ fun HeroMovieCarousel(
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .weight(0.95f)
-                                .height(46.dp)
+                                .then(
+                                    if (isTv) Modifier.widthIn(min = 132.dp) else Modifier.weight(0.95f)
+                                )
+                                .height(actionButtonHeight)
                                 .tvFocusHighlight(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = actionButtonShape,
                                     scaleOnFocus = 1.04f
                                 )
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Info,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(if (isTv) 17.dp else 18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Detaylar",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
+                                fontSize = if (isTv) 13.sp else 14.sp,
                                 maxLines = 1
                             )
                         }
@@ -600,7 +635,7 @@ fun HeroMovieCarousel(
                                 color = if (isSaved) Color(0xFF7ED89A) else Color.White.copy(alpha = 0.24f)
                             ),
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(actionButtonHeight)
                                 .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                                 .clickable { onToggleSave(hero) }
                         ) {
@@ -609,7 +644,7 @@ fun HeroMovieCarousel(
                                     imageVector = if (isSaved) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd,
                                     contentDescription = if (isSaved) "Kaydedildi" else "Kaydet",
                                     tint = if (isSaved) Color(0xFF7ED89A) else Color.White,
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(if (isTv) 19.dp else 21.dp)
                                 )
                             }
                         }
@@ -620,7 +655,7 @@ fun HeroMovieCarousel(
 
         // Alt Sayfa Gösterge Noktaları
         if (items.size > 1) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (isTv) 6.dp else 10.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -629,7 +664,7 @@ fun HeroMovieCarousel(
                     val isSelected = pagerState.currentPage == index
                     Box(
                         modifier = Modifier
-                            .height(5.dp)
+                            .height(if (isTv) 4.dp else 5.dp)
                             .width(if (isSelected) 24.dp else 6.dp)
                             .clip(RoundedCornerShape(50))
                             .background(
@@ -710,7 +745,54 @@ fun HomeShowcaseFeed(
     onToggleFavorite: (ContentItem) -> Unit,
     onOpenProviderManager: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val feedListState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    val showContinueWatchingSection = !isTv || continueWatchingItems.isNotEmpty()
+    val hasActiveProviderSection = activeProvider != null && providerCatalogItems.isNotEmpty()
+
+    // LazyColumn item indices for deterministic TV D-Pad vertical scrolling without skipping uncomposed sections
+    val idxHero = 0
+    val idxContinue = if (showContinueWatchingSection) 1 else -1
+    val idxMovies = if (showContinueWatchingSection) 2 else 1
+    val idxSeries = idxMovies + 1
+    val idxLiveTv = idxSeries + 1
+    val idxPlatforms = idxLiveTv + 1
+    val idxProvider = if (hasActiveProviderSection) idxPlatforms + 1 else -1
+
+    val heroPlayFocusRequester = remember { FocusRequester() }
+    val continueFocusRequester = remember { FocusRequester() }
+    val moviesFirstFocusRequester = remember { FocusRequester() }
+    val moviesSeeAllFocusRequester = remember { FocusRequester() }
+    val seriesFirstFocusRequester = remember { FocusRequester() }
+    val seriesSeeAllFocusRequester = remember { FocusRequester() }
+    val liveTvFirstFocusRequester = remember { FocusRequester() }
+    val liveTvSeeAllFocusRequester = remember { FocusRequester() }
+    val platformsChipFocusRequester = remember { FocusRequester() }
+    val platformsSeeAllFocusRequester = remember { FocusRequester() }
+    val platformsPosterFocusRequester = remember { FocusRequester() }
+    val providerFirstFocusRequester = remember { FocusRequester() }
+
+    fun scrollAndFocusSection(targetIndex: Int, primaryRequester: FocusRequester, fallbackRequester: FocusRequester? = null): Boolean {
+        if (!isTv || targetIndex < 0) return false
+        scope.launch {
+            feedListState.scrollToItem(targetIndex)
+            delay(30L)
+            val focused = runCatching {
+                primaryRequester.requestFocus()
+                true
+            }.getOrDefault(false)
+            if (!focused && fallbackRequester != null) {
+                fallbackRequester.safeRequestFocus()
+            }
+        }
+        return true
+    }
+
     LazyColumn(
+        state = feedListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
     ) {
@@ -721,89 +803,172 @@ fun HomeShowcaseFeed(
                 savedKeySet = savedKeySet,
                 onPlayNow = onPlayHeroNow,
                 onOpenDetails = onOpenHeroDetails,
-                onToggleSave = onToggleSaveHero
+                onToggleSave = onToggleSaveHero,
+                playButtonFocusRequester = heroPlayFocusRequester,
+                onMoveDownFromActions = {
+                    if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
+                        scrollAndFocusSection(idxContinue, continueFocusRequester)
+                    } else {
+                        scrollAndFocusSection(
+                            idxMovies,
+                            if (featuredMovies.isNotEmpty()) moviesFirstFocusRequester else moviesSeeAllFocusRequester,
+                            moviesSeeAllFocusRequester
+                        )
+                    }
+                }
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
         }
 
-        // 2. İzlemeye Devam Et Videoları
-        item(key = "home_continue_watching") {
-            HomeSectionHeader(
-                title = "İzlemeye Devam Et",
-                trailingLabel = if (continueWatchingItems.isNotEmpty()) "${continueWatchingItems.size} içerik" else null,
-                onSeeAll = null
-            )
-            if (continueWatchingItems.isEmpty()) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Yarım bıraktığınız film ve diziler burada görünür.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        // 2. İzlemeye Devam Et Videoları (TV'de boşken yer tutucu kutu gizlenir, böylece Başlıca Filmler hemen görünür)
+        if (showContinueWatchingSection) {
+            item(key = "home_continue_watching") {
+                Column(
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> scrollAndFocusSection(idxHero, heroPlayFocusRequester)
+                                Key.DirectionDown -> scrollAndFocusSection(
+                                    idxMovies,
+                                    if (featuredMovies.isNotEmpty()) moviesFirstFocusRequester else moviesSeeAllFocusRequester,
+                                    moviesSeeAllFocusRequester
+                                )
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
                     }
-                }
-            } else {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    itemsIndexed(
-                        continueWatchingItems,
-                        key = { idx, it -> "home_cw_${idx}_${it.contentKey}_${it.episodeKey}" }
-                    ) { _, progress ->
-                        ContinueWatchingCard(
-                            progress = progress,
-                            onClick = { onResumeWatchProgress(progress) },
-                            onRemove = { onRemoveContinueWatching(progress) }
-                        )
+                    HomeSectionHeader(
+                        title = "İzlemeye Devam Et",
+                        trailingLabel = if (continueWatchingItems.isNotEmpty()) "${continueWatchingItems.size} içerik" else null,
+                        onSeeAll = null
+                    )
+                    if (continueWatchingItems.isEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Yarım bıraktığınız film ve diziler burada görünür.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(
+                                continueWatchingItems,
+                                key = { idx, it -> "home_cw_${idx}_${it.contentKey}_${it.episodeKey}" }
+                            ) { idx, progress ->
+                                ContinueWatchingCard(
+                                    progress = progress,
+                                    onClick = { onResumeWatchProgress(progress) },
+                                    onRemove = { onRemoveContinueWatching(progress) },
+                                    modifier = if (idx == 0) {
+                                        Modifier.focusRequester(continueFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                            }
+                        }
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
         }
 
         // 3. Başlıca Film İçerikleri (Alt menü 2. sekme)
         item(key = "home_featured_movies") {
             HomeSectionHeader(
                 title = "Başlıca Filmler",
-                onSeeAll = onOpenMoviesTab
+                onSeeAll = onOpenMoviesTab,
+                seeAllFocusRequester = moviesSeeAllFocusRequester,
+                onMoveUp = {
+                    if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
+                        scrollAndFocusSection(idxContinue, continueFocusRequester)
+                    } else {
+                        scrollAndFocusSection(idxHero, heroPlayFocusRequester)
+                    }
+                },
+                onMoveDown = {
+                    if (featuredMovies.isNotEmpty()) {
+                        moviesFirstFocusRequester.safeRequestFocus()
+                        true
+                    } else {
+                        scrollAndFocusSection(
+                            idxSeries,
+                            if (featuredSeries.isNotEmpty()) seriesFirstFocusRequester else seriesSeeAllFocusRequester,
+                            seriesSeeAllFocusRequester
+                        )
+                    }
+                }
             )
             if (featuredMovies.isEmpty()) {
                 HomeRowLoadingPlaceholder()
             } else {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> {
+                                    if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
+                                        scrollAndFocusSection(idxContinue, continueFocusRequester)
+                                    } else {
+                                        scrollAndFocusSection(idxHero, heroPlayFocusRequester)
+                                    }
+                                }
+                                Key.DirectionDown -> scrollAndFocusSection(
+                                    idxSeries,
+                                    if (featuredSeries.isNotEmpty()) seriesFirstFocusRequester else seriesSeeAllFocusRequester,
+                                    seriesSeeAllFocusRequester
+                                )
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
                 ) {
                     itemsIndexed(
                         featuredMovies.take(16),
                         key = { idx, it -> "hm_${idx}_${it.id}_${it.detailUrl}" }
-                    ) { _, item ->
+                    ) { idx, item ->
                         val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                         FalconPosterCard(
                             contentItem = item,
                             isFavorite = isFav,
                             onClick = { onContentItemSelected(item) },
                             onToggleFavorite = { onToggleFavorite(item) },
-                            modifier = Modifier.width(115.dp)
+                            modifier = Modifier
+                                .width(115.dp)
+                                .then(
+                                    if (idx == 0) Modifier.focusRequester(moviesFirstFocusRequester)
+                                    else Modifier
+                                )
                         )
                     }
                 }
@@ -815,26 +980,66 @@ fun HomeShowcaseFeed(
         item(key = "home_featured_series") {
             HomeSectionHeader(
                 title = "Başlıca Diziler",
-                onSeeAll = onOpenSeriesTab
+                onSeeAll = onOpenSeriesTab,
+                seeAllFocusRequester = seriesSeeAllFocusRequester,
+                onMoveUp = {
+                    scrollAndFocusSection(
+                        idxMovies,
+                        if (featuredMovies.isNotEmpty()) moviesFirstFocusRequester else moviesSeeAllFocusRequester,
+                        moviesSeeAllFocusRequester
+                    )
+                },
+                onMoveDown = {
+                    if (featuredSeries.isNotEmpty()) {
+                        seriesFirstFocusRequester.safeRequestFocus()
+                        true
+                    } else {
+                        scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester)
+                    }
+                }
             )
             if (featuredSeries.isEmpty()) {
                 HomeRowLoadingPlaceholder()
             } else {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> scrollAndFocusSection(
+                                    idxMovies,
+                                    if (featuredMovies.isNotEmpty()) moviesFirstFocusRequester else moviesSeeAllFocusRequester,
+                                    moviesSeeAllFocusRequester
+                                )
+                                Key.DirectionDown -> scrollAndFocusSection(
+                                    idxLiveTv,
+                                    liveTvFirstFocusRequester,
+                                    liveTvSeeAllFocusRequester
+                                )
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
                 ) {
                     itemsIndexed(
                         featuredSeries.take(16),
                         key = { idx, it -> "hs_${idx}_${it.id}_${it.detailUrl}" }
-                    ) { _, item ->
+                    ) { idx, item ->
                         val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                         FalconPosterCard(
                             contentItem = item,
                             isFavorite = isFav,
                             onClick = { onContentItemSelected(item) },
                             onToggleFavorite = { onToggleFavorite(item) },
-                            modifier = Modifier.width(115.dp)
+                            modifier = Modifier
+                                .width(115.dp)
+                                .then(
+                                    if (idx == 0) Modifier.focusRequester(seriesFirstFocusRequester)
+                                    else Modifier
+                                )
                         )
                     }
                 }
@@ -842,20 +1047,92 @@ fun HomeShowcaseFeed(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        // 5. Başlıca TV Kanalları (Alt menü 4. sekme)
+        // 5. Başlıca TV Kanalları (Alt menü 4. sekme — Canlı TV ile aynı sırada öncelikle favori kanallar)
         item(key = "home_live_tv") {
+            val orderedLiveChannels = remember(liveTvChannels, favoriteKeySet) {
+                DiscoveryCatalogs.orderLiveTvChannelsFavoritesFirst(
+                    channels = liveTvChannels,
+                    favoriteKeySet = favoriteKeySet
+                )
+            }
+            val favoriteLiveCount = remember(orderedLiveChannels, favoriteKeySet) {
+                orderedLiveChannels.count {
+                    DiscoveryCatalogs.liveTvFavoriteKey(it.streamUrl) in favoriteKeySet
+                }
+            }
+            val showcaseLiveChannels = remember(orderedLiveChannels, favoriteLiveCount) {
+                val maxVisible = maxOf(18, favoriteLiveCount).coerceAtMost(48)
+                orderedLiveChannels.take(maxVisible)
+            }
+            val liveTvRowState = rememberLazyListState()
+            val topChannelId = showcaseLiveChannels.firstOrNull()?.id
+            LaunchedEffect(topChannelId, favoriteLiveCount) {
+                if (showcaseLiveChannels.isNotEmpty() &&
+                    (liveTvRowState.firstVisibleItemIndex > 0 || liveTvRowState.firstVisibleItemScrollOffset > 0)
+                ) {
+                    liveTvRowState.scrollToItem(0)
+                }
+            }
+
             HomeSectionHeader(
                 title = "Başlıca TV Kanalları",
-                onSeeAll = onOpenLiveTvTab
+                trailingLabel = if (favoriteLiveCount > 0) "$favoriteLiveCount favori" else null,
+                onSeeAll = onOpenLiveTvTab,
+                seeAllFocusRequester = liveTvSeeAllFocusRequester,
+                onMoveUp = {
+                    scrollAndFocusSection(
+                        idxSeries,
+                        if (featuredSeries.isNotEmpty()) seriesFirstFocusRequester else seriesSeeAllFocusRequester,
+                        seriesSeeAllFocusRequester
+                    )
+                },
+                onMoveDown = {
+                    if (showcaseLiveChannels.isNotEmpty()) {
+                        liveTvFirstFocusRequester.safeRequestFocus()
+                        true
+                    } else {
+                        scrollAndFocusSection(idxPlatforms, platformsChipFocusRequester, platformsSeeAllFocusRequester)
+                    }
+                }
             )
             LazyRow(
+                state = liveTvRowState,
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.onPreviewKeyEvent { ev ->
+                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.DirectionUp -> scrollAndFocusSection(
+                                idxSeries,
+                                if (featuredSeries.isNotEmpty()) seriesFirstFocusRequester else seriesSeeAllFocusRequester,
+                                seriesSeeAllFocusRequester
+                            )
+                            Key.DirectionDown -> scrollAndFocusSection(
+                                idxPlatforms,
+                                platformsChipFocusRequester,
+                                platformsSeeAllFocusRequester
+                            )
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
             ) {
-                items(liveTvChannels.take(14), key = { "htv_${it.id}" }) { channel ->
+                itemsIndexed(
+                    showcaseLiveChannels,
+                    key = { idx, ch -> "htv_${idx}_${ch.id}" }
+                ) { idx, channel ->
+                    val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
                     HomeLiveTvMiniCard(
                         channel = channel,
-                        onClick = { onPlayLiveTvChannel(channel) }
+                        isFavorite = isFav,
+                        onClick = { onPlayLiveTvChannel(channel) },
+                        modifier = if (idx == 0) {
+                            Modifier.focusRequester(liveTvFirstFocusRequester)
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }
@@ -866,19 +1143,58 @@ fun HomeShowcaseFeed(
         item(key = "home_platforms") {
             HomeSectionHeader(
                 title = "Platform İçerikleri",
-                onSeeAll = onOpenPlatformsTab
+                onSeeAll = onOpenPlatformsTab,
+                seeAllFocusRequester = platformsSeeAllFocusRequester,
+                onMoveUp = {
+                    scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester)
+                },
+                onMoveDown = {
+                    platformsChipFocusRequester.safeRequestFocus()
+                    true
+                }
             )
             // Kullanıcının sıraladığı platform logoları
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.onPreviewKeyEvent { ev ->
+                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.DirectionUp -> scrollAndFocusSection(
+                                idxLiveTv,
+                                liveTvFirstFocusRequester,
+                                liveTvSeeAllFocusRequester
+                            )
+                            Key.DirectionDown -> {
+                                when {
+                                    !isHomePlatformLoading && homePlatformItems.isNotEmpty() -> {
+                                        platformsPosterFocusRequester.safeRequestFocus()
+                                        true
+                                    }
+                                    hasActiveProviderSection -> {
+                                        scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
+                                    }
+                                    else -> false
+                                }
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
             ) {
-                items(orderedPlatforms, key = { "hplat_${it.id}" }) { platform ->
+                itemsIndexed(orderedPlatforms, key = { _, it -> "hplat_${it.id}" }) { idx, platform ->
                     val isSelected = selectedHomePlatform?.id == platform.id
                     HomePlatformLogoChip(
                         platform = platform,
                         isSelected = isSelected,
-                        onClick = { onSelectHomePlatform(platform) }
+                        onClick = { onSelectHomePlatform(platform) },
+                        modifier = if (idx == 0) {
+                            Modifier.focusRequester(platformsChipFocusRequester)
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }
@@ -889,19 +1205,44 @@ fun HomeShowcaseFeed(
             } else if (homePlatformItems.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> {
+                                    platformsChipFocusRequester.safeRequestFocus()
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    if (hasActiveProviderSection) {
+                                        scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
+                                    } else {
+                                        false
+                                    }
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
                 ) {
                     itemsIndexed(
                         homePlatformItems.take(16),
                         key = { idx, it -> "hpi_${idx}_${it.id}_${it.detailUrl}" }
-                    ) { _, item ->
+                    ) { idx, item ->
                         val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                         FalconPosterCard(
                             contentItem = item,
                             isFavorite = isFav,
                             onClick = { onContentItemSelected(item) },
                             onToggleFavorite = { onToggleFavorite(item) },
-                            modifier = Modifier.width(115.dp)
+                            modifier = Modifier
+                                .width(115.dp)
+                                .then(
+                                    if (idx == 0) Modifier.focusRequester(platformsPosterFocusRequester)
+                                    else Modifier
+                                )
                         )
                     }
                 }
@@ -910,7 +1251,7 @@ fun HomeShowcaseFeed(
         }
 
         // 7. Aktif Site Kaynağı Vitrini (varsa)
-        if (activeProvider != null && providerCatalogItems.isNotEmpty()) {
+        if (hasActiveProviderSection && activeProvider != null) {
             item(key = "home_active_provider_showcase") {
                 HomeSectionHeader(
                     title = "Kaynak: ${activeProvider.name}",
@@ -924,19 +1265,39 @@ fun HomeShowcaseFeed(
                 }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
+                            scrollAndFocusSection(
+                                idxPlatforms,
+                                if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                    platformsPosterFocusRequester
+                                } else {
+                                    platformsChipFocusRequester
+                                },
+                                platformsChipFocusRequester
+                            )
+                        } else {
+                            false
+                        }
+                    }
                 ) {
                     itemsIndexed(
                         distinctProviderItems,
                         key = { idx, it -> "hsrc_${idx}_${it.detailUrl}_${it.title}" }
-                    ) { _, item ->
+                    ) { idx, item ->
                         val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                         FalconPosterCard(
                             contentItem = item,
                             isFavorite = isFav,
                             onClick = { onContentItemSelected(item) },
                             onToggleFavorite = { onToggleFavorite(item) },
-                            modifier = Modifier.width(115.dp)
+                            modifier = Modifier
+                                .width(115.dp)
+                                .then(
+                                    if (idx == 0) Modifier.focusRequester(providerFirstFocusRequester)
+                                    else Modifier
+                                )
                         )
                     }
                 }
@@ -949,12 +1310,15 @@ fun HomeShowcaseFeed(
 private fun HomeSectionHeader(
     title: String,
     trailingLabel: String? = null,
-    onSeeAll: (() -> Unit)?
+    onSeeAll: (() -> Unit)?,
+    seeAllFocusRequester: FocusRequester? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    onMoveDown: (() -> Boolean)? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -972,6 +1336,21 @@ private fun HomeSectionHeader(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
+                    .then(
+                        if (seeAllFocusRequester != null) Modifier.focusRequester(seeAllFocusRequester)
+                        else Modifier
+                    )
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> onMoveUp?.invoke() ?: false
+                                Key.DirectionDown -> onMoveDown?.invoke() ?: false
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
                     .clip(RoundedCornerShape(16.dp))
                     .tvFocusHighlight(
                         shape = RoundedCornerShape(16.dp),
@@ -1024,19 +1403,28 @@ private fun HomeRowLoadingPlaceholder() {
 @Composable
 private fun HomeLiveTvMiniCard(
     channel: LiveTvChannel,
-    onClick: () -> Unit
+    isFavorite: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
     val accent = Color(channel.accentHex)
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .width(126.dp)
             .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.05f)
             .clickable { onClick() },
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        border = BorderStroke(
+            1.dp,
+            if (isFavorite) {
+                Color(0xFFEF4444).copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            }
+        )
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -1090,6 +1478,24 @@ private fun HomeLiveTvMiniCard(
                         )
                     }
                 }
+                if (isFavorite) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "Favori",
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(7.dp))
             Row(
@@ -1121,7 +1527,8 @@ private fun HomeLiveTvMiniCard(
 private fun HomePlatformLogoChip(
     platform: StreamingPlatform,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var logoLoaded by remember(platform.logoUrl) { mutableStateOf(false) }
     val brandBg = Color(platform.brandColorHex)
@@ -1134,7 +1541,7 @@ private fun HomePlatformLogoChip(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(width = 64.dp, height = 54.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(brandBg)

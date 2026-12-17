@@ -15,12 +15,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
@@ -56,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +75,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import com.example.falcontv.data.model.CastMember
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
@@ -85,6 +92,7 @@ fun ContentDetailScreen(
     onPlayFromBeginning: (Episode) -> Unit = onPlayEpisode,
     watchProgressByEpisodeKey: Map<String, WatchProgress> = emptyMap(),
     onSelectSimilarContent: ((ContentItem) -> Unit)? = null,
+    onLoadActorCredits: (suspend (CastMember) -> Result<List<ContentItem>>)? = null,
     isSaved: Boolean = false,
     onToggleSaved: () -> Boolean = { false },
     isFavorite: Boolean = false,
@@ -103,6 +111,7 @@ fun ContentDetailScreen(
     val isTv = remember(context) { isTelevisionDevice(context) }
     val primaryPlayFocusRequester = remember { FocusRequester() }
     var episodeSearchQuery by remember { mutableStateOf("") }
+    var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
     var isTrailerDialogOpen by remember { mutableStateOf(false) }
     var isTrailerFullscreen by remember { mutableStateOf(false) }
     var trailerWebView by remember { mutableStateOf<WebView?>(null) }
@@ -964,25 +973,51 @@ fun ContentDetailScreen(
                         )
 
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(displayCast) { actor ->
+                            items(
+                                items = displayCast,
+                                key = { actor -> "${actor.personId}_${actor.name}_${actor.character}" }
+                            ) { actor ->
+                                val cardShape = RoundedCornerShape(14.dp)
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.width(86.dp)
+                                    modifier = Modifier
+                                        .width(96.dp)
+                                        .clip(cardShape)
+                                        .tvFocusHighlight(
+                                            shape = cardShape,
+                                            scaleOnFocus = 1.07f,
+                                            focusedBackgroundColor = Color.White.copy(alpha = 0.10f)
+                                        )
+                                        .clickable {
+                                            selectedActor = actor
+                                        }
+                                        .padding(horizontal = 5.dp, vertical = 6.dp)
                                 ) {
                                     Surface(
                                         shape = CircleShape,
                                         color = Color(0xFF1E1E2C),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                                         modifier = Modifier.size(72.dp)
                                     ) {
-                                        AsyncImage(
-                                            model = actor.imageUrl,
-                                            contentDescription = actor.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Person,
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.45f),
+                                                modifier = Modifier.size(32.dp)
+                                            )
+                                            if (actor.imageUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = actor.imageUrl,
+                                                    contentDescription = actor.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
@@ -991,14 +1026,16 @@ fun ContentDetailScreen(
                                         fontSize = 12.sp,
                                         color = Color.White,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
                                     )
                                     Text(
                                         text = actor.character,
                                         fontSize = 11.sp,
-                                        color = Color.Gray,
+                                        color = Color(0xFF9CA3AF),
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             }
@@ -1477,6 +1514,378 @@ fun ContentDetailScreen(
                 }
             }
         }
+
+        val activeActor = selectedActor
+        if (activeActor != null) {
+            ActorFilmographyDialog(
+                actor = activeActor,
+                isTv = isTv,
+                onLoadCredits = onLoadActorCredits,
+                onSelectContent = { item ->
+                    selectedActor = null
+                    onSelectSimilarContent?.invoke(item)
+                },
+                onDismiss = { selectedActor = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActorFilmographyDialog(
+    actor: CastMember,
+    isTv: Boolean,
+    onLoadCredits: (suspend (CastMember) -> Result<List<ContentItem>>)?,
+    onSelectContent: (ContentItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var isLoading by remember(actor) { mutableStateOf(true) }
+    var errorText by remember(actor) { mutableStateOf<String?>(null) }
+    var credits by remember(actor) { mutableStateOf<List<ContentItem>>(emptyList()) }
+    var selectedTypeFilter by remember(actor) { mutableStateOf("Tümü") }
+    var retryNonce by remember(actor) { mutableIntStateOf(0) }
+    val firstPosterFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(actor, retryNonce) {
+        if (onLoadCredits == null) {
+            isLoading = false
+            errorText = "Oyuncu içerikleri şu anda yüklenemiyor."
+            return@LaunchedEffect
+        }
+        isLoading = true
+        errorText = null
+        onLoadCredits(actor)
+            .onSuccess { items ->
+                credits = items
+                if (items.isEmpty()) {
+                    errorText = "${actor.name} için listelenebilir film veya dizi bulunamadı."
+                }
+            }
+            .onFailure { err ->
+                errorText = err.localizedMessage ?: "Oyuncu filmografisi alınamadı."
+            }
+        isLoading = false
+    }
+
+    val filteredCredits = remember(credits, selectedTypeFilter) {
+        when (selectedTypeFilter) {
+            "Filmler" -> credits.filter { it.category == "Film" }
+            "Diziler" -> credits.filter { it.category == "Dizi" }
+            else -> credits
+        }
+    }
+
+    LaunchedEffect(isLoading, filteredCredits.size, isTv) {
+        if (!isTv || isLoading) return@LaunchedEffect
+        delay(80L)
+        if (filteredCredits.isNotEmpty()) {
+            firstPosterFocusRequester.safeRequestFocus()
+        } else {
+            closeFocusRequester.safeRequestFocus()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF10131E),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier
+                .padding(horizontal = if (isTv) 36.dp else 16.dp, vertical = if (isTv) 24.dp else 20.dp)
+                .widthIn(max = if (isTv) 860.dp else 620.dp)
+                .fillMaxWidth()
+                .fillMaxHeight(if (isTv) 0.88f else 0.84f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (isTv) 22.dp else 16.dp, vertical = 16.dp)
+            ) {
+                // Header: Actor Photo + Name + Role + Close Button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF1E2235),
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                        modifier = Modifier.size(if (isTv) 62.dp else 54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                            if (actor.imageUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = actor.imageUrl,
+                                    contentDescription = actor.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = actor.name,
+                            color = Color.White,
+                            fontSize = if (isTv) 20.sp else 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val roleSubtitle = buildString {
+                            if (actor.character.isNotBlank()) {
+                                append("Rol: ${actor.character}")
+                            }
+                            if (credits.isNotEmpty()) {
+                                if (isNotEmpty()) append(" • ")
+                                append("${credits.size} yapım")
+                            }
+                        }
+                        if (roleSubtitle.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = roleSubtitle,
+                                color = Color(0xFF9CA3AF),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .focusRequester(closeFocusRequester)
+                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                // Filter Chips (Tümü / Filmler / Diziler)
+                if (credits.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    val movieCount = remember(credits) { credits.count { it.category == "Film" } }
+                    val seriesCount = remember(credits) { credits.count { it.category == "Dizi" } }
+                    val filterOptions = remember(credits.size, movieCount, seriesCount) {
+                        buildList {
+                            add("Tümü" to "Tümü (${credits.size})")
+                            if (movieCount > 0) add("Filmler" to "Filmler ($movieCount)")
+                            if (seriesCount > 0) add("Diziler" to "Diziler ($seriesCount)")
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        filterOptions.forEach { (filterKey, label) ->
+                            val isSelected = selectedTypeFilter == filterKey
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.White.copy(alpha = 0.08f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier
+                                    .tvFocusHighlight(shape = RoundedCornerShape(50), scaleOnFocus = 1.05f)
+                                    .clickable { selectedTypeFilter = filterKey }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Body: Loading / Error / Credits Grid
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    when {
+                        isLoading -> {
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = "${actor.name} yapımları yükleniyor...",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                        filteredCredits.isEmpty() -> {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = errorText ?: "Bu filtrede yapım bulunamadı.",
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (credits.isEmpty()) {
+                                    Button(
+                                        onClick = { retryNonce++ },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Replay,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Tekrar Dene")
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = if (isTv) 128.dp else 104.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(bottom = 8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                gridItemsIndexed(
+                                    items = filteredCredits,
+                                    key = { _, item -> item.id }
+                                ) { index, item ->
+                                    val cardShape = RoundedCornerShape(12.dp)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (index == 0) Modifier.focusRequester(firstPosterFocusRequester)
+                                                else Modifier
+                                            )
+                                            .clip(cardShape)
+                                            .tvFocusHighlight(
+                                                shape = cardShape,
+                                                scaleOnFocus = 1.05f,
+                                                focusedBackgroundColor = Color.White.copy(alpha = 0.12f)
+                                            )
+                                            .clickable { onSelectContent(item) }
+                                            .padding(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.68f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF1A1E2E))
+                                        ) {
+                                            AsyncImage(
+                                                model = item.posterUrl,
+                                                contentDescription = item.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color.Black.copy(alpha = 0.72f),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = item.category,
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            if (item.year.isNotBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color.Black.copy(alpha = 0.72f),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = item.year,
+                                                        color = Color(0xFFE5E7EB),
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = item.title,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.providerName.isNotBlank()) {
+                                            Text(
+                                                text = item.providerName,
+                                                color = Color(0xFF9CA3AF),
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1498,3 +1907,4 @@ fun DetailTableRow(label: String, value: String) {
         Text(value, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
     }
 }
+

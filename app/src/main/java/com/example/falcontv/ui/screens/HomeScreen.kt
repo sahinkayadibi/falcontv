@@ -105,6 +105,7 @@ import com.example.falcontv.data.model.AppThemeMode
 import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.MyListSection
@@ -239,7 +240,12 @@ fun HomeScreen(
 
     val isMyListView = activeMainTab == "Listem" || selectedCategory == "❤️ Listem"
     val favoriteKeySet = remember(favoriteItems) {
-        favoriteItems.map { WatchProgressHelper.extractContentKey(it.detailUrl) }.toSet()
+        buildSet(favoriteItems.size * 2) {
+            for (fav in favoriteItems) {
+                add(WatchProgressHelper.extractContentKey(fav.detailUrl))
+                add(DiscoveryCatalogs.liveTvFavoriteKey(fav.detailUrl))
+            }
+        }
     }
     val savedKeySet = remember(savedItems) {
         savedItems.map { WatchProgressHelper.extractContentKey(it.detailUrl) }.toSet()
@@ -1913,7 +1919,8 @@ fun FalconPosterCard(
 fun ContinueWatchingCard(
     progress: WatchProgress,
     onClick: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var isCardFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -1923,7 +1930,7 @@ fun ContinueWatchingCard(
     )
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(196.dp)
             .scale(scale)
             .onFocusChanged { isCardFocused = it.isFocused }

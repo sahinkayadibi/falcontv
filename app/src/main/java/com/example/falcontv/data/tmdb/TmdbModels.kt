@@ -15,6 +15,7 @@ data class TmdbGenre(
 )
 
 data class TmdbCastMember(
+    @SerializedName("id") val id: Int = 0,
     @SerializedName("name") val name: String,
     @SerializedName("character") val character: String?,
     @SerializedName("profile_path") val profilePath: String?
@@ -193,3 +194,40 @@ data class TmdbWatchProvider(
 data class TmdbWatchProvidersResponse(
     @SerializedName("results") val results: List<TmdbWatchProvider>?
 )
+
+data class TmdbPersonSearchResult(
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String?,
+    @SerializedName("profile_path") val profilePath: String?,
+    @SerializedName("popularity") val popularity: Double? = null
+)
+
+data class TmdbPersonCreditItem(
+    @SerializedName("id") val id: Int,
+    @SerializedName("media_type") val mediaType: String?,
+    @SerializedName("title") val title: String?,
+    @SerializedName("name") val name: String?,
+    @SerializedName("character") val character: String? = null,
+    @SerializedName("poster_path") val posterPath: String?,
+    @SerializedName("release_date") val releaseDate: String? = null,
+    @SerializedName("first_air_date") val firstAirDate: String? = null,
+    @SerializedName("vote_average") val voteAverage: Double? = null,
+    @SerializedName("vote_count") val voteCount: Int? = null,
+    @SerializedName("popularity") val popularity: Double? = null
+) {
+    val displayTitle: String
+        get() = (if (mediaType == "tv") name ?: title else title ?: name).orEmpty().trim()
+
+    val fullPosterUrl: String
+        get() = if (!posterPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+
+    val releaseYear: String
+        get() = (if (mediaType == "tv") firstAirDate ?: releaseDate else releaseDate ?: firstAirDate)
+            .orEmpty()
+            .take(4)
+}
+
+data class TmdbPersonCombinedCreditsResponse(
+    @SerializedName("cast") val cast: List<TmdbPersonCreditItem>?
+)
+

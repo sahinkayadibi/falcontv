@@ -437,7 +437,7 @@ class LanSyncTransport(
                                 host = "$prefix.$hostOctet",
                                 port = port,
                                 channelId = channelId,
-                                connectTimeoutMs = 280
+                                connectTimeoutMs = 550
                             )
                         }
                     }

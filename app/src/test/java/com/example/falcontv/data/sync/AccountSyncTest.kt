@@ -481,4 +481,74 @@ class AccountSyncTest {
         assertEquals("https://trt.net.tr/", restoredChannels[0].referer)
         assertEquals("abc123", restoredChannels[1].headers["X-Token"])
     }
+
+    @Test
+    fun orderLiveTvChannelsFavoritesFirst_preservesLiveTvOrderWithFavoritesAtTop() {
+        val ch1 = com.example.falcontv.data.model.LiveTvChannel(
+            id = "c1",
+            name = "Kanal 1",
+            category = "Ulusal",
+            logoUrl = "",
+            streamUrl = "https://live.example/c1.m3u8"
+        )
+        val ch2 = com.example.falcontv.data.model.LiveTvChannel(
+            id = "c2",
+            name = "Favori Spor",
+            category = "Spor",
+            logoUrl = "",
+            streamUrl = "https://live.example/c2.m3u8"
+        )
+        val ch3 = com.example.falcontv.data.model.LiveTvChannel(
+            id = "c3",
+            name = "Favori Haber",
+            category = "Haber",
+            logoUrl = "",
+            streamUrl = "https://live.example/c3.m3u8"
+        )
+
+        // Simulate Live TV list where custom/favorite order placed ch3 then ch2 inside their categories
+        val liveTvOrdered = com.example.falcontv.data.model.DiscoveryCatalogs.applyLiveTvChannelOrder(
+            channels = listOf(ch1, ch2, ch3),
+            categoryOrderMap = emptyMap(),
+            favoriteOrderedKeys = listOf(
+                com.example.falcontv.data.model.DiscoveryCatalogs.liveTvFavoriteKey(ch3.streamUrl),
+                com.example.falcontv.data.model.DiscoveryCatalogs.liveTvFavoriteKey(ch2.streamUrl)
+            )
+        )
+        val favSet = setOf(
+            com.example.falcontv.data.model.DiscoveryCatalogs.liveTvFavoriteKey(ch2.streamUrl),
+            com.example.falcontv.data.model.DiscoveryCatalogs.liveTvFavoriteKey(ch3.streamUrl)
+        )
+        val showcaseOrdered = com.example.falcontv.data.model.DiscoveryCatalogs.orderLiveTvChannelsFavoritesFirst(
+            channels = liveTvOrdered,
+            favoriteKeySet = favSet
+        )
+        assertEquals(listOf("c3", "c2", "c1"), showcaseOrdered.map { it.id })
+    }
+
+    @Test
+    fun pairingSnapshot_carriesInitiatorSharedChannelHandoffAcrossEncryptedEnvelope() {
+        val emailChannel = SyncCrypto.deriveEmailChannelId("user@example.com", "pass1234")
+        val emailKeyB64 = SyncCrypto.encodeKeyBase64(SyncCrypto.deriveEmailKey("user@example.com", "pass1234"))
+        val fireTvCode = "FTV-842"
+        val pairKey = SyncCrypto.derivePairingCodeKey(fireTvCode)
+
+        val initiatorSnap = SyncSnapshot(
+            deviceId = "phone_1",
+            deviceName = "Telefon",
+            updatedAt = 12_000L,
+            sharedAccountEmail = "user@example.com",
+            sharedAccountDisplayName = "Şahin",
+            sharedChannelId = emailChannel,
+            sharedSecretKeyBase64 = emailKeyB64
+        )
+        val (iv, cipher) = SyncCrypto.encrypt(gson.toJson(initiatorSnap), pairKey)
+        val decrypted = gson.fromJson(SyncCrypto.decrypt(iv, cipher, pairKey), SyncSnapshot::class.java)
+
+        assertEquals(emailChannel, decrypted.sharedChannelId)
+        assertEquals(emailKeyB64, decrypted.sharedSecretKeyBase64)
+        assertEquals("user@example.com", decrypted.sharedAccountEmail)
+        assertNotNull(SyncCrypto.decodeKeyBase64(decrypted.sharedSecretKeyBase64))
+    }
 }
+

@@ -779,6 +779,36 @@ object DiscoveryCatalogs {
         return working
     }
 
+    /**
+     * Ensures favorite channels are always listed first while strictly preserving the existing
+     * Live TV channel sequence (custom drag order + most-recently-favorited order) and deduplicating by id.
+     */
+    fun orderLiveTvChannelsFavoritesFirst(
+        channels: List<LiveTvChannel>,
+        favoriteKeySet: Set<String>
+    ): List<LiveTvChannel> {
+        if (channels.isEmpty()) return emptyList()
+        val seenIds = HashSet<String>(channels.size * 2)
+        if (favoriteKeySet.isEmpty()) {
+            return channels.filter { seenIds.add(it.id) }
+        }
+        val favorites = ArrayList<LiveTvChannel>()
+        val nonFavorites = ArrayList<LiveTvChannel>(channels.size)
+        for (ch in channels) {
+            if (!seenIds.add(ch.id)) continue
+            if (liveTvFavoriteKey(ch.streamUrl) in favoriteKeySet) {
+                favorites.add(ch)
+            } else {
+                nonFavorites.add(ch)
+            }
+        }
+        if (favorites.isEmpty()) return nonFavorites
+        val merged = ArrayList<LiveTvChannel>(favorites.size + nonFavorites.size)
+        merged.addAll(favorites)
+        merged.addAll(nonFavorites)
+        return merged
+    }
+
     fun moveLiveTvChannel(
         channels: List<LiveTvChannel>,
         fromChannelId: String,

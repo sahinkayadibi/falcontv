@@ -1,5 +1,7 @@
 package com.example.falcontv.data.tmdb
 
+import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.scraper.ResilientDns
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
@@ -7,14 +9,17 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class TmdbClient(private val apiKey: String) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .dns(ResilientDns)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(14, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .build()
+    private val actorCreditsCache = ConcurrentHashMap<String, List<ContentItem>>()
     private val gson = Gson()
     private val baseUrl = "https://api.themoviedb.org/3"
     private val defaultLanguage = "tr-TR"
@@ -148,6 +153,71 @@ class TmdbClient(private val apiKey: String) {
     private data class TmdbExternalIdsResponse(
         @com.google.gson.annotations.SerializedName("imdb_id") val imdbId: String? = null
     )
+
+    suspend fun getActorFilmography(
+        personId: Int,
+        actorName: String
+    ): Result<List<ContentItem>> = withContext(Dispatchers.IO) {
+        val cleanName = actorName.trim()
+        val cacheKey = if (personId > 0) "id:$personId" else "name:${cleanName.lowercase()}"
+        actorCreditsCache[cacheKey]?.let { cached ->
+            if (cached.isNotEmpty()) return@withContext Result.success(cached)
+        }
+
+        val resolvedId = if (personId > 0) {
+            personId
+        } else if (cleanName.isNotBlank()) {
+            val encoded = encodeQuery(cleanName)
+            val searchRes = fetchData<TmdbResponse<TmdbPersonSearchResult>>(
+                "$baseUrl/search/person?api_key=$apiKey&language=$defaultLanguage&query=$encoded"
+            )
+            val people = searchRes.getOrNull()?.results.orEmpty()
+            (people.firstOrNull { it.name.equals(cleanName, ignoreCase = true) } ?: people.firstOrNull())?.id ?: 0
+        } else {
+            0
+        }
+
+        if (resolvedId <= 0) {
+            return@withContext Result.failure(Exception("Oyuncu kaydı bulunamadı."))
+        }
+
+        fetchData<TmdbPersonCombinedCreditsResponse>(
+            "$baseUrl/person/$resolvedId/combined_credits?api_key=$apiKey&language=$defaultLanguage"
+        ).map { response ->
+            val items = response.cast.orEmpty()
+                .filter { credit ->
+                    (credit.mediaType == "movie" || credit.mediaType == "tv") &&
+                        credit.displayTitle.isNotBlank() &&
+                        credit.fullPosterUrl.isNotBlank()
+                }
+                .sortedWith(
+                    compareByDescending<TmdbPersonCreditItem> { (it.voteCount ?: 0) >= 25 }
+                        .thenByDescending { it.popularity ?: 0.0 }
+                        .thenByDescending { it.voteAverage ?: 0.0 }
+                )
+                .distinctBy { "${it.mediaType}:${it.id}" }
+                .take(60)
+                .map { credit ->
+                    val isTv = credit.mediaType == "tv"
+                    val title = credit.displayTitle
+                    val detailPath = if (isTv) "tv" else "movie"
+                    ContentItem(
+                        id = "actor_${resolvedId}_${detailPath}_${credit.id}",
+                        title = title,
+                        posterUrl = credit.fullPosterUrl,
+                        detailUrl = "tmdb://$detailPath/${credit.id}?title=${URLEncoder.encode(title, "UTF-8")}",
+                        category = if (isTv) "Dizi" else "Film",
+                        providerName = credit.character?.trim()?.takeIf { it.isNotBlank() }.orEmpty(),
+                        year = credit.releaseYear
+                    )
+                }
+            if (items.isNotEmpty()) {
+                actorCreditsCache[cacheKey] = items
+                actorCreditsCache["id:$resolvedId"] = items
+            }
+            items
+        }
+    }
 
     private inline fun <reified T> fetchData(url: String): Result<T> {
         return try {

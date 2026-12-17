@@ -33,7 +33,8 @@ data class ContentItem(
 data class CastMember(
     val name: String,
     val character: String,
-    val imageUrl: String
+    val imageUrl: String,
+    val personId: Int = 0
 )
 
 /**

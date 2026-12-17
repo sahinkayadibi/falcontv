@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.ui.player.VideoPlayerScreen
@@ -167,6 +168,8 @@ fun FalconTvApp(
     val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
     val isLoadingM3uPlaylist by viewModel.isLoadingM3uPlaylist.collectAsState()
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
+    val liveTvChannels by viewModel.liveTvChannels.collectAsState()
+    val activeLiveTvChannelId by viewModel.activeLiveTvChannelId.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
     var showSplashOverlay by rememberSaveable {
@@ -311,6 +314,30 @@ fun FalconTvApp(
                         viewModel.buildSubtitleSearchContextForCurrentPlayback()
                     }
 
+                    val liveTvFavoriteKeySet = remember(favoriteItems) {
+                        buildSet(favoriteItems.size * 2) {
+                            for (fav in favoriteItems) {
+                                add(WatchProgressHelper.extractContentKey(fav.detailUrl))
+                                add(DiscoveryCatalogs.liveTvFavoriteKey(fav.detailUrl))
+                            }
+                        }
+                    }
+                    val isLiveTvPlayback = activeLiveTvChannelId != null
+                    val orderedPlayerLiveChannels = remember(liveTvChannels, liveTvFavoriteKeySet, isLiveTvPlayback) {
+                        if (!isLiveTvPlayback) {
+                            emptyList()
+                        } else {
+                            DiscoveryCatalogs.orderLiveTvChannelsFavoritesFirst(
+                                channels = liveTvChannels,
+                                favoriteKeySet = liveTvFavoriteKeySet
+                            )
+                        }
+                    }
+
+                    val pausedContentInfo = remember(currentPlaying, selectedContentDetail, isLiveTvPlayback) {
+                        if (isLiveTvPlayback) null else viewModel.buildPausedContentInfoForCurrentPlayback()
+                    }
+
                     // Native Direct ExoPlayer Mode ONLY
                     VideoPlayerScreen(
                         mediaItem = currentPlaying,
@@ -321,6 +348,20 @@ fun FalconTvApp(
                         isSeries = isSeriesPlayback,
                         hasPreviousEpisode = adjacentEpisodes.previous != null,
                         hasNextEpisode = adjacentEpisodes.next != null,
+                        pausedContentInfo = pausedContentInfo,
+                        isLiveTv = isLiveTvPlayback,
+                        liveTvChannels = orderedPlayerLiveChannels,
+                        activeLiveTvChannelId = activeLiveTvChannelId,
+                        liveTvFavoriteKeySet = liveTvFavoriteKeySet,
+                        onSelectLiveTvChannel = { channel ->
+                            viewModel.playLiveTvChannel(channel)
+                        },
+                        onPlayPreviousLiveChannel = {
+                            viewModel.playAdjacentLiveTvChannel(-1)
+                        },
+                        onPlayNextLiveChannel = {
+                            viewModel.playAdjacentLiveTvChannel(1)
+                        },
                         pendingQualityUpgrade = pendingQualityUpgrade,
                         onPlayPreviousEpisode = { viewModel.playPreviousEpisodeIfAvailable() },
                         onPlayNextEpisode = { viewModel.playNextEpisodeIfAvailable() },
@@ -486,6 +527,7 @@ fun FalconTvApp(
                 watchProgressByEpisodeKey = watchProgressByEpisodeKey,
                 onDismiss = { viewModel.dismissContentDetail() },
                 onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
+                onLoadActorCredits = { actor -> viewModel.loadActorFilmography(actor) },
                 isSaved = isDetailSaved,
                 onToggleSaved = { viewModel.toggleSelectedContentSaved() },
                 isFavorite = isDetailFavorite,

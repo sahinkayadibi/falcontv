@@ -63,6 +63,8 @@ import com.example.falcontv.data.update.AppUpdateState
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.data.update.UpdateWorkScheduler
 import com.example.falcontv.ui.player.AdjacentEpisodes
+import com.example.falcontv.ui.player.PlayerNetworkPool
+import com.example.falcontv.ui.player.PlayerPausedContentInfo
 import com.example.falcontv.ui.player.PlayerPlaybackHelper
 import java.io.File
 import java.net.URLEncoder
@@ -211,6 +213,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _playingMedia = MutableStateFlow<MediaItem?>(null)
     val playingMedia: StateFlow<MediaItem?> = _playingMedia.asStateFlow()
 
+    private val _activeLiveTvChannelId = MutableStateFlow<String?>(null)
+    val activeLiveTvChannelId: StateFlow<String?> = _activeLiveTvChannelId.asStateFlow()
+
     private val _pendingQualityUpgrade = MutableStateFlow<MediaItem?>(null)
     val pendingQualityUpgrade: StateFlow<MediaItem?> = _pendingQualityUpgrade.asStateFlow()
 
@@ -350,6 +355,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshAppSettings()
         refreshPlatformOrder()
         refreshWatchProgress()
+        applyInitialDefaultLiveTvOrder()
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = true)
         syncManager.start()
         refreshPairedDevices()
@@ -368,8 +374,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppResumed() {
         syncManager.start()
         syncManager.refreshLocalAddressLabel()
+        syncManager.checkCloudUpdatesIfDueAsync(minIntervalMs = 2_000L)
         if (_userAccount.value.isSignedIn && _userAccount.value.syncChannelId.isNotBlank()) {
             syncManager.scheduleDebouncedAutoSync(delayMs = 800L)
+        }
+        if (_heroBannerItems.value.isEmpty() ||
+            _homeFeaturedMovies.value.isEmpty() ||
+            _homeFeaturedSeries.value.isEmpty()
+        ) {
+            loadHomeShowcaseData()
         }
     }
 
@@ -549,8 +562,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (progress.episodeUrl.startsWith("tmdb://")) {
                 val isTv = progress.episodeUrl.startsWith("tmdb://tv/")
                 val tmdbId = progress.episodeUrl.substringAfter("tmdb://").substringAfter("/").substringBefore("?").toIntOrNull() ?: 0
+                val cacheKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
                 var originalTitle = ""
-                if (tmdbId > 0) {
+                if (tmdbId > 0 && tmdbHdFilmMatchCache[cacheKey] == null) {
                     if (isTv) {
                         tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
                             originalTitle = tv.originalName.orEmpty()
@@ -781,10 +795,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleSelectedContentFavorite(): Boolean {
         val item = buildSelectedContentItem() ?: return false
-        val isNowFavorite = repository.toggleFavorite(item)
-        refreshFavorites()
-        syncManager.scheduleDebouncedAutoSync()
-        return isNowFavorite
+        toggleFavorite(item)
+        return repository.isFavorite(item.detailUrl)
     }
 
     fun toggleSavedItem(item: ContentItem): Boolean {
@@ -2016,7 +2028,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun applyInitialDefaultLiveTvOrder() {
+        val favOrderedKeys = _favoriteItems.value.map {
+            DiscoveryCatalogs.liveTvFavoriteKey(it.detailUrl)
+        }
+        val savedChannelOrderMap = repository.getLiveTvChannelOrderMap()
+        if (favOrderedKeys.isNotEmpty() || savedChannelOrderMap.isNotEmpty()) {
+            _liveTvChannels.value = DiscoveryCatalogs.applyLiveTvChannelOrder(
+                channels = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS,
+                categoryOrderMap = savedChannelOrderMap,
+                favoriteOrderedKeys = favOrderedKeys
+            )
+        }
+    }
+
+    fun getOrderedLiveTvChannels(): List<LiveTvChannel> {
+        val favSet = buildSet(_favoriteItems.value.size * 2) {
+            for (fav in _favoriteItems.value) {
+                add(WatchProgressHelper.extractContentKey(fav.detailUrl))
+                add(DiscoveryCatalogs.liveTvFavoriteKey(fav.detailUrl))
+            }
+        }
+        return DiscoveryCatalogs.orderLiveTvChannelsFavoritesFirst(
+            channels = _liveTvChannels.value,
+            favoriteKeySet = favSet
+        )
+    }
+
+    fun playAdjacentLiveTvChannel(offset: Int) {
+        if (offset == 0) return
+        val ordered = getOrderedLiveTvChannels()
+        if (ordered.isEmpty()) return
+        val currentId = _activeLiveTvChannelId.value ?: _playingMedia.value?.id
+        val currentStreamUrl = _playingMedia.value?.streamUrl.orEmpty()
+        val currentIndex = ordered.indexOfFirst { ch ->
+            (currentId != null && ch.id == currentId) ||
+                (currentStreamUrl.isNotBlank() && ch.streamUrl.equals(currentStreamUrl, ignoreCase = true))
+        }
+        val targetIndex = if (currentIndex == -1) {
+            if (offset > 0) 0 else ordered.lastIndex
+        } else {
+            val size = ordered.size
+            ((currentIndex + offset) % size + size) % size
+        }
+        playLiveTvChannel(ordered[targetIndex])
+    }
+
     fun playLiveTvChannel(channel: LiveTvChannel) {
+        PlayerNetworkPool.prewarmUrl(channel.streamUrl)
         cancelExtraction()
         activeSwitchSourceJob?.cancel()
         activeSwitchSourceJob = null
@@ -2026,6 +2085,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isSwitchingSource.value = false
         _streamExtractError.value = null
         _isExtractingStream.value = false
+        _activeLiveTvChannelId.value = channel.id
         _playingMedia.value = MediaItem(
             id = channel.id,
             title = channel.name,
@@ -2225,103 +2285,127 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadHomeShowcaseData() {
-        // 1. Trend Hero Film Kart Şeridi
-        viewModelScope.launch {
-            val trending = tmdbClient.getTrendingMovies().getOrDefault(emptyList())
-                .filter { it.title.isNotBlank() && (it.fullBackdropUrl.isNotBlank() || it.fullPosterUrl.isNotBlank()) }
-                .take(5)
-            if (trending.isEmpty()) return@launch
+        // 1. Trend Hero Film Kart Şeridi (ağ gecikmelerine karşı otomatik yeniden denemeli)
+        if (_heroBannerItems.value.isEmpty()) {
+            viewModelScope.launch {
+                val retryDelays = longArrayOf(0L, 1_500L, 3_000L)
+                var trending = emptyList<com.example.falcontv.data.tmdb.TmdbMovie>()
+                for (delayMs in retryDelays) {
+                    if (delayMs > 0L) delay(delayMs)
+                    trending = tmdbClient.getTrendingMovies().getOrDefault(emptyList())
+                        .filter { it.title.isNotBlank() && (it.fullBackdropUrl.isNotBlank() || it.fullPosterUrl.isNotBlank()) }
+                        .take(5)
+                    if (trending.isNotEmpty()) break
+                }
+                if (trending.isEmpty()) return@launch
 
-            val initialHeroes = trending.mapIndexed { index, m ->
-                val genreName = DiscoveryCatalogs.resolveGenreName(m.genreIds, isMovie = true)
-                HeroBannerItem(
-                    id = "hero_m_${m.id}",
-                    tmdbId = m.id,
-                    title = m.title,
-                    originalTitle = m.originalTitle.orEmpty(),
-                    overview = m.overview.orEmpty().ifBlank {
-                        "${m.title} yüksek kalitede izlemeye hazır."
-                    },
-                    backdropUrl = m.fullBackdropUrl.ifBlank { m.fullPosterUrl },
-                    posterUrl = m.fullPosterUrl.ifBlank { m.fullBackdropUrl },
-                    rating = m.voteAverage,
-                    year = m.releaseYear,
-                    durationLabel = "",
-                    primaryGenre = genreName,
-                    badgeLabel = "TREND #${index + 1} • FİLM",
-                    detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
-                    isMovie = true
-                )
-            }
-            _heroBannerItems.value = initialHeroes
+                val initialHeroes = trending.mapIndexed { index, m ->
+                    val genreName = DiscoveryCatalogs.resolveGenreName(m.genreIds, isMovie = true)
+                    HeroBannerItem(
+                        id = "hero_m_${m.id}",
+                        tmdbId = m.id,
+                        title = m.title,
+                        originalTitle = m.originalTitle.orEmpty(),
+                        overview = m.overview.orEmpty().ifBlank {
+                            "${m.title} yüksek kalitede izlemeye hazır."
+                        },
+                        backdropUrl = m.fullBackdropUrl.ifBlank { m.fullPosterUrl },
+                        posterUrl = m.fullPosterUrl.ifBlank { m.fullBackdropUrl },
+                        rating = m.voteAverage,
+                        year = m.releaseYear,
+                        durationLabel = "",
+                        primaryGenre = genreName,
+                        badgeLabel = "TREND #${index + 1} • FİLM",
+                        detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
+                        isMovie = true
+                    )
+                }
+                _heroBannerItems.value = initialHeroes
 
-            // Süre (dk) ve tür bilgisini paralel olarak zenginleştir
-            val enriched = coroutineScope {
-                initialHeroes.map { hero ->
-                    async {
-                        val detail = tmdbClient.getMovieDetails(hero.tmdbId).getOrNull() ?: return@async hero
-                        val runtimeText = detail.runtime?.takeIf { it > 0 }?.let { "$it dk" }.orEmpty()
-                        val genreText = detail.genres?.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: hero.primaryGenre
-                        val overviewText = detail.overview?.takeIf { it.isNotBlank() } ?: hero.overview
-                        hero.copy(
-                            durationLabel = runtimeText,
-                            primaryGenre = genreText,
-                            overview = overviewText,
-                            originalTitle = detail.originalTitle.orEmpty().ifBlank { hero.originalTitle }
-                        )
-                    }
-                }.awaitAll()
+                // Süre (dk) ve tür bilgisini paralel olarak zenginleştir
+                val enriched = coroutineScope {
+                    initialHeroes.map { hero ->
+                        async {
+                            val detail = tmdbClient.getMovieDetails(hero.tmdbId).getOrNull() ?: return@async hero
+                            val runtimeText = detail.runtime?.takeIf { it > 0 }?.let { "$it dk" }.orEmpty()
+                            val genreText = detail.genres?.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: hero.primaryGenre
+                            val overviewText = detail.overview?.takeIf { it.isNotBlank() } ?: hero.overview
+                            hero.copy(
+                                durationLabel = runtimeText,
+                                primaryGenre = genreText,
+                                overview = overviewText,
+                                originalTitle = detail.originalTitle.orEmpty().ifBlank { hero.originalTitle }
+                            )
+                        }
+                    }.awaitAll()
+                }
+                _heroBannerItems.value = enriched
             }
-            _heroBannerItems.value = enriched
         }
 
         // 2. Başlıca Filmler
-        viewModelScope.launch {
-            val movies = tmdbClient.discoverMovies(page = 1).getOrDefault(emptyList())
-                .mapNotNull { m ->
-                    if (m.title.isBlank() || m.fullPosterUrl.isBlank()) null
-                    else ContentItem(
-                        id = "tmdb_gm_0_${m.id}",
-                        title = m.title,
-                        posterUrl = m.fullPosterUrl,
-                        detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
-                        category = "Film",
-                        providerName = "TMDb",
-                        year = m.releaseYear
-                    )
+        if (_homeFeaturedMovies.value.isEmpty()) {
+            viewModelScope.launch {
+                val retryDelays = longArrayOf(0L, 1_500L, 3_000L)
+                var movies = emptyList<ContentItem>()
+                for (delayMs in retryDelays) {
+                    if (delayMs > 0L) delay(delayMs)
+                    movies = tmdbClient.discoverMovies(page = 1).getOrDefault(emptyList())
+                        .mapNotNull { m ->
+                            if (m.title.isBlank() || m.fullPosterUrl.isBlank()) null
+                            else ContentItem(
+                                id = "tmdb_gm_0_${m.id}",
+                                title = m.title,
+                                posterUrl = m.fullPosterUrl,
+                                detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
+                                category = "Film",
+                                providerName = "TMDb",
+                                year = m.releaseYear
+                            )
+                        }
+                    if (movies.isNotEmpty()) break
                 }
-            if (movies.isNotEmpty()) {
-                _homeFeaturedMovies.value = movies
-                if (movieGenreCache[0].isNullOrEmpty()) {
-                    movieGenreCache[0] = movies
-                    if (_selectedMovieGenreId.value == 0) {
-                        _movieGenreState.value = CatalogUiState.Success(movies)
+                if (movies.isNotEmpty()) {
+                    _homeFeaturedMovies.value = movies
+                    if (movieGenreCache[0].isNullOrEmpty()) {
+                        movieGenreCache[0] = movies
+                        if (_selectedMovieGenreId.value == 0) {
+                            _movieGenreState.value = CatalogUiState.Success(movies)
+                        }
                     }
                 }
             }
         }
 
         // 3. Başlıca Diziler
-        viewModelScope.launch {
-            val series = tmdbClient.discoverTvShows(page = 1).getOrDefault(emptyList())
-                .mapNotNull { tv ->
-                    if (tv.name.isBlank() || tv.fullPosterUrl.isBlank()) null
-                    else ContentItem(
-                        id = "tmdb_gs_0_${tv.id}",
-                        title = tv.name,
-                        posterUrl = tv.fullPosterUrl,
-                        detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
-                        category = "Dizi",
-                        providerName = "TMDb",
-                        year = tv.releaseYear
-                    )
+        if (_homeFeaturedSeries.value.isEmpty()) {
+            viewModelScope.launch {
+                val retryDelays = longArrayOf(0L, 1_500L, 3_000L)
+                var series = emptyList<ContentItem>()
+                for (delayMs in retryDelays) {
+                    if (delayMs > 0L) delay(delayMs)
+                    series = tmdbClient.discoverTvShows(page = 1).getOrDefault(emptyList())
+                        .mapNotNull { tv ->
+                            if (tv.name.isBlank() || tv.fullPosterUrl.isBlank()) null
+                            else ContentItem(
+                                id = "tmdb_gs_0_${tv.id}",
+                                title = tv.name,
+                                posterUrl = tv.fullPosterUrl,
+                                detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
+                                category = "Dizi",
+                                providerName = "TMDb",
+                                year = tv.releaseYear
+                            )
+                        }
+                    if (series.isNotEmpty()) break
                 }
-            if (series.isNotEmpty()) {
-                _homeFeaturedSeries.value = series
-                if (seriesGenreCache[0].isNullOrEmpty()) {
-                    seriesGenreCache[0] = series
-                    if (_selectedSeriesGenreId.value == 0) {
-                        _seriesGenreState.value = CatalogUiState.Success(series)
+                if (series.isNotEmpty()) {
+                    _homeFeaturedSeries.value = series
+                    if (seriesGenreCache[0].isNullOrEmpty()) {
+                        seriesGenreCache[0] = series
+                        if (_selectedSeriesGenreId.value == 0) {
+                            _seriesGenreState.value = CatalogUiState.Success(series)
+                        }
                     }
                 }
             }
@@ -2826,6 +2910,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 result.onSuccess { media ->
                     _isExtractingStream.value = false
                     _sniffingPageUrl.value = null
+                    _activeLiveTvChannelId.value = null
                     _playingMedia.value = media.copy(
                         title = contentItem.title,
                         category = _activeProvider.value?.name ?: "Video"
@@ -2877,12 +2962,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
                             title = tv.name
                             originalTitle = tv.originalName.orEmpty()
-                            tv.seasons.orEmpty()
+                            if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
+                            val orderedSeasons = tv.seasons.orEmpty()
                                 .filter { it.seasonNumber > 0 }
                                 .sortedBy { it.seasonNumber }
-                                .forEach { season ->
-                                    tmdbClient.getTvSeasonDetails(tmdbId, season.seasonNumber).onSuccess { seasonDetail ->
-                                        tvEpisodes = tvEpisodes + seasonDetail.episodes.orEmpty()
+                            tvEpisodes = coroutineScope {
+                                orderedSeasons.map { season ->
+                                    async {
+                                        tmdbClient.getTvSeasonDetails(tmdbId, season.seasonNumber)
+                                            .getOrNull()
+                                            ?.episodes
+                                            .orEmpty()
                                             .sortedBy { it.episodeNumber }
                                             .map { episode ->
                                                 Episode(
@@ -2896,15 +2986,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                                 )
                                             }
                                     }
-                                }
+                                }.awaitAll().flatten()
+                            }
                             overview = tv.overview ?: ""
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
                             if (tv.fullBackdropUrl.isNotBlank()) backdropUrl = tv.fullBackdropUrl
                             if (tv.releaseYear.isNotBlank()) year = tv.releaseYear
                             rating = String.format(Locale.US, "%.1f", tv.voteAverage)
                             if (!tv.genres.isNullOrEmpty()) genres = tv.genres.map { it.name }
-                            castList = tv.credits?.cast?.take(6)?.map { 
-                                CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl)
+                            castList = tv.credits?.cast?.take(14)?.map {
+                                CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
                             tv.youtubeTrailerKey?.let { key ->
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
@@ -2921,8 +3012,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             rating = String.format(Locale.US, "%.1f", m.voteAverage)
                             duration = m.formattedDuration
                             if (!m.genres.isNullOrEmpty()) genres = m.genres.map { it.name }
-                            castList = m.credits?.cast?.take(6)?.map { 
-                                CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl)
+                            castList = m.credits?.cast?.take(14)?.map {
+                                CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
                             m.youtubeTrailerKey?.let { key ->
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
@@ -3037,7 +3128,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     tmdbRating = "%${(tv.voteAverage * 10).toInt()}",
                                     genres = if (!tv.genres.isNullOrEmpty()) tv.genres.map { it.name } else finalDetail.genres,
                                     cast = if (!tv.credits?.cast.isNullOrEmpty()) {
-                                        tv.credits?.cast?.take(6)?.map { CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl) } ?: finalDetail.cast
+                                        tv.credits?.cast?.take(14)?.map {
+                                            CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
+                                        } ?: finalDetail.cast
                                     } else finalDetail.cast,
                                     trailerUrl = tUrl
                                 )
@@ -3057,7 +3150,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     duration = m.formattedDuration,
                                     genres = if (!m.genres.isNullOrEmpty()) m.genres.map { it.name } else finalDetail.genres,
                                     cast = if (!m.credits?.cast.isNullOrEmpty()) {
-                                        m.credits?.cast?.take(6)?.map { CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl) } ?: finalDetail.cast
+                                        m.credits?.cast?.take(14)?.map {
+                                            CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
+                                        } ?: finalDetail.cast
                                     } else finalDetail.cast,
                                     trailerUrl = tUrl
                                 )
@@ -3132,6 +3227,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun loadActorFilmography(actor: CastMember): Result<List<ContentItem>> {
+        return tmdbClient.getActorFilmography(
+            personId = actor.personId,
+            actorName = actor.name
+        )
+    }
+
     fun dismissContentDetail() {
         activeDetailJob?.cancel()
         activeDetailJob = null
@@ -3159,6 +3261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activePreExtractDeferred = viewModelScope.async {
             val result = repository.extractEpisodeStream(pageUrl)
             result.onSuccess { media ->
+                PlayerNetworkPool.prewarmUrl(media.streamUrl)
                 preExtractedStreamCache[pageUrl] = System.currentTimeMillis() to media
             }
             result
@@ -3235,10 +3338,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!hdFilmProvider.isEnabled) return null to null
 
         val queries = ProviderContentMatcher.buildSearchQueries(title, originalTitle)
+        if (queries.isEmpty()) return null to null
         val collected = mutableListOf<ContentItem>()
         var cloudflareUrl: String? = null
 
-        for (query in queries) {
+        val initialBatch = queries.take(2)
+        val initialResults = coroutineScope {
+            initialBatch.map { q -> async { repository.searchProvider(hdFilmProvider, q) } }.awaitAll()
+        }
+        for (searchRes in initialResults) {
+            val cf = searchRes.exceptionOrNull()?.message
+                ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                ?.substringAfter("CLOUDFLARE_REQUIRED:")
+            if (cloudflareUrl == null && !cf.isNullOrBlank()) {
+                cloudflareUrl = cf
+            }
+            collected.addAll(searchRes.getOrNull().orEmpty())
+        }
+        ProviderContentMatcher.findBestMatch(
+            candidates = collected.distinctBy { it.detailUrl },
+            title = title,
+            originalTitle = originalTitle,
+            year = year,
+            expectSeries = expectSeries
+        )?.let { return it.detailUrl to null }
+
+        for (query in queries.drop(initialBatch.size)) {
             val searchRes = repository.searchProvider(hdFilmProvider, query)
             val cf = searchRes.exceptionOrNull()?.message
                 ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
@@ -3297,10 +3422,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!diziboxProvider.isEnabled) return null to null
 
         val queries = ProviderContentMatcher.buildSearchQueries(title, originalTitle)
+        if (queries.isEmpty()) return null to null
         val collected = mutableListOf<ContentItem>()
         var cloudflareUrl: String? = null
 
-        for (query in queries) {
+        val initialBatch = queries.take(2)
+        val initialResults = coroutineScope {
+            initialBatch.map { q -> async { repository.searchProvider(diziboxProvider, q) } }.awaitAll()
+        }
+        for (searchRes in initialResults) {
+            val cf = searchRes.exceptionOrNull()?.message
+                ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
+                ?.substringAfter("CLOUDFLARE_REQUIRED:")
+            if (cloudflareUrl == null && !cf.isNullOrBlank()) {
+                cloudflareUrl = cf
+            }
+            collected.addAll(searchRes.getOrNull().orEmpty())
+        }
+        ProviderContentMatcher.findBestMatch(
+            candidates = collected.distinctBy { it.detailUrl },
+            title = title,
+            originalTitle = originalTitle,
+            year = year,
+            expectSeries = true
+        )?.let { return it.detailUrl to null }
+
+        for (query in queries.drop(initialBatch.size)) {
             val searchRes = repository.searchProvider(diziboxProvider, query)
             val cf = searchRes.exceptionOrNull()?.message
                 ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
@@ -3762,6 +3909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         result.onSuccess { media ->
+            PlayerNetworkPool.prewarmUrl(media.streamUrl)
             _isExtractingStream.value = false
             _sniffingPageUrl.value = null
             _playingWebPage.value = null
@@ -3772,6 +3920,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (opt.providerName.isBlank()) opt.copy(providerName = providerName) else opt
             }
             val resumeMs = pendingResumePositionMs.coerceAtLeast(0L)
+            _activeLiveTvChannelId.value = null
             _playingMedia.value = media.copy(
                 title = displayTitle,
                 category = providerName,
@@ -4424,6 +4573,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pageUrl?.let { headers["Referer"] = it }
 
         _playingWebPage.value = null
+        _activeLiveTvChannelId.value = null
         _playingMedia.value = MediaItem(
             title = _currentPlayingEpisodeTitle.value.ifBlank { "Video" },
             streamUrl = streamUrl,
@@ -4567,6 +4717,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun buildPausedContentInfoForCurrentPlayback(): PlayerPausedContentInfo? {
+        if (_activeLiveTvChannelId.value != null) return null
+        val playing = _playingMedia.value ?: return null
+        val detail = _selectedContentDetail.value
+        val progress = activeWatchProgressMeta
+        val isSeriesPlayback = isCurrentPlaybackSeries() || progress?.isSeries == true || detail?.isSeries == true
+
+        val mainTitle = detail?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: progress?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: playing.title.substringBefore(" - ").trim().ifBlank { playing.title.trim() }
+        if (mainTitle.isBlank()) return null
+
+        val rawEpCode = progress?.episodeCode.orEmpty().trim()
+        val rawEpTitle = progress?.episodeTitle.orEmpty().trim().ifBlank {
+            playing.title.substringAfter(" - ", "").trim()
+        }
+        val matchingDetailEpisode = if (isSeriesPlayback && detail != null) {
+            detail.episodes.firstOrNull { ep ->
+                (progress != null && ep.url == progress.episodeUrl) ||
+                    (rawEpCode.isNotBlank() && ep.episodeCode.equals(rawEpCode, ignoreCase = true))
+            }
+        } else {
+            null
+        }
+        val epCode = rawEpCode.ifBlank { matchingDetailEpisode?.episodeCode.orEmpty().trim() }
+        val epTitle = rawEpTitle.ifBlank { matchingDetailEpisode?.title.orEmpty().trim() }
+            .takeUnless {
+                it.equals(mainTitle, ignoreCase = true) ||
+                    it.equals(epCode, ignoreCase = true) ||
+                    it.equals("OYNAT", ignoreCase = true)
+            }.orEmpty()
+        val episodeLabel = if (isSeriesPlayback) {
+            listOf(epCode, epTitle).filter { it.isNotBlank() }.joinToString(" • ")
+        } else {
+            ""
+        }
+
+        val posterUrl = detail?.posterUrl?.takeIf { it.isNotBlank() }
+            ?: progress?.posterUrl?.takeIf { it.isNotBlank() }
+            ?: matchingDetailEpisode?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: playing.posterUrl
+        val year = detail?.year?.trim()?.takeIf { it.isNotBlank() }
+            ?: progress?.year?.trim().orEmpty()
+        val rating = detail?.imdbRating?.trim()
+            ?.takeIf { it.isNotBlank() && it != "0.0" && it != "0" }
+            .orEmpty()
+        val duration = if (isSeriesPlayback) {
+            matchingDetailEpisode?.duration.orEmpty().trim()
+        } else {
+            detail?.duration.orEmpty().trim()
+        }
+        val genresLabel = detail?.genres
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.take(3)
+            ?.joinToString(" • ")
+            ?.takeIf { it.isNotBlank() }
+            ?: detail?.category?.trim()?.takeIf { it.isNotBlank() }
+            ?: progress?.category?.trim().orEmpty()
+        val description = detail?.description.orEmpty().trim()
+
+        return PlayerPausedContentInfo(
+            title = mainTitle,
+            episodeLabel = episodeLabel,
+            posterUrl = posterUrl,
+            year = year,
+            rating = rating,
+            duration = duration,
+            genresLabel = genresLabel,
+            description = description,
+            isSeries = isSeriesPlayback
+        )
+    }
+
     suspend fun searchExternalSubtitles(
         query: String,
         language: SubtitleSearchLanguage,
@@ -4699,6 +4923,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeSwitchSourceJob?.cancel()
         activeSwitchSourceJob = null
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
+        _activeLiveTvChannelId.value = null
         _playingMedia.value = null
         _playingWebPage.value = null
         _isSwitchingSource.value = false
