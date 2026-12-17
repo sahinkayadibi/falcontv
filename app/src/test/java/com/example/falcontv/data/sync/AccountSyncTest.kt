@@ -364,5 +364,121 @@ class AccountSyncTest {
         val merged = SyncMerger.merge(local = firestickSnap, remote = phoneSnap, localDeviceId = "dev_fire")
         assertEquals(listOf("Ev IPTV"), merged.userM3uPlaylists.map { it.name })
         assertEquals("https://example.com/ev.m3u8", merged.userM3uPlaylists.first().sourceUrl)
+        assertTrue(merged.userM3uPlaylists.first().enabled)
+    }
+
+    @Test
+    fun syncMerger_mergesSavedRepositoriesAndFiltersDeviceLocalFiles() {
+        val xtreamUrl = "http://iptv.example.com:8080/get.php?username=demo&password=123&type=m3u_plus&output=ts"
+        val m3uRepo = com.example.falcontv.data.model.SavedRepo(
+            id = "repo_xtream_1",
+            title = "Xtream IPTV",
+            url = xtreamUrl
+        )
+        val localOnlyFileRepo = com.example.falcontv.data.model.SavedRepo(
+            id = "repo_file_1",
+            title = "Yerel M3U",
+            url = "file:///data/user/0/com.example.falcontv/files/local_m3u_1.m3u"
+        )
+        val deletedRepo = com.example.falcontv.data.model.SavedRepo(
+            id = "repo_old_1",
+            title = "Silinen Depo",
+            url = "https://example.com/old_list.m3u"
+        )
+
+        val phoneSnap = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 9_000L,
+            savedRepositories = listOf(m3uRepo, localOnlyFileRepo),
+            savedRepositoriesAddedAt = mapOf(SyncMerger.canonicalSavedRepoKey(xtreamUrl) to 8_500L),
+            savedRepositoriesDeletedAt = mapOf("https://example.com/old_list.m3u" to 8_000L),
+            activeRepositoryUrl = xtreamUrl
+        )
+        val tvSnap = SyncSnapshot(
+            deviceId = "dev_tv",
+            updatedAt = 4_000L,
+            savedRepositories = listOf(deletedRepo),
+            savedRepositoriesAddedAt = mapOf("https://example.com/old_list.m3u" to 3_500L),
+            activeRepositoryUrl = "https://example.com/old_list.m3u"
+        )
+
+        val mergedOnTv = SyncMerger.merge(local = tvSnap, remote = phoneSnap, localDeviceId = "dev_tv")
+        assertEquals(listOf("Xtream IPTV"), mergedOnTv.savedRepositories.map { it.title })
+        assertEquals(xtreamUrl, mergedOnTv.activeRepositoryUrl)
+        assertTrue(com.example.falcontv.data.parser.M3uPlaylistParser.isLikelyM3uUrl(xtreamUrl))
+        assertEquals(
+            xtreamUrl,
+            com.example.falcontv.data.scraper.SiteDomainHelper.normalizeSiteUrl(xtreamUrl)
+        )
+    }
+
+    @Test
+    fun compactM3uSerialization_preservesLocalFileChannelsAndHeadersAcrossDeviceSync() {
+        val localChannels = listOf(
+            com.example.falcontv.data.model.LiveTvChannel(
+                id = "ch_1",
+                name = "TRT 1 HD",
+                category = "Ulusal",
+                logoUrl = "https://img.example/trt1.png",
+                streamUrl = "https://live.example/trt1/master.m3u8",
+                userAgent = "FalconPlayer/1.0",
+                referer = "https://trt.net.tr/",
+                playlistId = "pl_local_1",
+                playlistName = "Telefon Dosya Listem"
+            ),
+            com.example.falcontv.data.model.LiveTvChannel(
+                id = "ch_2",
+                name = "Spor Kanalı",
+                category = "Spor",
+                logoUrl = "",
+                streamUrl = "https://live.example/spor/index.m3u8",
+                headers = mapOf("X-Token" to "abc123"),
+                playlistId = "pl_local_1",
+                playlistName = "Telefon Dosya Listem"
+            )
+        )
+
+        val compactPayload = com.example.falcontv.data.parser.M3uPlaylistParser.serializeCompactM3u(localChannels)
+        assertTrue(compactPayload.startsWith("#EXTM3U\n"))
+
+        val phoneLocalPlaylist = com.example.falcontv.data.model.UserM3uPlaylist(
+            id = "pl_local_1",
+            name = "Telefon Dosya Listem",
+            sourceUrl = "",
+            rawContent = compactPayload,
+            channelCount = localChannels.size,
+            enabled = true,
+            addedAt = 7_000L,
+            lastUpdatedAt = 7_000L
+        )
+
+        val mergedOnFirestick = SyncMerger.merge(
+            local = SyncSnapshot(deviceId = "dev_fire", updatedAt = 1_000L),
+            remote = SyncSnapshot(
+                deviceId = "dev_phone",
+                updatedAt = 7_000L,
+                userM3uPlaylists = listOf(phoneLocalPlaylist)
+            ),
+            localDeviceId = "dev_fire"
+        )
+
+        assertEquals(1, mergedOnFirestick.userM3uPlaylists.size)
+        val syncedPlaylist = mergedOnFirestick.userM3uPlaylists.first()
+        assertTrue(syncedPlaylist.enabled)
+        assertTrue(syncedPlaylist.rawContent.isNotBlank())
+
+        val restoredChannels = com.example.falcontv.data.parser.M3uPlaylistParser.parse(
+            rawText = syncedPlaylist.rawContent,
+            playlistId = syncedPlaylist.id,
+            playlistName = syncedPlaylist.name
+        )
+        assertEquals(2, restoredChannels.size)
+        assertEquals("TRT 1 HD", restoredChannels[0].name)
+        assertEquals("Ulusal", restoredChannels[0].category)
+        assertEquals("https://img.example/trt1.png", restoredChannels[0].logoUrl)
+        assertEquals("https://live.example/trt1/master.m3u8", restoredChannels[0].streamUrl)
+        assertEquals("FalconPlayer/1.0", restoredChannels[0].userAgent)
+        assertEquals("https://trt.net.tr/", restoredChannels[0].referer)
+        assertEquals("abc123", restoredChannels[1].headers["X-Token"])
     }
 }

@@ -4,6 +4,7 @@ import com.example.falcontv.data.model.LiveTvChannel
 import java.io.BufferedReader
 import java.io.StringReader
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -508,5 +509,88 @@ object M3uPlaylistParser {
     private fun pickAccentColor(category: String): Long {
         val idx = (category.lowercase(Locale.ROOT).hashCode() and 0x7FFFFFFF) % CATEGORY_ACCENT_PALETTE.size
         return CATEGORY_ACCENT_PALETTE[idx]
+    }
+
+    /**
+     * Detects whether a URL or input string entered in "Depo Ekleme" / "Site Ekle" is an M3U / M3U8 / Xtream playlist.
+     */
+    fun isLikelyM3uUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.trim().lowercase(Locale.ROOT)
+        if (lower.isBlank() || lower.startsWith("{") || lower.startsWith("[")) return false
+        if (lower.contains(".json") && !lower.contains(".m3u")) return false
+        return lower.contains(".m3u") ||
+            (lower.contains("/get.php?") && lower.contains("username=")) ||
+            lower.contains("type=m3u") ||
+            lower.contains("output=m3u") ||
+            (lower.startsWith("file://") && (lower.endsWith(".m3u") || lower.endsWith(".m3u8")))
+    }
+
+    fun isRawM3uContent(rawText: String): Boolean {
+        val trimmed = rawText.trimStart()
+        return trimmed.startsWith("#EXTM3U", ignoreCase = true) ||
+            trimmed.startsWith("#EXTINF:", ignoreCase = true)
+    }
+
+    /**
+     * Serializes parsed [LiveTvChannel] entries into a compact, portable `#EXTM3U` text payload
+     * (bounded by [maxChars]) so local/file M3U playlists sync cleanly across devices without external hosting.
+     */
+    fun serializeCompactM3u(
+        channels: List<LiveTvChannel>,
+        maxChars: Int = 350_000
+    ): String {
+        if (channels.isEmpty() || maxChars <= 32) return ""
+        val sb = StringBuilder(minOf(maxChars, channels.size * 140 + 16))
+        sb.append("#EXTM3U\n")
+        for (ch in channels) {
+            val stream = ch.streamUrl.trim()
+            if (stream.isBlank()) continue
+            val cleanName = ch.name.replace('\n', ' ').replace('\r', ' ').trim().ifBlank { "Kanal" }
+            val cleanGroup = ch.category.replace('"', '\'').replace('\n', ' ').replace('\r', ' ').trim()
+            val cleanLogo = ch.logoUrl.replace('"', '\'').replace('\n', ' ').replace('\r', ' ').trim()
+
+            val headerPairs = LinkedHashMap<String, String>()
+            ch.headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) headerPairs[k] = v
+            }
+            if (!ch.userAgent.isNullOrBlank() && headerPairs.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                headerPairs["User-Agent"] = ch.userAgent
+            }
+            if (!ch.referer.isNullOrBlank() && headerPairs.keys.none { it.equals("Referer", ignoreCase = true) }) {
+                headerPairs["Referer"] = ch.referer
+            }
+            if (!ch.origin.isNullOrBlank() && headerPairs.keys.none { it.equals("Origin", ignoreCase = true) }) {
+                headerPairs["Origin"] = ch.origin
+            }
+
+            val entryBuilder = StringBuilder(160)
+            entryBuilder.append("#EXTINF:-1")
+            if (cleanLogo.isNotEmpty()) {
+                entryBuilder.append(" tvg-logo=\"").append(cleanLogo).append('"')
+            }
+            if (cleanGroup.isNotEmpty()) {
+                entryBuilder.append(" group-title=\"").append(cleanGroup).append('"')
+            }
+            entryBuilder.append(',').append(cleanName).append('\n')
+            entryBuilder.append(stream)
+            if (headerPairs.isNotEmpty()) {
+                entryBuilder.append('|')
+                var first = true
+                headerPairs.forEach { (k, v) ->
+                    if (!first) entryBuilder.append('&')
+                    first = false
+                    entryBuilder.append(URLEncoder.encode(k, "UTF-8"))
+                        .append('=')
+                        .append(URLEncoder.encode(v, "UTF-8"))
+                }
+            }
+            entryBuilder.append('\n')
+
+            if (sb.length + entryBuilder.length > maxChars) {
+                break
+            }
+            sb.append(entryBuilder)
+        }
+        return if (sb.length > "#EXTM3U\n".length) sb.toString() else ""
     }
 }

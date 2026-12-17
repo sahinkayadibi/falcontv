@@ -30,6 +30,11 @@ object SiteDomainHelper {
         val host = parsed.host.lowercase(Locale.ROOT)
         if (!host.contains('.') || host.startsWith('.') || host.endsWith('.')) return null
 
+        // Preserve full path & query when user enters a direct M3U / M3U8 / Xtream / JSON playlist URL
+        if (isDirectPlaylistUrl(withScheme)) {
+            return parsed.toString()
+        }
+
         val portPart = if ((parsed.scheme == "http" && parsed.port == 80) ||
             (parsed.scheme == "https" && parsed.port == 443)
         ) {
@@ -134,14 +139,21 @@ object SiteDomainHelper {
     }
 
     /**
-     * Returns true when [url] points to an M3U / M3U8 / JSON playlist file or local file.
+     * Returns true when [url] points to an M3U / M3U8 / Xtream / JSON playlist file or local file.
      */
     fun isDirectPlaylistUrl(url: String): Boolean {
         val trimmed = url.trim().lowercase(Locale.ROOT)
         return trimmed.startsWith("file://") ||
             trimmed == "local_json" ||
             trimmed.contains(".m3u") ||
-            trimmed.contains(".json")
+            trimmed.contains(".json") ||
+            isXtreamM3uUrl(trimmed)
+    }
+
+    fun isXtreamM3uUrl(url: String): Boolean {
+        val trimmed = url.trim().lowercase(Locale.ROOT)
+        return (trimmed.contains("/get.php?") && trimmed.contains("username=")) ||
+            trimmed.contains("type=m3u")
     }
 
     /**

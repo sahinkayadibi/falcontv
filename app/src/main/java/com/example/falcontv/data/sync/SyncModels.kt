@@ -2,6 +2,7 @@ package com.example.falcontv.data.sync
 
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.PairedDevice
+import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
@@ -29,6 +30,10 @@ data class SyncSnapshot(
     val pairedDevices: List<PairedDevice> = emptyList(),
     val userM3uPlaylists: List<UserM3uPlaylist> = emptyList(),
     val userM3uPlaylistsDeletedAt: Map<String, Long> = emptyMap(),
+    val savedRepositories: List<SavedRepo> = emptyList(),
+    val savedRepositoriesAddedAt: Map<String, Long> = emptyMap(),
+    val savedRepositoriesDeletedAt: Map<String, Long> = emptyMap(),
+    val activeRepositoryUrl: String = "",
     // Optional encrypted account handoff fields (populated only in authenticated pairing replies)
     val sharedAccountEmail: String = "",
     val sharedAccountDisplayName: String = "",
@@ -82,6 +87,8 @@ data class SyncOutcome(
     val savedCount: Int,
     val watchProgressCount: Int,
     val customSitesCount: Int,
+    val m3uPlaylistsCount: Int = 0,
+    val repositoriesCount: Int = 0,
     val peerNames: List<String> = emptyList(),
     val summaryMessage: String,
     val sharedAccountEmail: String = "",

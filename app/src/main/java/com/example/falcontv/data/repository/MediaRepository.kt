@@ -27,6 +27,7 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
 import com.example.falcontv.data.parser.M3uParseResult
 import com.example.falcontv.data.parser.M3uPlaylistParser
+import com.example.falcontv.data.sync.SyncMerger
 import com.example.falcontv.data.sync.SyncSnapshot
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
 import com.example.falcontv.data.scraper.InatBoxScraper
@@ -508,12 +509,17 @@ class MediaRepository(
         return prefs.getString("active_json_url", "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u") ?: "https://raw.githubusercontent.com/GitLatte/patr0n/refs/heads/site/lists/power-sinema.m3u"
     }
 
-    fun saveJsonUrl(url: String) {
-        prefs.edit().putString("active_json_url", url.trim()).apply()
+    fun saveJsonUrl(url: String) = synchronized(syncStorageLock) {
+        val trimmed = url.trim()
+        val editor = prefs.edit().putString("active_json_url", trimmed)
+        if (SyncMerger.isSyncableSavedRepoUrl(trimmed)) {
+            editor.putLong("sync_local_updated_at_v1", System.currentTimeMillis())
+        }
+        editor.apply()
     }
 
-    fun getSavedRepositories(): List<SavedRepo> {
-        val json = prefs.getString("saved_repositories_list", null) ?: return getDefaultSavedRepos()
+    fun getSavedRepositories(): List<SavedRepo> = synchronized(syncStorageLock) {
+        val json = prefs.getString("saved_repositories_list", null) ?: return@synchronized getDefaultSavedRepos()
         val list = try {
             val type = object : TypeToken<List<SavedRepo>>() {}.type
             gson.fromJson<List<SavedRepo>>(json, type) ?: getDefaultSavedRepos()
@@ -521,31 +527,64 @@ class MediaRepository(
             getDefaultSavedRepos()
         }
         // Strip legacy non-Android desktop file paths if present from older installs
-        return list.filterNot { it.url.startsWith("file://C:/", ignoreCase = true) }
+        list.filterNot { it.url.startsWith("file://C:/", ignoreCase = true) }
     }
 
-    fun addSavedRepository(title: String, url: String) {
+    fun addSavedRepository(title: String, url: String): SavedRepo? = synchronized(syncStorageLock) {
         val trimmedUrl = url.trim()
-        if (trimmedUrl.isBlank()) return
+        if (trimmedUrl.isBlank()) return@synchronized null
 
+        val now = System.currentTimeMillis()
         val currentList = getSavedRepositories().toMutableList()
-        val existingIndex = currentList.indexOfFirst { it.url == trimmedUrl }
-        val name = title.ifBlank { "Depo ${currentList.size + 1}" }
+        val existingIndex = currentList.indexOfFirst { it.url.equals(trimmedUrl, ignoreCase = true) }
+        val name = title.trim().ifBlank { "Depo ${currentList.size + 1}" }
 
-        if (existingIndex != -1) {
-            currentList[existingIndex] = currentList[existingIndex].copy(title = name)
+        val savedRepo = if (existingIndex != -1) {
+            currentList[existingIndex].copy(title = name, url = trimmedUrl).also {
+                currentList[existingIndex] = it
+            }
         } else {
-            currentList.add(SavedRepo(title = name, url = trimmedUrl))
+            SavedRepo(title = name, url = trimmedUrl).also {
+                currentList.add(it)
+            }
         }
 
-        prefs.edit().putString("saved_repositories_list", gson.toJson(currentList)).apply()
-        saveJsonUrl(trimmedUrl)
+        val editor = prefs.edit()
+            .putString("saved_repositories_list", gson.toJson(currentList))
+            .putString("active_json_url", trimmedUrl)
+
+        if (SyncMerger.isSyncableSavedRepoUrl(trimmedUrl)) {
+            val key = SyncMerger.canonicalSavedRepoKey(trimmedUrl)
+            val addedMap = getLongMap("saved_repos_added_ts_v1")
+            val deletedMap = getLongMap("saved_repos_deleted_ts_v1")
+            addedMap[key] = now
+            deletedMap.remove(key)
+            editor
+                .putString("saved_repos_added_ts_v1", gson.toJson(addedMap))
+                .putString("saved_repos_deleted_ts_v1", gson.toJson(deletedMap))
+                .putLong("sync_local_updated_at_v1", now)
+        }
+        editor.apply()
+        savedRepo
     }
 
-    fun deleteSavedRepository(repoId: String) {
+    fun deleteSavedRepository(repoId: String): SavedRepo? = synchronized(syncStorageLock) {
+        val now = System.currentTimeMillis()
         val currentList = getSavedRepositories().toMutableList()
+        val target = currentList.firstOrNull { it.id == repoId }
         currentList.removeAll { it.id == repoId }
-        prefs.edit().putString("saved_repositories_list", gson.toJson(currentList)).apply()
+
+        val editor = prefs.edit().putString("saved_repositories_list", gson.toJson(currentList))
+        if (target != null && SyncMerger.isSyncableSavedRepoUrl(target.url)) {
+            val key = SyncMerger.canonicalSavedRepoKey(target.url)
+            val deletedMap = getLongMap("saved_repos_deleted_ts_v1")
+            deletedMap[key] = now
+            editor
+                .putString("saved_repos_deleted_ts_v1", gson.toJson(deletedMap))
+                .putLong("sync_local_updated_at_v1", now)
+        }
+        editor.apply()
+        target
     }
 
     private fun getDefaultSavedRepos(): List<SavedRepo> {
@@ -862,6 +901,8 @@ class MediaRepository(
     fun exportSyncSnapshot(deviceName: String, deviceType: String): SyncSnapshot = synchronized(syncStorageLock) {
         val localId = getOrCreateLocalDeviceId()
         val updatedAt = prefs.getLong("sync_local_updated_at_v1", System.currentTimeMillis())
+        val syncableRepos = getSavedRepositories().filter { SyncMerger.isSyncableSavedRepoUrl(it.url) }
+        val activeUrl = getSavedJsonUrl().takeIf { SyncMerger.isSyncableSavedRepoUrl(it) }.orEmpty()
         SyncSnapshot(
             schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
             deviceId = localId,
@@ -881,22 +922,74 @@ class MediaRepository(
             nameOverrides = getNameOverrides(),
             pairedDevices = getPairedDevices(),
             userM3uPlaylists = getUserM3uPlaylistsForSync(),
-            userM3uPlaylistsDeletedAt = getLongMap("user_m3u_deleted_ts_v1")
+            userM3uPlaylistsDeletedAt = getLongMap("user_m3u_deleted_ts_v1"),
+            savedRepositories = syncableRepos,
+            savedRepositoriesAddedAt = getLongMap("saved_repos_added_ts_v1"),
+            savedRepositoriesDeletedAt = getLongMap("saved_repos_deleted_ts_v1"),
+            activeRepositoryUrl = activeUrl
         )
     }
 
     fun applyMergedSyncSnapshot(merged: SyncSnapshot) = synchronized(syncStorageLock) {
-        val mergedPlaylists = merged.userM3uPlaylists.orEmpty()
-        val existingById = getUserM3uPlaylists().associateBy { it.id }
-        val restoredPlaylists = mergedPlaylists.map { incoming ->
-            val existing = existingById[incoming.id]
-            if (incoming.rawContent.isBlank() && existing != null && existing.rawContent.isNotBlank()) {
-                incoming.copy(rawContent = existing.rawContent)
-            } else {
-                incoming
+        val mergedPlaylists = merged.userM3uPlaylists.orEmpty().toMutableList()
+        val deletedM3uMap = merged.userM3uPlaylistsDeletedAt.orEmpty()
+
+        // Ensure any custom M3U / Xtream repository synced from "Depo Ekleme" is also active in Live TV M3U playlists
+        val defaultRepoKeys = getDefaultSavedRepos().map { SyncMerger.canonicalSavedRepoKey(it.url) }.toSet()
+        val existingPlaylistUrlKeys = mergedPlaylists
+            .mapNotNull { it.sourceUrl.trim().lowercase(Locale.ROOT).takeIf { u -> u.isNotEmpty() } }
+            .toMutableSet()
+
+        merged.savedRepositories.orEmpty().forEach { repo ->
+            val cleanUrl = repo.url.trim()
+            val urlKey = SyncMerger.canonicalSavedRepoKey(cleanUrl)
+            if (urlKey !in defaultRepoKeys &&
+                urlKey !in existingPlaylistUrlKeys &&
+                SyncMerger.isSyncableSavedRepoUrl(cleanUrl) &&
+                M3uPlaylistParser.isLikelyM3uUrl(cleanUrl)
+            ) {
+                val repoAddTs = merged.savedRepositoriesAddedAt.orEmpty()[urlKey] ?: merged.updatedAt
+                val m3uDelTs = deletedM3uMap["url:$urlKey"] ?: 0L
+                if (repoAddTs >= m3uDelTs) {
+                    existingPlaylistUrlKeys.add(urlKey)
+                    mergedPlaylists.add(
+                        UserM3uPlaylist(
+                            id = "repo_${repo.id}",
+                            name = repo.title.ifBlank { M3uPlaylistParser.derivePlaylistNameFromUrl(cleanUrl) },
+                            sourceUrl = cleanUrl,
+                            rawContent = "",
+                            channelCount = 0,
+                            enabled = true,
+                            addedAt = repoAddTs,
+                            lastUpdatedAt = repoAddTs
+                        )
+                    )
+                }
             }
         }
-        prefs.edit()
+
+        val existingById = getUserM3uPlaylists().associateBy { it.id }
+        val payloadsToCache = ArrayList<Pair<UserM3uPlaylist, String>>()
+        val restoredPlaylists = mergedPlaylists.map { incoming ->
+            val existing = existingById[incoming.id]
+            val effectiveRaw = when {
+                incoming.rawContent.isNotBlank() -> incoming.rawContent
+                existing != null && existing.rawContent.isNotBlank() -> existing.rawContent
+                else -> ""
+            }
+            if (!incoming.isRemoteUrl && effectiveRaw.isNotBlank()) {
+                payloadsToCache.add(incoming to effectiveRaw)
+            }
+            // Keep SharedPreferences lightweight (< 150 KB per playlist); full channel list lives in compressed file cache
+            val prefsRaw = when {
+                incoming.isRemoteUrl -> ""
+                effectiveRaw.length > 150_000 -> ""
+                else -> effectiveRaw
+            }
+            incoming.copy(rawContent = prefsRaw)
+        }
+
+        val editor = prefs.edit()
             .putString("favorites_items_list", gson.toJson(merged.favorites))
             .putString("favorites_added_ts_v1", gson.toJson(merged.favoriteAddedAt))
             .putString("favorites_deleted_ts_v1", gson.toJson(merged.favoriteDeletedAt))
@@ -907,14 +1000,30 @@ class MediaRepository(
             .putString("watch_progress_deleted_ts_v1", gson.toJson(merged.watchProgressDeletedAt))
             .putString("paired_devices_list_v1", gson.toJson(merged.pairedDevices))
             .putString("user_m3u_playlists_v1", gson.toJson(restoredPlaylists))
-            .putString("user_m3u_deleted_ts_v1", gson.toJson(merged.userM3uPlaylistsDeletedAt.orEmpty()))
+            .putString("user_m3u_deleted_ts_v1", gson.toJson(deletedM3uMap))
             .putLong("sync_local_updated_at_v1", merged.updatedAt)
-            .apply()
+
+        val incomingRepos = merged.savedRepositories.orEmpty()
+        val incomingReposDeleted = merged.savedRepositoriesDeletedAt.orEmpty()
+        if (incomingRepos.isNotEmpty() || incomingReposDeleted.isNotEmpty()) {
+            val localDeviceOnlyRepos = getSavedRepositories().filter { !SyncMerger.isSyncableSavedRepoUrl(it.url) }
+            val combinedRepos = incomingRepos + localDeviceOnlyRepos
+            editor
+                .putString("saved_repositories_list", gson.toJson(combinedRepos))
+                .putString("saved_repos_added_ts_v1", gson.toJson(merged.savedRepositoriesAddedAt.orEmpty()))
+                .putString("saved_repos_deleted_ts_v1", gson.toJson(incomingReposDeleted))
+            val activeRepo = merged.activeRepositoryUrl.orEmpty()
+            if (activeRepo.isNotBlank() && !getSavedJsonUrl().startsWith("file://", ignoreCase = true)) {
+                editor.putString("active_json_url", activeRepo)
+            }
+        }
+        editor.apply()
 
         // Ensure local/inline M3U playlists synced from another device immediately populate cached channels
-        restoredPlaylists.forEach { playlist ->
-            if (!playlist.isRemoteUrl && playlist.rawContent.isNotBlank() && getCachedM3uChannels(playlist.id).isEmpty()) {
-                val parsed = M3uPlaylistParser.parse(playlist.rawContent, playlist.id, playlist.name)
+        payloadsToCache.forEach { (playlist, rawText) ->
+            val cached = getCachedM3uChannels(playlist.id)
+            if (cached.isEmpty() || (playlist.channelCount > 0 && cached.size != playlist.channelCount)) {
+                val parsed = M3uPlaylistParser.parse(rawText, playlist.id, playlist.name)
                 if (parsed.isNotEmpty()) {
                     saveCachedM3uChannels(playlist.id, parsed)
                 }
@@ -940,13 +1049,40 @@ class MediaRepository(
     }
 
     private fun getUserM3uPlaylistsForSync(): List<UserM3uPlaylist> {
-        // Keep remote URLs intact; cap inline raw M3U text at 150 KB per playlist so cloud envelopes stay compact
+        // Remote URLs sync by URL; local file / pasted M3U lists serialize compact #EXTM3U up to 350 KB so channels work immediately on other devices
         return getUserM3uPlaylists().map { playlist ->
             when {
                 playlist.isRemoteUrl -> playlist.copy(rawContent = "")
-                playlist.rawContent.length > 150_000 -> playlist.copy(rawContent = "")
-                else -> playlist
+                playlist.rawContent.isNotBlank() && playlist.rawContent.length <= 350_000 -> playlist
+                else -> {
+                    val cached = getCachedM3uChannels(playlist.id)
+                    val compact = M3uPlaylistParser.serializeCompactM3u(cached, maxChars = 350_000)
+                    playlist.copy(rawContent = compact)
+                }
             }
+        }
+    }
+
+    fun cacheHydratedM3uChannels(
+        playlistId: String,
+        parsedChannels: List<LiveTvChannel>
+    ) = synchronized(syncStorageLock) {
+        if (parsedChannels.isEmpty()) return@synchronized
+        saveCachedM3uChannels(playlistId, parsedChannels)
+        val current = getUserM3uPlaylists()
+        var changed = false
+        val updated = current.map { item ->
+            if (item.id == playlistId && item.channelCount != parsedChannels.size) {
+                changed = true
+                item.copy(channelCount = parsedChannels.size)
+            } else {
+                item
+            }
+        }
+        if (changed) {
+            prefs.edit()
+                .putString("user_m3u_playlists_v1", gson.toJson(updated))
+                .apply()
         }
     }
 
@@ -1609,7 +1745,7 @@ class MediaRepository(
     fun isDirectPlaylistProvider(provider: SiteProvider): Boolean {
         val url = provider.mainUrl
         return (url.startsWith("http", ignoreCase = true) || url.startsWith("file://", ignoreCase = true)) &&
-            (url.contains(".json", ignoreCase = true) || url.contains(".m3u", ignoreCase = true))
+            SiteDomainHelper.isDirectPlaylistUrl(url)
     }
 
     suspend fun fetchProviderCatalog(provider: SiteProvider): Result<List<ContentItem>> {

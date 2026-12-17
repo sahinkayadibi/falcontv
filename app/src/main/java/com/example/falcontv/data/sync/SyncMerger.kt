@@ -2,6 +2,7 @@ package com.example.falcontv.data.sync
 
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.PairedDevice
+import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
@@ -21,6 +22,15 @@ object SyncMerger {
     fun canonicalContentKey(item: ContentItem): String {
         val extracted = WatchProgressHelper.extractContentKey(item.detailUrl)
         return extracted.ifBlank { item.detailUrl.trim().lowercase(Locale.ROOT) }
+    }
+
+    fun canonicalSavedRepoKey(url: String): String {
+        return url.trim().lowercase(Locale.ROOT)
+    }
+
+    fun isSyncableSavedRepoUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.isNotBlank() && !trimmed.startsWith("file://", ignoreCase = true)
     }
 
     fun merge(
@@ -91,6 +101,33 @@ object SyncMerger {
             remoteDeleted = remote.userM3uPlaylistsDeletedAt.orEmpty()
         )
 
+        val (mergedSavedRepos, mergedReposAdded, mergedReposDeleted) = mergeSavedRepositories(
+            localRepos = local.savedRepositories.orEmpty(),
+            localAddedAt = local.savedRepositoriesAddedAt.orEmpty(),
+            localDeletedAt = local.savedRepositoriesDeletedAt.orEmpty(),
+            localFallbackTs = local.updatedAt,
+            remoteRepos = remote.savedRepositories.orEmpty(),
+            remoteAddedAt = remote.savedRepositoriesAddedAt.orEmpty(),
+            remoteDeletedAt = remote.savedRepositoriesDeletedAt.orEmpty(),
+            remoteFallbackTs = remote.updatedAt
+        )
+
+        val localActiveRepo = local.activeRepositoryUrl.orEmpty().takeIf(::isSyncableSavedRepoUrl).orEmpty()
+        val remoteActiveRepo = remote.activeRepositoryUrl.orEmpty().takeIf(::isSyncableSavedRepoUrl).orEmpty()
+        val candidateActiveRepo = if (remote.updatedAt > local.updatedAt) {
+            remoteActiveRepo.ifBlank { localActiveRepo }
+        } else {
+            localActiveRepo.ifBlank { remoteActiveRepo }
+        }
+        val activeRepoKeys = mergedSavedRepos.map { canonicalSavedRepoKey(it.url) }.toSet()
+        val mergedActiveRepoUrl = when {
+            candidateActiveRepo.isNotBlank() &&
+                (activeRepoKeys.isEmpty() || canonicalSavedRepoKey(candidateActiveRepo) in activeRepoKeys) ->
+                candidateActiveRepo
+            mergedSavedRepos.isNotEmpty() -> mergedSavedRepos.first().url
+            else -> ""
+        }
+
         return SyncSnapshot(
             schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
             deviceId = localDeviceId.ifBlank { local.deviceId },
@@ -110,7 +147,11 @@ object SyncMerger {
             nameOverrides = mergedNameOverrides,
             pairedDevices = mergedDevices,
             userM3uPlaylists = mergedM3uPlaylists,
-            userM3uPlaylistsDeletedAt = trimTombstones(mergedM3uDeleted)
+            userM3uPlaylistsDeletedAt = trimTombstones(mergedM3uDeleted),
+            savedRepositories = mergedSavedRepos,
+            savedRepositoriesAddedAt = trimTombstones(mergedReposAdded),
+            savedRepositoriesDeletedAt = trimTombstones(mergedReposDeleted),
+            activeRepositoryUrl = mergedActiveRepoUrl
         )
     }
 
@@ -382,6 +423,85 @@ object SyncMerger {
         val sorted = byKey.values
             .sortedByDescending { it.addedAt }
         return sorted to mergedDeleted
+    }
+
+    private fun mergeSavedRepositories(
+        localRepos: List<SavedRepo>,
+        localAddedAt: Map<String, Long>,
+        localDeletedAt: Map<String, Long>,
+        localFallbackTs: Long,
+        remoteRepos: List<SavedRepo>,
+        remoteAddedAt: Map<String, Long>,
+        remoteDeletedAt: Map<String, Long>,
+        remoteFallbackTs: Long
+    ): Triple<List<SavedRepo>, Map<String, Long>, Map<String, Long>> {
+        val localByKey = LinkedHashMap<String, SavedRepo>()
+        localRepos.forEach { repo ->
+            if (!isSyncableSavedRepoUrl(repo.url)) return@forEach
+            val key = canonicalSavedRepoKey(repo.url)
+            if (key.isNotBlank() && !localByKey.containsKey(key)) {
+                localByKey[key] = repo
+            }
+        }
+        val remoteByKey = LinkedHashMap<String, SavedRepo>()
+        remoteRepos.forEach { repo ->
+            if (!isSyncableSavedRepoUrl(repo.url)) return@forEach
+            val key = canonicalSavedRepoKey(repo.url)
+            if (key.isNotBlank() && !remoteByKey.containsKey(key)) {
+                remoteByKey[key] = repo
+            }
+        }
+
+        val allKeys = LinkedHashSet<String>().apply {
+            addAll(localByKey.keys)
+            addAll(remoteByKey.keys)
+            addAll(localAddedAt.keys)
+            addAll(remoteAddedAt.keys)
+            addAll(localDeletedAt.keys)
+            addAll(remoteDeletedAt.keys)
+        }
+
+        val mergedAdded = HashMap<String, Long>()
+        val mergedDeleted = HashMap<String, Long>()
+        val activeRepos = ArrayList<SavedRepo>()
+
+        val safeLocalFallback = if (localFallbackTs > 0L) localFallbackTs else 1L
+        val safeRemoteFallback = if (remoteFallbackTs > 0L) remoteFallbackTs else 1L
+
+        for (key in allKeys) {
+            val localRepo = localByKey[key]
+            val remoteRepo = remoteByKey[key]
+
+            val localAdd = localAddedAt[key] ?: if (localRepo != null) safeLocalFallback else 0L
+            val remoteAdd = remoteAddedAt[key] ?: if (remoteRepo != null) safeRemoteFallback else 0L
+            val bestAdd = maxOf(localAdd, remoteAdd)
+            if (bestAdd > 0L) mergedAdded[key] = bestAdd
+
+            val localDel = localDeletedAt[key] ?: 0L
+            val remoteDel = remoteDeletedAt[key] ?: 0L
+            val bestDel = maxOf(localDel, remoteDel)
+            if (bestDel > 0L) mergedDeleted[key] = bestDel
+
+            if (bestAdd > 0L && bestAdd >= bestDel) {
+                val chosen = when {
+                    localRepo != null && remoteRepo == null -> localRepo
+                    localRepo == null && remoteRepo != null -> remoteRepo
+                    localRepo != null && remoteRepo != null -> {
+                        if (remoteAdd > localAdd) {
+                            remoteRepo.copy(title = remoteRepo.title.ifBlank { localRepo.title })
+                        } else {
+                            localRepo.copy(title = localRepo.title.ifBlank { remoteRepo.title })
+                        }
+                    }
+                    else -> null
+                }
+                if (chosen != null) {
+                    activeRepos.add(chosen)
+                }
+            }
+        }
+
+        return Triple(activeRepos, mergedAdded, mergedDeleted)
     }
 
     private fun trimTombstones(map: Map<String, Long>): Map<String, Long> {

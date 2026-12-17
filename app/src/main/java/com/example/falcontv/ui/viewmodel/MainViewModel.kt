@@ -378,6 +378,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun reloadSyncedUserData() {
+        val previousRepoUrls = _savedRepositories.value.map { it.url }
+        refreshSavedRepos()
+        val currentRepoUrls = _savedRepositories.value.map { it.url }
         refreshFavorites()
         refreshSavedItems()
         refreshUserAccount()
@@ -386,6 +389,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = true)
         clearProviderMatchCaches()
         refreshManagedProviders()
+        if (currentRepoUrls != previousRepoUrls) {
+            refreshSyncedRepoProvidersAsync()
+        }
+    }
+
+    private fun refreshSyncedRepoProvidersAsync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val allProviders = mutableListOf<SiteProvider>()
+            val repos = repository.getSavedRepositories()
+            val providerDeferreds = repos.map { repo ->
+                async { repository.fetchProviders(repo.url) }
+            }
+            providerDeferreds.awaitAll().forEach { res ->
+                res.onSuccess { allProviders.addAll(it) }
+            }
+            withContext(Dispatchers.Main) {
+                cachedRepoProviders = allProviders.distinctBy { it.mainUrl }
+                refreshManagedProviders()
+            }
+        }
     }
 
     fun getSavedSourceUrl(): String = repository.getSavedJsonUrl()
@@ -568,15 +591,150 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addRepository(title: String, url: String) {
-        repository.addSavedRepository(title, url)
+        val trimmedInput = url.trim()
+        if (trimmedInput.isBlank()) return
+
+        // 1. Raw #EXTM3U / #EXTINF text pasted directly into "Depo Ekleme -> JSON KOD GİR"
+        if (M3uPlaylistParser.isRawM3uContent(trimmedInput)) {
+            val resolvedName = title.trim().ifBlank { "Kişisel M3U Listem" }
+            addM3uPlaylistFromContent(resolvedName, trimmedInput) {}
+            return
+        }
+
+        // 2. Local .m3u / .m3u8 file picked via "Depo Ekleme -> CİHAZDAN M3U YÜKLE"
+        if (trimmedInput.startsWith("file://", ignoreCase = true)) {
+            val savedRepo = repository.addSavedRepository(title, trimmedInput)
+            refreshSavedRepos()
+            loadAllReposAndCatalogs()
+            val resolvedName = savedRepo?.title?.takeIf { it.isNotBlank() }
+                ?: title.trim().ifBlank { "Yerel M3U Listem" }
+            importLocalFileRepoIntoLiveTvM3uAsync(resolvedName, trimmedInput.removePrefix("file://"))
+            return
+        }
+
+        // 3. Remote URL (M3U URL, Xtream API, or JSON Repository) or raw JSON array/object
+        val normalizedInput = if (trimmedInput.startsWith("{") ||
+            trimmedInput.startsWith("[") ||
+            trimmedInput.startsWith("http://", ignoreCase = true) ||
+            trimmedInput.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmedInput
+        } else {
+            "https://$trimmedInput"
+        }
+
+        val savedRepo = repository.addSavedRepository(title, normalizedInput)
         refreshSavedRepos()
         loadAllReposAndCatalogs()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+
+        if (!normalizedInput.startsWith("{") && !normalizedInput.startsWith("[")) {
+            val resolvedName = savedRepo?.title?.takeIf { it.isNotBlank() }
+                ?: title.trim().ifBlank { M3uPlaylistParser.derivePlaylistNameFromUrl(normalizedInput) }
+            activateRemoteRepoAsM3uIfApplicableAsync(resolvedName, normalizedInput)
+        }
+    }
+
+    private fun importLocalFileRepoIntoLiveTvM3uAsync(playlistName: String, filePath: String) {
+        viewModelScope.launch {
+            _isLoadingM3uPlaylist.value = true
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    val file = File(filePath)
+                    if (!file.isFile) return@withContext null
+                    val playlistId = java.util.UUID.randomUUID().toString()
+                    val parsed = java.io.BufferedReader(
+                        java.io.InputStreamReader(file.inputStream().buffered(64 * 1024), Charsets.UTF_8),
+                        64 * 1024
+                    ).use { reader ->
+                        M3uPlaylistParser.parseStream(
+                            reader = reader,
+                            playlistId = playlistId,
+                            playlistName = playlistName
+                        )
+                    }
+                    if (parsed.channels.isEmpty()) return@withContext null
+                    val compactRaw = M3uPlaylistParser.serializeCompactM3u(parsed.channels, maxChars = 140_000)
+                    repository.saveUserM3uPlaylist(
+                        playlist = UserM3uPlaylist(
+                            id = playlistId,
+                            name = playlistName,
+                            sourceUrl = "",
+                            rawContent = compactRaw,
+                            channelCount = parsed.channels.size,
+                            enabled = true
+                        ),
+                        parsedChannels = parsed.channels
+                    )
+                }
+                if (saved != null) {
+                    refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                    syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+                }
+            } finally {
+                _isLoadingM3uPlaylist.value = false
+            }
+        }
+    }
+
+    private fun activateRemoteRepoAsM3uIfApplicableAsync(playlistName: String, normalizedUrl: String) {
+        val looksLikeJson = normalizedUrl.substringBefore('?').endsWith(".json", ignoreCase = true)
+        if (looksLikeJson && !M3uPlaylistParser.isLikelyM3uUrl(normalizedUrl)) return
+
+        viewModelScope.launch {
+            val isExplicitM3uUrl = M3uPlaylistParser.isLikelyM3uUrl(normalizedUrl)
+            val existing = withContext(Dispatchers.IO) {
+                repository.getUserM3uPlaylists().firstOrNull {
+                    it.sourceUrl.trim().equals(normalizedUrl.trim(), ignoreCase = true)
+                }
+            }
+            val playlistId = existing?.id ?: java.util.UUID.randomUUID().toString()
+            val parseRes = repository.fetchAndParseM3uPlaylistFromUrl(
+                rawUrl = normalizedUrl,
+                playlistId = playlistId,
+                playlistName = playlistName
+            )
+            val parsedChannels = parseRes.getOrNull()?.channels.orEmpty()
+            if (parsedChannels.isNotEmpty() || isExplicitM3uUrl) {
+                withContext(Dispatchers.IO) {
+                    repository.saveUserM3uPlaylist(
+                        playlist = UserM3uPlaylist(
+                            id = playlistId,
+                            name = playlistName,
+                            sourceUrl = normalizedUrl,
+                            rawContent = "",
+                            channelCount = parsedChannels.size.takeIf { it > 0 } ?: (existing?.channelCount ?: 0),
+                            enabled = true,
+                            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                        ),
+                        parsedChannels = parsedChannels
+                    )
+                }
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = parsedChannels.isEmpty())
+                syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+            }
+        }
     }
 
     fun deleteRepository(repoId: String) {
-        repository.deleteSavedRepository(repoId)
+        val removed = repository.deleteSavedRepository(repoId)
+        if (removed != null) {
+            val removedUrl = removed.url.trim()
+            if (removedUrl.isNotBlank() && !removedUrl.startsWith("file://", ignoreCase = true)) {
+                repository.getUserM3uPlaylists()
+                    .filter {
+                        it.id == "repo_${removed.id}" ||
+                            it.sourceUrl.trim().equals(removedUrl, ignoreCase = true)
+                    }
+                    .forEach { playlist ->
+                        repository.removeUserM3uPlaylist(playlist.id)
+                    }
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            }
+        }
         refreshSavedRepos()
         loadAllReposAndCatalogs()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
     }
 
     fun toggleFavorite(item: ContentItem) {
@@ -1231,7 +1389,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val added = repository.addCustomSiteProvider(name, rawUrl) ?: return false
         clearProviderMatchCaches()
         refreshManagedProviders()
-        syncManager.scheduleDebouncedAutoSync()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        if (M3uPlaylistParser.isLikelyM3uUrl(added.mainUrl)) {
+            activateRemoteRepoAsM3uIfApplicableAsync(added.name, added.mainUrl)
+        }
         android.util.Log.d("FalconTV", "Added custom site provider: ${added.name} -> ${added.mainUrl}")
         return true
     }
@@ -1242,6 +1403,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.removeSiteProvider(provider)
         clearProviderMatchCaches()
         refreshManagedProviders()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         if (wasActive) {
             val next = _providers.value.firstOrNull { it.isEnabled } ?: _providers.value.firstOrNull()
             _activeProvider.value = next
@@ -1266,6 +1428,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.resolveProviderUrl(provider)
 
     fun showSourceDialog(show: Boolean) {
+        if (show) {
+            syncManager.checkCloudUpdatesIfDueAsync()
+        }
         _isSourceDialogVisible.value = show
     }
 
@@ -1308,7 +1473,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _seriesGenreState.value = CatalogUiState.Success(cached)
                 }
             }
-            BottomNavTab.LIVE_TV -> Unit
+            BottomNavTab.LIVE_TV -> {
+                syncManager.checkCloudUpdatesIfDueAsync()
+            }
             BottomNavTab.PLATFORMS -> {
                 enrichPlatformLogosIfNeeded()
                 val current = _selectedPlatform.value
@@ -1408,6 +1575,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowM3uManagerSheet(show: Boolean) {
+        if (show) {
+            syncManager.checkCloudUpdatesIfDueAsync()
+        }
         _showM3uManagerSheet.value = show
     }
 
@@ -1463,11 +1633,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (missingRemote.first.isNotEmpty()) {
+                _isLoadingM3uPlaylist.value = true
                 var refreshedAny = false
-                missingRemote.first.forEach { playlist ->
-                    if (refreshM3uPlaylistInternal(playlist).isSuccess) {
-                        refreshedAny = true
+                try {
+                    for (playlist in missingRemote.first) {
+                        var hydrated = hydrateSyncedRemoteM3uPlaylist(playlist)
+                        if (hydrated.isFailure) {
+                            delay(1_200L)
+                            hydrated = hydrateSyncedRemoteM3uPlaylist(playlist)
+                        }
+                        if (hydrated.isSuccess) {
+                            refreshedAny = true
+                        }
                     }
+                } finally {
+                    _isLoadingM3uPlaylist.value = false
                 }
                 if (refreshedAny) {
                     refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
@@ -1526,7 +1706,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
-                syncManager.scheduleDebouncedAutoSync()
+                syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
                 onResult(Result.success(saved))
             } finally {
                 _isLoadingM3uPlaylist.value = false
@@ -1571,12 +1751,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val saved = withContext(Dispatchers.IO) {
+                    val compactRaw = M3uPlaylistParser.serializeCompactM3u(parsedChannels, maxChars = 140_000)
                     repository.saveUserM3uPlaylist(
                         playlist = UserM3uPlaylist(
                             id = playlistId,
                             name = resolvedName,
                             sourceUrl = "",
-                            rawContent = "",
+                            rawContent = compactRaw,
                             channelCount = parsedChannels.size,
                             enabled = true
                         ),
@@ -1584,7 +1765,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
-                syncManager.scheduleDebouncedAutoSync()
+                syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
                 onResult(Result.success(saved))
             } finally {
                 _isLoadingM3uPlaylist.value = false
@@ -1625,12 +1806,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val saved = withContext(Dispatchers.IO) {
+                    val storedRaw = if (trimmedContent.length <= 150_000) {
+                        trimmedContent
+                    } else {
+                        M3uPlaylistParser.serializeCompactM3u(parsedChannels, maxChars = 140_000)
+                    }
                     repository.saveUserM3uPlaylist(
                         playlist = UserM3uPlaylist(
                             id = playlistId,
                             name = resolvedName,
                             sourceUrl = "",
-                            rawContent = trimmedContent,
+                            rawContent = storedRaw,
                             channelCount = parsedChannels.size,
                             enabled = true
                         ),
@@ -1638,7 +1824,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
-                syncManager.scheduleDebouncedAutoSync()
+                syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
                 onResult(Result.success(saved))
             } finally {
                 _isLoadingM3uPlaylist.value = false
@@ -1690,6 +1876,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun hydrateSyncedRemoteM3uPlaylist(playlist: UserM3uPlaylist): Result<Int> {
+        val parsed = repository.fetchAndParseM3uPlaylistFromUrl(
+            rawUrl = playlist.sourceUrl,
+            playlistId = playlist.id,
+            playlistName = playlist.name
+        ).getOrElse {
+            return Result.failure(it)
+        }
+        val channels = parsed.channels
+        if (channels.isEmpty()) {
+            return Result.failure(IllegalStateException("M3U listesinde kanal bulunamadı."))
+        }
+        withContext(Dispatchers.IO) {
+            repository.cacheHydratedM3uChannels(playlist.id, channels)
+        }
+        return Result.success(channels.size)
+    }
+
     private suspend fun refreshM3uPlaylistInternal(playlist: UserM3uPlaylist): Result<Int> {
         val parsed = repository.fetchAndParseM3uPlaylistFromUrl(
             rawUrl = playlist.sourceUrl,
@@ -1711,13 +1915,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleM3uPlaylistEnabled(playlistId: String, enabled: Boolean) {
         repository.setUserM3uPlaylistEnabled(playlistId, enabled)
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = enabled)
-        syncManager.scheduleDebouncedAutoSync()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
     }
 
     fun removeM3uPlaylist(playlistId: String) {
         repository.removeUserM3uPlaylist(playlistId)
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
-        syncManager.scheduleDebouncedAutoSync()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
     }
 
     fun deleteM3uChannel(channel: LiveTvChannel) {
@@ -2341,6 +2545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadRepo(url: String) {
         repository.saveJsonUrl(url)
         loadAllReposAndCatalogs()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
     }
 
     fun selectProvider(provider: SiteProvider) {

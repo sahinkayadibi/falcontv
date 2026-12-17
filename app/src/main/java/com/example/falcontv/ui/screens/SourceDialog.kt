@@ -1,6 +1,7 @@
 package com.example.falcontv.ui.screens
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -85,7 +86,19 @@ fun SourceDialog(
                         input.copyTo(output)
                     }
                 }
-                onAddRepo("Yerel M3U Listesi", "file://${file.absolutePath}")
+                val displayName = runCatching {
+                    context.contentResolver.query(it, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                        }
+                }.getOrNull()
+                    ?.substringBeforeLast('.')
+                    ?.trim()
+                    .orEmpty()
+                val resolvedTitle = repoTitleInput.trim()
+                    .ifBlank { displayName.ifBlank { "Yerel M3U Listesi" } }
+                onAddRepo(resolvedTitle, "file://${file.absolutePath}")
                 onDismiss()
             } catch (e: Exception) {
                 pickerError = "Dosya okunamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
@@ -206,8 +219,20 @@ fun SourceDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else if (selectedMode == "CİHAZDAN M3U YÜKLE") {
+                        OutlinedTextField(
+                            value = repoTitleInput,
+                            onValueChange = { repoTitleInput = it },
+                            label = { Text("Liste Adı (İsteğe Bağlı)") },
+                            placeholder = { Text("Örn: Ev IPTV Listem") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvDpadTextFieldNavigation(focusManager)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Cihazınızdaki .m3u veya .m3u8 dosyasını seçmek için aşağıdaki butona tıklayın.",
+                            text = "Cihazınızdaki .m3u veya .m3u8 dosyasını seçmek için aşağıdaki butona tıklayın. Seçilen liste Canlı TV ve eşitlediğiniz diğer cihazlarda otomatik aktif olur.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else if (selectedMode == "Xtream API") {
