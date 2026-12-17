@@ -1011,7 +1011,11 @@ fun HomeScreen(
                             onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() },
                             onDeleteM3uChannel = { viewModel.deleteM3uChannel(it) },
                             onDeleteM3uCategory = { viewModel.deleteM3uCategory(it) },
-                            onRestoreDeletedM3uItems = { viewModel.restoreDeletedM3uItems() }
+                            onRestoreDeletedM3uItems = { viewModel.restoreDeletedM3uItems() },
+                            onMoveCategory = { fromCat, toCat -> viewModel.moveLiveTvCategory(fromCat, toCat) },
+                            onCommitCategoryOrder = { viewModel.commitLiveTvCategoryOrder() },
+                            onMoveChannel = { fromId, toId -> viewModel.moveLiveTvChannel(fromId, toId) },
+                            onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
                         PlatformsTabContent(

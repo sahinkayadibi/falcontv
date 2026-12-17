@@ -607,6 +607,173 @@ object DiscoveryCatalogs {
         return mutable
     }
 
+    const val LIVE_TV_ALL_ORDER_KEY = "__all__"
+
+    fun normalizeLiveTvOrderCategoryKey(category: String): String =
+        category.trim().lowercase(java.util.Locale.ROOT)
+
+    /**
+     * Applies user's saved Live TV folder/category order while keeping "Tümü" pinned at index 0.
+     */
+    fun applyLiveTvCategoryOrder(
+        categories: List<String>,
+        savedOrder: List<String>
+    ): List<String> {
+        if (categories.size <= 1 || savedOrder.isEmpty()) return categories
+        val hasAll = categories.any { it == "Tümü" }
+        val nonAll = categories.filter { it != "Tümü" }
+        val byNorm = LinkedHashMap<String, String>(nonAll.size)
+        for (cat in nonAll) {
+            val norm = normalizeLiveTvOrderCategoryKey(cat)
+            if (norm.isNotBlank() && !byNorm.containsKey(norm)) {
+                byNorm[norm] = cat
+            }
+        }
+        val ordered = ArrayList<String>(categories.size)
+        if (hasAll) ordered.add("Tümü")
+        val used = HashSet<String>(categories.size)
+        for (saved in savedOrder) {
+            val norm = normalizeLiveTvOrderCategoryKey(saved)
+            if (norm == normalizeLiveTvOrderCategoryKey("Tümü")) continue
+            val match = byNorm[norm]
+            if (match != null && used.add(norm)) {
+                ordered.add(match)
+            }
+        }
+        for (cat in nonAll) {
+            val norm = normalizeLiveTvOrderCategoryKey(cat)
+            if (used.add(norm)) {
+                ordered.add(cat)
+            }
+        }
+        return ordered
+    }
+
+    /**
+     * Moves a Live TV folder/category to another category's position.
+     * "Tümü" always remains pinned at index 0 and cannot be moved.
+     */
+    fun moveLiveTvCategory(
+        categories: List<String>,
+        fromCategory: String,
+        toCategory: String
+    ): List<String> {
+        if (fromCategory == toCategory) return categories
+        if (fromCategory == "Tümü" || toCategory == "Tümü") return categories
+        val fromIdx = categories.indexOfFirst { it.equals(fromCategory, ignoreCase = true) }
+        val toIdx = categories.indexOfFirst { it.equals(toCategory, ignoreCase = true) }
+        if (fromIdx <= 0 || toIdx <= 0) {
+            // If "Tümü" isn't at index 0, allow index 0; otherwise pin "Tümü" at 0
+            val allAtZero = categories.firstOrNull() == "Tümü"
+            if (fromIdx == -1 || toIdx == -1) return categories
+            if (allAtZero && (fromIdx == 0 || toIdx == 0)) return categories
+        }
+        val mutable = categories.toMutableList()
+        val moved = mutable.removeAt(fromIdx)
+        mutable.add(toIdx, moved)
+        return mutable
+    }
+
+    /**
+     * Applies saved custom channel ordering in O(N) time (safe for 20,000+ M3U channels).
+     * Supports per-category saved orders as well as global ("__all__") ordering.
+     */
+    fun applyLiveTvChannelOrder(
+        channels: List<LiveTvChannel>,
+        categoryOrderMap: Map<String, List<String>>
+    ): List<LiveTvChannel> {
+        if (channels.size <= 1 || categoryOrderMap.isEmpty()) return channels
+        var working = channels.toMutableList()
+
+        // 1) Apply per-category orders cleanly inside each category's slots
+        for ((catKey, orderedIds) in categoryOrderMap) {
+            if (catKey == LIVE_TV_ALL_ORDER_KEY || orderedIds.isEmpty()) continue
+            val indices = ArrayList<Int>()
+            val catChannels = ArrayList<LiveTvChannel>()
+            for (i in working.indices) {
+                if (normalizeLiveTvOrderCategoryKey(working[i].category) == catKey) {
+                    indices.add(i)
+                    catChannels.add(working[i])
+                }
+            }
+            if (catChannels.size <= 1) continue
+            val rank = HashMap<String, Int>(orderedIds.size * 2)
+            orderedIds.forEachIndexed { idx, id -> rank.putIfAbsent(id, idx) }
+            val reordered = catChannels.withIndex()
+                .sortedWith(
+                    compareBy<IndexedValue<LiveTvChannel>> { rank[it.value.id] ?: Int.MAX_VALUE }
+                        .thenBy { it.index }
+                )
+                .map { it.value }
+            for (k in indices.indices) {
+                working[indices[k]] = reordered[k]
+            }
+        }
+
+        // 2) Apply global ("__all__") order if the user reordered channels while viewing "Tümü"
+        val globalOrder = categoryOrderMap[LIVE_TV_ALL_ORDER_KEY]
+        if (!globalOrder.isNullOrEmpty()) {
+            val rank = HashMap<String, Int>(globalOrder.size * 2)
+            globalOrder.forEachIndexed { idx, id -> rank.putIfAbsent(id, idx) }
+            working = working.withIndex()
+                .sortedWith(
+                    compareBy<IndexedValue<LiveTvChannel>> { rank[it.value.id] ?: Int.MAX_VALUE }
+                        .thenBy { it.index }
+                )
+                .map { it.value }
+                .toMutableList()
+        }
+
+        return working
+    }
+
+    fun moveLiveTvChannel(
+        channels: List<LiveTvChannel>,
+        fromChannelId: String,
+        toChannelId: String
+    ): List<LiveTvChannel> {
+        if (fromChannelId == toChannelId) return channels
+        val fromIdx = channels.indexOfFirst { it.id == fromChannelId }
+        val toIdx = channels.indexOfFirst { it.id == toChannelId }
+        if (fromIdx == -1 || toIdx == -1) return channels
+        val mutable = channels.toMutableList()
+        val moved = mutable.removeAt(fromIdx)
+        mutable.add(toIdx, moved)
+        return mutable
+    }
+
+    private val XTREAM_DIRECT_STREAM_REGEX = Regex(
+        """(?i)^https?://[^/\s]+(?::\d+)?/(?:live/|movie/|series/)?[^/?#\s]+/[^/?#\s]+/\d+(?:\.(?:ts|m3u8|mp4|mkv|flv))?(?:\?.*)?$"""
+    )
+
+    /**
+     * Returns true when a ContentItem (e.g. a Live TV channel saved in Favorites)
+     * points directly to a playable stream URL rather than a scrapable HTML detail page.
+     */
+    fun isDirectLiveOrStreamContentItem(item: ContentItem): Boolean {
+        val url = item.detailUrl.trim()
+        if (url.isBlank() || url.startsWith("tmdb://", ignoreCase = true)) return false
+        if (item.id.startsWith("m3u_", ignoreCase = true) ||
+            item.id.startsWith("live_", ignoreCase = true) ||
+            item.providerName.equals("Canlı TV", ignoreCase = true)
+        ) {
+            return true
+        }
+        val path = url.lowercase(java.util.Locale.ROOT).substringBefore('?').substringBefore('#')
+        if (path.endsWith(".m3u8") ||
+            path.endsWith(".mp4") ||
+            path.endsWith(".ts") ||
+            path.endsWith(".mkv") ||
+            path.endsWith(".flv") ||
+            path.endsWith(".mpd") ||
+            path.contains("/live/") ||
+            (url.contains("vixolity", ignoreCase = true) && url.contains("/vs/", ignoreCase = true))
+        ) {
+            return true
+        }
+        return XTREAM_DIRECT_STREAM_REGEX.matches(url)
+    }
+
     fun resolveGenreName(genreIds: List<Int>?, isMovie: Boolean): String {
         val list = if (isMovie) DEFAULT_MOVIE_GENRES else DEFAULT_SERIES_GENRES
         val firstId = genreIds?.firstOrNull() ?: return if (isMovie) "Film" else "Dizi"

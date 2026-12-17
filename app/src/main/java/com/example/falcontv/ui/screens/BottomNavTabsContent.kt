@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +48,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
@@ -246,27 +250,52 @@ fun LiveTvTabContent(
     onRefreshRemoteM3u: () -> Unit = {},
     onDeleteM3uChannel: (LiveTvChannel) -> Unit = {},
     onDeleteM3uCategory: (String) -> Unit = {},
-    onRestoreDeletedM3uItems: () -> Unit = {}
+    onRestoreDeletedM3uItems: () -> Unit = {},
+    onMoveCategory: (fromCategory: String, toCategory: String) -> Unit = { _, _ -> },
+    onCommitCategoryOrder: () -> Unit = {},
+    onMoveChannel: (fromChannelId: String, toChannelId: String) -> Unit = { _, _ -> },
+    onCommitChannelOrder: (selectedCategory: String) -> Unit = {}
 ) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val latestOnMoveCategory by rememberUpdatedState(onMoveCategory)
+    val latestOnCommitCategoryOrder by rememberUpdatedState(onCommitCategoryOrder)
+    val latestOnMoveChannel by rememberUpdatedState(onMoveChannel)
+    val latestOnCommitChannelOrder by rememberUpdatedState(onCommitChannelOrder)
+    val latestSelectedCategory by rememberUpdatedState(selectedCategory)
+
     var pendingDeleteChannel by remember { mutableStateOf<LiveTvChannel?>(null) }
     var pendingDeleteCategory by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var showFolderManagerSheet by remember { mutableStateOf(false) }
 
-    val m3uFolderCounts = remember(channels) {
-        val counts = LinkedHashMap<String, Int>()
+    val allFolderItems = remember(channels, categories) {
+        val totalCounts = HashMap<String, Int>()
+        val m3uCounts = HashMap<String, Int>()
         for (ch in channels) {
-            if (ch.playlistId.isNotBlank() && ch.category.isNotBlank()) {
-                counts[ch.category] = (counts[ch.category] ?: 0) + 1
+            val norm = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category)
+            if (norm.isBlank()) continue
+            totalCounts[norm] = (totalCounts[norm] ?: 0) + 1
+            if (ch.playlistId.isNotBlank()) {
+                m3uCounts[norm] = (m3uCounts[norm] ?: 0) + 1
             }
         }
-        counts.entries.map { it.key to it.value }
+        categories
+            .filter { it != "Tümü" && it != DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY }
+            .map { name ->
+                val norm = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(name)
+                LiveTvFolderUi(
+                    name = name,
+                    totalCount = totalCounts[norm] ?: 0,
+                    m3uCount = m3uCounts[norm] ?: 0
+                )
+            }
     }
 
-    val selectedCategoryM3uCount = remember(m3uFolderCounts, selectedCategory) {
+    val selectedCategoryM3uCount = remember(allFolderItems, selectedCategory) {
         if (selectedCategory == "Tümü" || selectedCategory == DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY) {
             0
         } else {
-            m3uFolderCounts.firstOrNull { it.first.equals(selectedCategory, ignoreCase = true) }?.second ?: 0
+            allFolderItems.firstOrNull { it.name.equals(selectedCategory, ignoreCase = true) }?.m3uCount ?: 0
         }
     }
 
@@ -288,6 +317,75 @@ fun LiveTvTabContent(
             } else {
                 null
             }
+        }.distinctBy { it.id }
+    }
+
+    // Horizontal Category/Folder Drag-and-Drop State
+    val categoryRowState = rememberLazyListState()
+    var draggingCategory by remember { mutableStateOf<String?>(null) }
+    var categoryDragOffsetX by remember { mutableFloatStateOf(0f) }
+    var categoryAutoScrollSpeed by remember { mutableFloatStateOf(0f) }
+
+    fun trySwapDraggedCategory() {
+        val activeCat = draggingCategory ?: return
+        val visible = categoryRowState.layoutInfo.visibleItemsInfo
+        val draggedInfo = visible.firstOrNull { it.key == activeCat } ?: return
+        val centerX = draggedInfo.offset + categoryDragOffsetX + draggedInfo.size / 2f
+        val targetInfo = visible.firstOrNull { item ->
+            item.key != activeCat &&
+                item.key != "Tümü" &&
+                centerX >= item.offset &&
+                centerX <= (item.offset + item.size)
+        } ?: return
+        val targetCat = targetInfo.key as? String ?: return
+        val delta = (targetInfo.offset - draggedInfo.offset).toFloat()
+        latestOnMoveCategory(activeCat, targetCat)
+        categoryDragOffsetX -= delta
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    LaunchedEffect(draggingCategory) {
+        while (draggingCategory != null) {
+            val speed = categoryAutoScrollSpeed
+            if (speed != 0f) {
+                categoryRowState.scrollBy(speed)
+                trySwapDraggedCategory()
+            }
+            delay(16L)
+        }
+    }
+
+    // Vertical Channel Drag-and-Drop State
+    val channelListState = rememberLazyListState()
+    var draggingChannelId by remember { mutableStateOf<String?>(null) }
+    var channelDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var channelAutoScrollSpeed by remember { mutableFloatStateOf(0f) }
+
+    fun trySwapDraggedChannel() {
+        val activeId = draggingChannelId ?: return
+        val visible = channelListState.layoutInfo.visibleItemsInfo
+        val draggedInfo = visible.firstOrNull { it.key == activeId } ?: return
+        val centerY = draggedInfo.offset + channelDragOffsetY + draggedInfo.size / 2f
+        val targetInfo = visible.firstOrNull { item ->
+            item.key != activeId &&
+                centerY >= item.offset &&
+                centerY <= (item.offset + item.size)
+        } ?: return
+        val targetId = targetInfo.key as? String ?: return
+        val delta = (targetInfo.offset - draggedInfo.offset).toFloat()
+        latestOnMoveChannel(activeId, targetId)
+        channelDragOffsetY -= delta
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    LaunchedEffect(draggingChannelId) {
+        while (draggingChannelId != null) {
+            val speed = channelAutoScrollSpeed
+            if (speed != 0f) {
+                channelListState.scrollBy(speed)
+                trySwapDraggedChannel()
+            }
+            delay(16L)
         }
     }
 
@@ -325,7 +423,7 @@ fun LiveTvTabContent(
                 }
             }
 
-            if (m3uFolderCounts.isNotEmpty() || excludedM3uCount > 0) {
+            if (allFolderItems.isNotEmpty() || excludedM3uCount > 0) {
                 item(key = "m3u_folders_btn") {
                     OutlinedButton(
                         onClick = { showFolderManagerSheet = true },
@@ -334,13 +432,13 @@ fun LiveTvTabContent(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Folder,
-                            contentDescription = "M3U Klasörlerini Yönet",
+                            contentDescription = "Klasörleri Sırala ve Yönet",
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (m3uFolderCounts.isNotEmpty()) {
-                                "Klasörler (${m3uFolderCounts.size})"
+                            text = if (allFolderItems.isNotEmpty()) {
+                                "Klasörler (${allFolderItems.size})"
                             } else {
                                 "Klasörler"
                             },
@@ -381,28 +479,98 @@ fun LiveTvTabContent(
         }
 
         LazyRow(
+            state = categoryRowState,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = 4.dp)
+                .pointerInput(density) {
+                    val edgeZonePx = with(density) { 44.dp.toPx() }
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { startOffset ->
+                            val layoutInfo = categoryRowState.layoutInfo
+                            val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                val visualStart = item.offset - layoutInfo.viewportStartOffset
+                                startOffset.x.toInt() in visualStart..(visualStart + item.size)
+                            }
+                            val catKey = hitItem?.key as? String
+                            if (catKey != null && catKey != "Tümü") {
+                                draggingCategory = catKey
+                                categoryDragOffsetX = 0f
+                                categoryAutoScrollSpeed = 0f
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                        },
+                        onDrag = { change, dragAmount ->
+                            if (draggingCategory == null) return@detectDragGesturesAfterLongPress
+                            change.consume()
+                            categoryDragOffsetX += dragAmount.x
+                            val viewportWidth = categoryRowState.layoutInfo.viewportSize.width.toFloat()
+                            val px = change.position.x
+                            categoryAutoScrollSpeed = when {
+                                px < edgeZonePx -> -18f
+                                px > (viewportWidth - edgeZonePx) -> 18f
+                                else -> 0f
+                            }
+                            trySwapDraggedCategory()
+                        },
+                        onDragEnd = {
+                            if (draggingCategory != null) {
+                                draggingCategory = null
+                                categoryDragOffsetX = 0f
+                                categoryAutoScrollSpeed = 0f
+                                latestOnCommitCategoryOrder()
+                            }
+                        },
+                        onDragCancel = {
+                            if (draggingCategory != null) {
+                                draggingCategory = null
+                                categoryDragOffsetX = 0f
+                                categoryAutoScrollSpeed = 0f
+                                latestOnCommitCategoryOrder()
+                            }
+                        }
+                    )
+                },
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(categories, key = { it }) { category ->
                 val isSelected = category == selectedCategory
+                val isDragging = category == draggingCategory
+                val dragScale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.08f else 1f,
+                    label = "cat_drag_scale_$category"
+                )
                 FilterChip(
                     selected = isSelected,
                     onClick = { onSelectCategory(category) },
                     label = {
                         Text(
                             text = category,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (isSelected || isDragging) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    border = if (isDragging) {
+                        BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
+                    } else {
+                        FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isSelected
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                         selectedLabelColor = Color.White
                     ),
-                    shape = RoundedCornerShape(20.dp)
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .zIndex(if (isDragging) 20f else 0f)
+                        .graphicsLayer {
+                            translationX = if (isDragging) categoryDragOffsetX else 0f
+                            scaleX = dragScale
+                            scaleY = dragScale
+                            shadowElevation = if (isDragging) 16f else 0f
+                        }
                 )
             }
         }
@@ -476,26 +644,90 @@ fun LiveTvTabContent(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                state = channelListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(density) {
+                        val edgeZonePx = with(density) { 64.dp.toPx() }
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startOffset ->
+                                val layoutInfo = channelListState.layoutInfo
+                                val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                    val visualTop = item.offset - layoutInfo.viewportStartOffset
+                                    startOffset.y.toInt() in visualTop..(visualTop + item.size)
+                                }
+                                val chId = hitItem?.key as? String
+                                if (chId != null) {
+                                    draggingChannelId = chId
+                                    channelDragOffsetY = 0f
+                                    channelAutoScrollSpeed = 0f
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                if (draggingChannelId == null) return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                channelDragOffsetY += dragAmount.y
+                                val viewportHeight = channelListState.layoutInfo.viewportSize.height.toFloat()
+                                val py = change.position.y
+                                channelAutoScrollSpeed = when {
+                                    py < edgeZonePx -> -22f
+                                    py > (viewportHeight - edgeZonePx) -> 22f
+                                    else -> 0f
+                                }
+                                trySwapDraggedChannel()
+                            },
+                            onDragEnd = {
+                                if (draggingChannelId != null) {
+                                    draggingChannelId = null
+                                    channelDragOffsetY = 0f
+                                    channelAutoScrollSpeed = 0f
+                                    latestOnCommitChannelOrder(latestSelectedCategory)
+                                }
+                            },
+                            onDragCancel = {
+                                if (draggingChannelId != null) {
+                                    draggingChannelId = null
+                                    channelDragOffsetY = 0f
+                                    channelAutoScrollSpeed = 0f
+                                    latestOnCommitChannelOrder(latestSelectedCategory)
+                                }
+                            }
+                        )
+                    },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                itemsIndexed(
+                items(
                     filteredChannels,
-                    key = { idx, channel -> "ch_${idx}_${channel.id}" }
-                ) { _, channel ->
+                    key = { channel -> channel.id }
+                ) { channel ->
                     val contentItem = remember(channel) { channel.toContentItem() }
                     val isFav = WatchProgressHelper.extractContentKey(contentItem.detailUrl) in favoriteKeySet
+                    val isDragging = channel.id == draggingChannelId
+                    val dragScale by animateFloatAsState(
+                        targetValue = if (isDragging) 1.03f else 1f,
+                        label = "ch_drag_scale_${channel.id}"
+                    )
                     LiveTvChannelListRow(
                         channel = channel,
                         isFavorite = isFav,
+                        isDragging = isDragging,
                         onClick = { onPlayChannel(channel) },
                         onToggleFavorite = { onToggleFavorite(contentItem) },
                         onDeleteChannel = if (channel.playlistId.isNotBlank()) {
                             { pendingDeleteChannel = channel }
                         } else {
                             null
-                        }
+                        },
+                        modifier = Modifier
+                            .zIndex(if (isDragging) 20f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) channelDragOffsetY else 0f
+                                scaleX = dragScale
+                                scaleY = dragScale
+                                shadowElevation = if (isDragging) 20f else 0f
+                            }
                     )
                 }
             }
@@ -556,11 +788,13 @@ fun LiveTvTabContent(
         )
     }
 
-    // M3U Klasörleri toplu yönetim & silme / geri alma penceresi
+    // Canlı TV & M3U Klasörleri sürükle-bırak sıralama & silme / geri alma penceresi
     if (showFolderManagerSheet) {
         M3uFolderManagerSheet(
-            folderCounts = m3uFolderCounts,
+            folders = allFolderItems,
             excludedM3uCount = excludedM3uCount,
+            onMoveFolder = onMoveCategory,
+            onCommitFolderOrder = onCommitCategoryOrder,
             onDeleteFolder = { folderName -> onDeleteM3uCategory(folderName) },
             onRestoreAll = { onRestoreDeletedM3uItems() },
             onDismiss = { showFolderManagerSheet = false }
@@ -568,26 +802,72 @@ fun LiveTvTabContent(
     }
 }
 
+private data class LiveTvFolderUi(
+    val name: String,
+    val totalCount: Int,
+    val m3uCount: Int
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun M3uFolderManagerSheet(
-    folderCounts: List<Pair<String, Int>>,
+    folders: List<LiveTvFolderUi>,
     excludedM3uCount: Int,
+    onMoveFolder: (fromCategory: String, toCategory: String) -> Unit,
+    onCommitFolderOrder: () -> Unit,
     onDeleteFolder: (String) -> Unit,
     onRestoreAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val latestOnMoveFolder by rememberUpdatedState(onMoveFolder)
+    val latestOnCommitFolderOrder by rememberUpdatedState(onCommitFolderOrder)
+
     var folderSearch by remember { mutableStateOf("") }
     var lastDeletedFolder by remember { mutableStateOf<String?>(null) }
 
     val normSearch = ProviderContentMatcher.normalizeForFilter(folderSearch)
-    val visibleFolders = remember(folderCounts, normSearch) {
+    val visibleFolders = remember(folders, normSearch) {
         if (normSearch.isBlank()) {
-            folderCounts
+            folders
         } else {
-            folderCounts.filter { (name, _) ->
-                ProviderContentMatcher.normalizeForFilter(name).contains(normSearch)
+            folders.filter { folder ->
+                ProviderContentMatcher.normalizeForFilter(folder.name).contains(normSearch)
             }
+        }
+    }
+
+    val folderListState = rememberLazyListState()
+    var draggingFolder by remember { mutableStateOf<String?>(null) }
+    var folderDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var folderAutoScrollSpeed by remember { mutableFloatStateOf(0f) }
+
+    fun trySwapDraggedFolder() {
+        val activeFolder = draggingFolder ?: return
+        val visible = folderListState.layoutInfo.visibleItemsInfo
+        val draggedInfo = visible.firstOrNull { it.key == activeFolder } ?: return
+        val centerY = draggedInfo.offset + folderDragOffsetY + draggedInfo.size / 2f
+        val targetInfo = visible.firstOrNull { item ->
+            item.key != activeFolder &&
+                centerY >= item.offset &&
+                centerY <= (item.offset + item.size)
+        } ?: return
+        val targetFolder = targetInfo.key as? String ?: return
+        val delta = (targetInfo.offset - draggedInfo.offset).toFloat()
+        latestOnMoveFolder(activeFolder, targetFolder)
+        folderDragOffsetY -= delta
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    LaunchedEffect(draggingFolder) {
+        while (draggingFolder != null) {
+            val speed = folderAutoScrollSpeed
+            if (speed != 0f) {
+                folderListState.scrollBy(speed)
+                trySwapDraggedFolder()
+            }
+            delay(16L)
         }
     }
 
@@ -616,13 +896,13 @@ private fun M3uFolderManagerSheet(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "M3U Klasörlerini Yönet",
+                        text = "Klasörleri Sırala & Yönet",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${folderCounts.size} aktif klasör • İstemediğiniz klasörleri tek tıkla silebilirsiniz",
+                        text = "${folders.size} klasör • Sıralamak için basılı tutup sürükleyin",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -723,22 +1003,108 @@ private fun M3uFolderManagerSheet(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
+                    state = folderListState,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .pointerInput(density) {
+                            val edgeZonePx = with(density) { 56.dp.toPx() }
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    val layoutInfo = folderListState.layoutInfo
+                                    val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        val visualTop = item.offset - layoutInfo.viewportStartOffset
+                                        startOffset.y.toInt() in visualTop..(visualTop + item.size)
+                                    }
+                                    val folderKey = hitItem?.key as? String
+                                    if (folderKey != null) {
+                                        draggingFolder = folderKey
+                                        folderDragOffsetY = 0f
+                                        folderAutoScrollSpeed = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    if (draggingFolder == null) return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    folderDragOffsetY += dragAmount.y
+                                    val viewportHeight = folderListState.layoutInfo.viewportSize.height.toFloat()
+                                    val py = change.position.y
+                                    folderAutoScrollSpeed = when {
+                                        py < edgeZonePx -> -20f
+                                        py > (viewportHeight - edgeZonePx) -> 20f
+                                        else -> 0f
+                                    }
+                                    trySwapDraggedFolder()
+                                },
+                                onDragEnd = {
+                                    if (draggingFolder != null) {
+                                        draggingFolder = null
+                                        folderDragOffsetY = 0f
+                                        folderAutoScrollSpeed = 0f
+                                        latestOnCommitFolderOrder()
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (draggingFolder != null) {
+                                        draggingFolder = null
+                                        folderDragOffsetY = 0f
+                                        folderAutoScrollSpeed = 0f
+                                        latestOnCommitFolderOrder()
+                                    }
+                                }
+                            )
+                        },
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(visibleFolders, key = { it.first }) { (folderName, channelCount) ->
+                    items(visibleFolders, key = { it.name }) { folder ->
+                        val folderName = folder.name
+                        val isDragging = folderName == draggingFolder
+                        val dragScale by animateFloatAsState(
+                            targetValue = if (isDragging) 1.03f else 1f,
+                            label = "folder_drag_scale_$folderName"
+                        )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                            modifier = Modifier.fillMaxWidth()
+                            color = if (isDragging) {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                if (isDragging) 1.8.dp else 1.dp,
+                                if (isDragging) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (isDragging) 20f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragging) folderDragOffsetY else 0f
+                                    scaleX = dragScale
+                                    scaleY = dragScale
+                                    shadowElevation = if (isDragging) 18f else 0f
+                                }
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Icon(
+                                    imageVector = Icons.Default.DragIndicator,
+                                    contentDescription = "Sürükle",
+                                    tint = if (isDragging) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Icon(
                                     imageVector = Icons.Default.Folder,
                                     contentDescription = null,
@@ -756,23 +1122,25 @@ private fun M3uFolderManagerSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$channelCount kanal",
+                                        text = "${folder.totalCount} kanal",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(
-                                    onClick = {
-                                        lastDeletedFolder = folderName
-                                        onDeleteFolder(folderName)
+                                if (folder.m3uCount > 0) {
+                                    IconButton(
+                                        onClick = {
+                                            lastDeletedFolder = folderName
+                                            onDeleteFolder(folderName)
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "$folderName klasörünü sil",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "$folderName klasörünü sil",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(20.dp)
-                                    )
                                 }
                             }
                         }
@@ -787,27 +1155,51 @@ private fun M3uFolderManagerSheet(
 private fun LiveTvChannelListRow(
     channel: LiveTvChannel,
     isFavorite: Boolean,
+    isDragging: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onDeleteChannel: (() -> Unit)? = null
+    onDeleteChannel: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
     val accent = Color(channel.accentHex)
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() },
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        color = if (isDragging) {
+            MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        },
+        border = BorderStroke(
+            if (isDragging) 2.dp else 1.dp,
+            if (isDragging) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            }
+        )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Icon(
+                imageVector = Icons.Default.DragIndicator,
+                contentDescription = "Sıralamak için basılı tutup sürükleyin",
+                tint = if (isDragging) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+                },
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
             // Kanal Logosu
             Box(
                 modifier = Modifier

@@ -44,6 +44,10 @@ import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.scraper.InatBoxScraper
 import com.example.falcontv.data.scraper.SiteDomainHelper
+import com.example.falcontv.data.subtitle.ExternalSubtitleClient
+import com.example.falcontv.data.subtitle.ExternalSubtitleResult
+import com.example.falcontv.data.subtitle.SubtitleSearchContext
+import com.example.falcontv.data.subtitle.SubtitleSearchLanguage
 import com.example.falcontv.data.sync.AccountSyncManager
 import com.example.falcontv.data.sync.SyncOutcome
 import com.example.falcontv.data.sync.SyncStatusState
@@ -92,6 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = MediaRepository(application)
     private val tmdbClient = TmdbClient("b449f32abc0c4d9b7178470eb59fd20e")
+    private val externalSubtitleClient = ExternalSubtitleClient()
 
     private val _savedRepositories = MutableStateFlow<List<SavedRepo>>(emptyList())
     val savedRepositories: StateFlow<List<SavedRepo>> = _savedRepositories.asStateFlow()
@@ -1306,6 +1311,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (ch.category.isNotBlank()) dynamicCategories.add(ch.category)
                 }
 
+                val savedCategoryOrder = repository.getLiveTvCategoryOrder()
+                val orderedCategories = DiscoveryCatalogs.applyLiveTvCategoryOrder(
+                    dynamicCategories.toList(),
+                    savedCategoryOrder
+                )
+                val savedChannelOrderMap = repository.getLiveTvChannelOrderMap()
+                val orderedChannels = DiscoveryCatalogs.applyLiveTvChannelOrder(
+                    combined,
+                    savedChannelOrderMap
+                )
+
                 val missing = if (fetchMissingRemote) {
                     loadedPlaylists.filter {
                         it.enabled && it.isRemoteUrl && repository.getCachedM3uChannels(it.id).isEmpty()
@@ -1314,7 +1330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     emptyList()
                 }
                 val excludedCount = repository.getExcludedM3uItemCount()
-                Quadruple(loadedPlaylists, combined, dynamicCategories.toList(), missing to excludedCount)
+                Quadruple(loadedPlaylists, orderedChannels, orderedCategories, missing to excludedCount)
             }
 
             _userM3uPlaylists.value = playlists
@@ -1613,6 +1629,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.restoreM3uExclusions(playlistId)
             }
             refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+        }
+    }
+
+    fun moveLiveTvCategory(fromCategory: String, toCategory: String) {
+        val current = _liveTvCategories.value
+        val updated = DiscoveryCatalogs.moveLiveTvCategory(current, fromCategory, toCategory)
+        if (updated !== current) {
+            _liveTvCategories.value = updated
+        }
+    }
+
+    fun commitLiveTvCategoryOrder() {
+        val snapshot = _liveTvCategories.value
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveLiveTvCategoryOrder(snapshot)
+        }
+    }
+
+    fun moveLiveTvChannel(fromChannelId: String, toChannelId: String) {
+        val current = _liveTvChannels.value
+        val updated = DiscoveryCatalogs.moveLiveTvChannel(current, fromChannelId, toChannelId)
+        if (updated !== current) {
+            _liveTvChannels.value = updated
+        }
+    }
+
+    fun commitLiveTvChannelOrder(selectedCategory: String) {
+        val snapshot = _liveTvChannels.value
+        val isAllBucket = selectedCategory == "Tümü" ||
+            selectedCategory == DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY ||
+            selectedCategory.isBlank()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (isAllBucket) {
+                repository.saveLiveTvChannelOrderForCategory(
+                    categoryKey = DiscoveryCatalogs.LIVE_TV_ALL_ORDER_KEY,
+                    orderedChannelIds = snapshot.map { it.id }
+                )
+            } else {
+                val catKey = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(selectedCategory)
+                val catIds = snapshot
+                    .filter { DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(it.category) == catKey }
+                    .map { it.id }
+                repository.saveLiveTvChannelOrderForCategory(
+                    categoryKey = catKey,
+                    orderedChannelIds = catIds
+                )
+            }
         }
     }
 
@@ -2376,6 +2439,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openContentDetail(contentItem: ContentItem) {
+        // 1) If this item is a favorited/saved Live TV or M3U channel, play it directly without scraping HTML
+        val matchedLiveChannel = _liveTvChannels.value.firstOrNull { ch ->
+            ch.id == contentItem.id ||
+                (ch.streamUrl.isNotBlank() && ch.streamUrl.equals(contentItem.detailUrl, ignoreCase = true))
+        }
+        if (matchedLiveChannel != null) {
+            playLiveTvChannel(matchedLiveChannel)
+            return
+        }
+        if (DiscoveryCatalogs.isDirectLiveOrStreamContentItem(contentItem)) {
+            playLiveTvChannel(
+                LiveTvChannel(
+                    id = contentItem.id,
+                    name = contentItem.title,
+                    category = contentItem.category.ifBlank { "Canlı TV" },
+                    logoUrl = contentItem.posterUrl,
+                    streamUrl = contentItem.detailUrl,
+                    playlistName = contentItem.providerName.takeUnless {
+                        it.equals("Canlı TV", ignoreCase = true)
+                    }.orEmpty()
+                )
+            )
+            return
+        }
+
         val isDirectUrl = contentItem.detailUrl.endsWith(".m3u8") ||
                 contentItem.detailUrl.endsWith(".mp4") ||
                 contentItem.detailUrl.contains(".m3u8?") ||
@@ -4115,6 +4203,154 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isSwitchingSource.value = false
             }
         }
+    }
+
+    fun buildSubtitleSearchContextForCurrentPlayback(): SubtitleSearchContext {
+        val detail = _selectedContentDetail.value
+        val progress = activeWatchProgressMeta
+        val playing = _playingMedia.value
+        val bestTitle = detail?.originalTitle?.trim()?.takeIf { it.isNotBlank() }
+            ?: detail?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: progress?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: playing?.title?.substringBefore(" - ")?.trim().orEmpty()
+
+        val (season, episode) = ExternalSubtitleClient.extractSeasonEpisodeHint(
+            progress?.episodeCode,
+            progress?.episodeUrl,
+            playing?.title
+        )
+        val isSeriesPlayback = isCurrentPlaybackSeries() || season != null || episode != null
+        return SubtitleSearchContext(
+            query = bestTitle,
+            imdbId = null,
+            isSeries = isSeriesPlayback,
+            season = season,
+            episode = episode
+        )
+    }
+
+    suspend fun searchExternalSubtitles(
+        query: String,
+        language: SubtitleSearchLanguage,
+        season: Int?,
+        episode: Int?
+    ): Result<List<ExternalSubtitleResult>> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        val detail = _selectedContentDetail.value
+        val detailUrl = currentContentDetailUrl.ifBlank { activeWatchProgressMeta?.contentDetailUrl.orEmpty() }
+        val isSeriesHint = (season != null && season > 0) || (episode != null && episode > 0) || isCurrentPlaybackSeries()
+
+        // Resolve IMDb ID for high-accuracy OpenSubtitles matching
+        var imdbId: String? = null
+        val playbackTitle = detail?.originalTitle?.ifBlank { detail.title }
+            ?: activeWatchProgressMeta?.title
+            ?: _playingMedia.value?.title?.substringBefore(" - ").orEmpty()
+        val isSearchingCurrentContent = cleanQuery.equals(playbackTitle.trim(), ignoreCase = true) ||
+            cleanQuery.equals(detail?.title?.trim().orEmpty(), ignoreCase = true)
+
+        if (isSearchingCurrentContent && detailUrl.startsWith("tmdb://", ignoreCase = true)) {
+            val isTv = detailUrl.startsWith("tmdb://tv/", ignoreCase = true)
+            val tmdbId = detailUrl.substringAfter("tmdb://")
+                .substringAfter("/")
+                .substringBefore("?")
+                .toIntOrNull() ?: 0
+            if (tmdbId > 0) {
+                imdbId = tmdbClient.getExternalImdbId(tmdbId, isTv = isTv)
+            }
+        }
+        if (imdbId == null && cleanQuery.isNotBlank()) {
+            val yearHint = if (isSearchingCurrentContent) {
+                detail?.year ?: activeWatchProgressMeta?.year.orEmpty()
+            } else {
+                ""
+            }
+            imdbId = tmdbClient.resolveImdbIdByTitle(cleanQuery, isSeries = isSeriesHint, year = yearHint)
+        }
+
+        externalSubtitleClient.search(
+            query = cleanQuery,
+            language = language,
+            imdbId = imdbId,
+            season = season,
+            episode = episode
+        )
+    }
+
+    suspend fun attachExternalSubtitleFromResult(
+        result: ExternalSubtitleResult,
+        resumePositionMs: Long
+    ): Result<com.example.falcontv.data.model.SubtitleTrack> {
+        val shortName = result.fileName.removeSuffix(".srt").removeSuffix(".vtt").take(26)
+        val label = "${result.languageName} (OpenSubtitles • $shortName)"
+        val downloadRes = externalSubtitleClient.downloadAndCacheSubtitle(
+            cacheDir = getApplication<Application>().cacheDir,
+            rawUrl = result.downloadUrl,
+            label = label,
+            languageIso2 = result.languageIso2,
+            encodingHint = result.encoding
+        )
+        return downloadRes.onSuccess { track ->
+            appendExternalSubtitleToActiveMedia(track, resumePositionMs)
+        }
+    }
+
+    suspend fun attachExternalSubtitleFromUrl(
+        rawUrl: String,
+        language: SubtitleSearchLanguage,
+        resumePositionMs: Long
+    ): Result<com.example.falcontv.data.model.SubtitleTrack> {
+        val label = "${language.displayName} (Dış Bağlantı)"
+        val downloadRes = externalSubtitleClient.downloadAndCacheSubtitle(
+            cacheDir = getApplication<Application>().cacheDir,
+            rawUrl = rawUrl,
+            label = label,
+            languageIso2 = language.iso2
+        )
+        return downloadRes.onSuccess { track ->
+            appendExternalSubtitleToActiveMedia(track, resumePositionMs)
+        }
+    }
+
+    suspend fun attachExternalSubtitleFromUri(
+        uri: android.net.Uri,
+        fileName: String,
+        language: SubtitleSearchLanguage,
+        resumePositionMs: Long
+    ): Result<com.example.falcontv.data.model.SubtitleTrack> = withContext(Dispatchers.IO) {
+        val res = runCatching {
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Seçilen altyazı dosyası okunamadı.")
+            val cleanName = fileName.substringBeforeLast('.').trim().take(24)
+            val label = if (cleanName.isNotBlank()) {
+                "${language.displayName} ($cleanName)"
+            } else {
+                "${language.displayName} (Dosya)"
+            }
+            externalSubtitleClient.cacheSubtitleBytes(
+                cacheDir = getApplication<Application>().cacheDir,
+                rawBytes = bytes,
+                sourceKey = uri.toString(),
+                label = label,
+                languageIso2 = language.iso2
+            )
+        }
+        res.onSuccess { track ->
+            withContext(Dispatchers.Main) {
+                appendExternalSubtitleToActiveMedia(track, resumePositionMs)
+            }
+        }
+    }
+
+    private fun appendExternalSubtitleToActiveMedia(
+        track: com.example.falcontv.data.model.SubtitleTrack,
+        resumePositionMs: Long
+    ) {
+        val current = _playingMedia.value ?: return
+        val updatedSubs = (current.subtitles.filterNot { it.url == track.url }) + track
+        _playingMedia.value = current.copy(
+            subtitles = updatedSubs,
+            startPositionMs = resumePositionMs.coerceAtLeast(current.startPositionMs)
+        )
     }
 
     fun dismissPlayer() {

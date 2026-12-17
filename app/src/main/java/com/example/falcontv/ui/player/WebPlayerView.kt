@@ -1,6 +1,8 @@
 package com.example.falcontv.ui.player
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.view.View
 import android.view.ViewGroup
@@ -34,6 +36,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.falcontv.data.model.AppOrientationMode
 
+internal tailrec fun Context.findPlayerActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findPlayerActivity()
+    else -> null
+}
+
 @Composable
 fun WebPlayerScreen(
     title: String,
@@ -42,13 +50,18 @@ fun WebPlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = remember(context) { context.findPlayerActivity() }
     val latestAppOrientationMode by rememberUpdatedState(appOrientationMode)
     val lifecycleOwner = LocalLifecycleOwner.current
-    var isLandscape by remember { mutableStateOf(true) }
+    var isLandscape by remember(webUrl) { mutableStateOf(true) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    LaunchedEffect(webUrl) {
+        isLandscape = true
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
 
     DisposableEffect(Unit) {
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

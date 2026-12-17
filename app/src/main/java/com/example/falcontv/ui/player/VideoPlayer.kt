@@ -2,15 +2,19 @@ package com.example.falcontv.ui.player
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.LayoutInflater
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,29 +25,39 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
@@ -61,11 +75,14 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -83,6 +100,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -111,10 +129,15 @@ import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.scraper.ResilientDns
+import com.example.falcontv.data.subtitle.ExternalSubtitleResult
+import com.example.falcontv.data.subtitle.SubtitleSearchContext
+import com.example.falcontv.data.subtitle.SubtitleSearchLanguage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -154,7 +177,7 @@ private object PlayerNetworkPool {
 }
 
 private enum class PlayerSettingsModal {
-    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, QUALITY, SPEED
+    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, EXTERNAL_SUBTITLE, QUALITY, SPEED
 }
 
 private enum class PlayerGestureType {
@@ -428,11 +451,35 @@ fun VideoPlayerScreen(
     onManualQualitySelected: (isManual: Boolean) -> Unit = {},
     onSeamlessQualityUpgradeApplied: (MediaItem) -> Unit = {},
     onSeamlessQualityUpgradeFailed: () -> Unit = {},
+    subtitleSearchContext: SubtitleSearchContext = SubtitleSearchContext(
+        query = mediaItem.title.substringBefore(" - ").trim()
+    ),
+    onSearchExternalSubtitles: suspend (
+        query: String,
+        language: SubtitleSearchLanguage,
+        season: Int?,
+        episode: Int?
+    ) -> Result<List<ExternalSubtitleResult>> = { _, _, _, _ -> Result.success(emptyList()) },
+    onAttachExternalSubtitleResult: suspend (
+        result: ExternalSubtitleResult,
+        currentPosMs: Long
+    ) -> Result<SubtitleTrack> = { _, _ -> Result.failure(UnsupportedOperationException("Harici altyazı desteği aktif değil.")) },
+    onAttachExternalSubtitleUrl: suspend (
+        url: String,
+        language: SubtitleSearchLanguage,
+        currentPosMs: Long
+    ) -> Result<SubtitleTrack> = { _, _, _ -> Result.failure(UnsupportedOperationException("Harici altyazı desteği aktif değil.")) },
+    onAttachExternalSubtitleUri: suspend (
+        uri: Uri,
+        fileName: String,
+        language: SubtitleSearchLanguage,
+        currentPosMs: Long
+    ) -> Result<SubtitleTrack> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("Harici altyazı desteği aktif değil.")) },
     onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = remember(context) { context.findPlayerActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
@@ -455,7 +502,7 @@ fun VideoPlayerScreen(
     var autoRetryAttemptedForUrl by remember(mediaItem.id) { mutableStateOf("") }
     var autoFailoverBanner by remember(mediaItem.id) { mutableStateOf<String?>(null) }
     val failedSourceIds = remember(mediaItem.id) { mutableStateListOf<String>() }
-    var isLandscape by remember { mutableStateOf(true) }
+    var isLandscape by remember(mediaItem.id) { mutableStateOf(true) }
 
     // Gesture Volume (right half) & Brightness (left half) state
     val audioManager = remember(context) {
@@ -495,11 +542,17 @@ fun VideoPlayerScreen(
         mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
     }
     var areSubtitlesOff by remember { mutableStateOf(false) }
+    var pendingAutoSelectSubtitleLabel by remember(mediaItem.id) { mutableStateOf<String?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var didAutoTriggerNext by remember(mediaItem.id) { mutableStateOf(false) }
 
-    // Automatically switch to landscape when video playback starts (even if app is set to Portrait),
-    // while allowing the user to toggle back to portrait on demand; restore user's app orientation on exit.
+    // Automatically switch to landscape whenever any video or Live TV channel starts playing
+    // (even if the app is set to Portrait), while allowing the user to toggle to Portrait on demand.
+    LaunchedEffect(mediaItem.id, resolvedStreamUrl) {
+        isLandscape = true
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
     DisposableEffect(Unit) {
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
@@ -637,8 +690,33 @@ fun VideoPlayerScreen(
                     compareByDescending<VideoQualityUi> { it.height }.thenByDescending { it.bitrate }
                 )
                 videoQualities = sortedVideos
-                areSubtitlesOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
-                    parsedSubs.none { it.isSelected }
+
+                val targetAutoLabel = pendingAutoSelectSubtitleLabel
+                if (!targetAutoLabel.isNullOrBlank()) {
+                    val matchedSub = parsedSubs.firstOrNull { sub ->
+                        val fmtLabel = sub.group.getTrackFormat(sub.trackIndex).label
+                        fmtLabel.equals(targetAutoLabel, ignoreCase = true) ||
+                            sub.label.equals(targetAutoLabel, ignoreCase = true)
+                    }
+                    if (matchedSub != null) {
+                        pendingAutoSelectSubtitleLabel = null
+                        areSubtitlesOff = false
+                        player.trackSelectionParameters = player.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(
+                                TrackSelectionOverride(matchedSub.group.mediaTrackGroup, matchedSub.trackIndex)
+                            )
+                            .build()
+                        Log.d("FalconTV", "Auto-selected newly attached external subtitle: ${matchedSub.label}")
+                    } else {
+                        areSubtitlesOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
+                            parsedSubs.none { it.isSelected }
+                    }
+                } else {
+                    areSubtitlesOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
+                        parsedSubs.none { it.isSelected }
+                }
 
                 // Fallback resolution report if videoSize hasn't fired yet
                 if (activeVideoHeight <= 0) {
@@ -768,6 +846,7 @@ fun VideoPlayerScreen(
             (streamUrl.contains("vixolity", ignoreCase = true) &&
                 streamUrl.contains("/vs/", ignoreCase = true))
 
+        val targetAutoLabel = pendingAutoSelectSubtitleLabel
         val subtitleConfigs = item.subtitles.mapNotNull { sub ->
             try {
                 val path = sub.url.lowercase().substringBefore('?').substringBefore('#')
@@ -775,10 +854,14 @@ fun VideoPlayerScreen(
                     path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
                     else -> MimeTypes.TEXT_VTT
                 }
-                val isPreferredSub = when (latestPlaybackSettings.preferredSubtitleLanguage) {
-                    SubtitleLanguagePreference.TURKISH -> sub.language.equals("tr", ignoreCase = true)
-                    SubtitleLanguagePreference.ORIGINAL -> sub.language.equals("en", ignoreCase = true) ||
-                        !sub.language.equals("tr", ignoreCase = true)
+                val isPreferredSub = if (!targetAutoLabel.isNullOrBlank()) {
+                    sub.label.equals(targetAutoLabel, ignoreCase = true)
+                } else {
+                    when (latestPlaybackSettings.preferredSubtitleLanguage) {
+                        SubtitleLanguagePreference.TURKISH -> sub.language.equals("tr", ignoreCase = true)
+                        SubtitleLanguagePreference.ORIGINAL -> sub.language.equals("en", ignoreCase = true) ||
+                            !sub.language.equals("tr", ignoreCase = true)
+                    }
                 }
                 ExoMediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
                     .setMimeType(mimeType)
@@ -796,8 +879,9 @@ fun VideoPlayerScreen(
         fun mergeGracefulSubtitles(primarySource: MediaSource): MediaSource {
             if (subtitleConfigs.isEmpty()) return primarySource
             val subtitleParserFactory = DefaultSubtitleParserFactory()
+            val subtitleBaseDataSourceFactory = DefaultDataSource.Factory(context, subtitleHttpDataSourceFactory)
             val subtitleDataSourceFactory = DataSource.Factory {
-                GracefulSubtitleDataSource(subtitleHttpDataSourceFactory.createDataSource())
+                GracefulSubtitleDataSource(subtitleBaseDataSourceFactory.createDataSource())
             }
             val sources = mutableListOf<MediaSource>(primarySource)
             for (subConfig in subtitleConfigs) {
@@ -897,15 +981,23 @@ fun VideoPlayerScreen(
     var activeExoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var activeStreamUrl by remember { mutableStateOf("") }
     var lastAppliedRetry by remember { mutableIntStateOf(-1) }
+    var lastAppliedSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var activeListener by remember { mutableStateOf<Player.Listener?>(null) }
 
-    // Create/replace primary player on initial load, manual source switch, or explicit retry
+    // Create/replace primary player on initial load, manual source switch, external subtitle attach, or explicit retry
     LaunchedEffect(resolvedStreamUrl, mediaItem.subtitles, retryTrigger) {
-        if (activeExoPlayer != null && activeStreamUrl == resolvedStreamUrl && lastAppliedRetry == retryTrigger) {
+        if (activeExoPlayer != null &&
+            activeStreamUrl == resolvedStreamUrl &&
+            lastAppliedRetry == retryTrigger &&
+            lastAppliedSubtitles == mediaItem.subtitles
+        ) {
             return@LaunchedEffect
         }
         val previousPlayer = activeExoPlayer
         val previousListener = activeListener
+        val isSubtitleReload = activeExoPlayer != null &&
+            activeStreamUrl == resolvedStreamUrl &&
+            lastAppliedSubtitles != mediaItem.subtitles
 
         hasReachedReady = false
         isBuffering = true
@@ -913,21 +1005,24 @@ fun VideoPlayerScreen(
         activeVideoWidth = 0
         activeVideoHeight = 0
 
-        val resumePosOnRetry = if (activeStreamUrl == resolvedStreamUrl && retryTrigger > 0) {
-            currentPositionMs.coerceAtLeast(latestMediaItem.startPositionMs)
+        val resumePosOnRebuild = if (activeStreamUrl == resolvedStreamUrl && (retryTrigger > 0 || isSubtitleReload)) {
+            (previousPlayer?.currentPosition ?: currentPositionMs).coerceAtLeast(latestMediaItem.startPositionMs)
         } else {
             latestMediaItem.startPositionMs
         }
+        val wasPlayingBeforeRebuild = previousPlayer?.playWhenReady ?: true
         val newPlayer = buildConfiguredExoPlayer(
             item = latestMediaItem,
             streamUrl = resolvedStreamUrl,
-            startPositionMs = resumePosOnRetry
+            startPositionMs = resumePosOnRebuild
         )
         newPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+        newPlayer.playWhenReady = wasPlayingBeforeRebuild
         val listener = attachPlayerListener(newPlayer, latestMediaItem)
 
         activeStreamUrl = resolvedStreamUrl
         lastAppliedRetry = retryTrigger
+        lastAppliedSubtitles = mediaItem.subtitles
         activeListener = listener
         activeExoPlayer = newPlayer
 
@@ -1165,7 +1260,10 @@ fun VideoPlayerScreen(
 
     val activeSubtitleSummary = remember(subtitleTracks, areSubtitlesOff) {
         if (areSubtitlesOff) "Kapalı"
-        else subtitleTracks.firstOrNull { it.isSelected }?.label ?: "Kapalı"
+        else {
+            val raw = subtitleTracks.firstOrNull { it.isSelected }?.label ?: return@remember "Kapalı"
+            if (raw.length > 18 && raw.contains("(")) raw.substringBefore(" (").trim() else raw
+        }
     }
 
     val topRightQualityBadgeText = remember(activeVideoWidth, activeVideoHeight, videoQualities) {
@@ -2118,13 +2216,71 @@ fun VideoPlayerScreen(
                         }
                     } else {
                         Text(
-                            text = "Bu kaynakta harici altyazı izi bulunmadı. Altyazılı sürüm için Dil menüsünden \"Türkçe Altyazılı\" seçeneğini seçebilirsiniz.",
-                            color = Color.White.copy(alpha = 0.7f),
+                            text = "Bu videoda gömülü altyazı bulunmuyor. Aşağıdan OpenSubtitles veya harici bağlantı/dosya ile istediğiniz dilde altyazı ekleyebilirsiniz.",
+                            color = Color.White.copy(alpha = 0.72f),
                             fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                            modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+                        )
+                    }
+
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+
+                    Button(
+                        onClick = { activeModal = PlayerSettingsModal.EXTERNAL_SUBTITLE },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDownload,
+                            contentDescription = "Harici Altyazı Ekle",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "OpenSubtitles / Harici Altyazı Ekle",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
                         )
                     }
                 }
+            }
+
+            PlayerSettingsModal.EXTERNAL_SUBTITLE -> {
+                ExternalSubtitlePickerDialog(
+                    initialContext = subtitleSearchContext,
+                    onSearch = onSearchExternalSubtitles,
+                    onSelectResult = { res ->
+                        val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
+                        onAttachExternalSubtitleResult(res, pos).onSuccess { track ->
+                            pendingAutoSelectSubtitleLabel = track.label
+                            areSubtitlesOff = false
+                            activeModal = PlayerSettingsModal.NONE
+                        }
+                    },
+                    onSubmitUrl = { url, lang ->
+                        val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
+                        onAttachExternalSubtitleUrl(url, lang, pos).onSuccess { track ->
+                            pendingAutoSelectSubtitleLabel = track.label
+                            areSubtitlesOff = false
+                            activeModal = PlayerSettingsModal.NONE
+                        }
+                    },
+                    onPickLocalFile = { uri, fileName, lang ->
+                        val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
+                        onAttachExternalSubtitleUri(uri, fileName, lang, pos).onSuccess { track ->
+                            pendingAutoSelectSubtitleLabel = track.label
+                            areSubtitlesOff = false
+                            activeModal = PlayerSettingsModal.NONE
+                        }
+                    },
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                )
             }
 
             PlayerSettingsModal.QUALITY -> {
@@ -2402,6 +2558,9 @@ private fun formatAudioTrackLabel(
 
 private fun formatSubtitleTrackLabel(format: Format, fallbackIndex: Int): String {
     val rawLabel = format.label?.trim().orEmpty()
+    if (rawLabel.contains("(") || rawLabel.contains("•")) {
+        return rawLabel
+    }
     val mappedRawLabel = formatLanguageName(rawLabel)
     val langName = formatLanguageName(format.language)
     return when {
@@ -2409,6 +2568,591 @@ private fun formatSubtitleTrackLabel(format: Format, fallbackIndex: Int): String
         rawLabel.isNotBlank() -> rawLabel
         langName != null -> langName.removePrefix("Orijinal (").removeSuffix(")")
         else -> "Altyazı $fallbackIndex"
+    }
+}
+
+private enum class ExternalSubtitleTab(val label: String) {
+    OPENSUBTITLES("OpenSubtitles"),
+    DIRECT_URL("URL Bağlantısı"),
+    LOCAL_FILE("Dosya Seç")
+}
+
+@Composable
+private fun ExternalSubtitlePickerDialog(
+    initialContext: SubtitleSearchContext,
+    onSearch: suspend (
+        query: String,
+        language: SubtitleSearchLanguage,
+        season: Int?,
+        episode: Int?
+    ) -> Result<List<ExternalSubtitleResult>>,
+    onSelectResult: suspend (ExternalSubtitleResult) -> Result<SubtitleTrack>,
+    onSubmitUrl: suspend (url: String, language: SubtitleSearchLanguage) -> Result<SubtitleTrack>,
+    onPickLocalFile: suspend (uri: Uri, fileName: String, language: SubtitleSearchLanguage) -> Result<SubtitleTrack>,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var selectedTab by remember { mutableStateOf(ExternalSubtitleTab.OPENSUBTITLES) }
+    var selectedLanguage by remember { mutableStateOf(SubtitleSearchLanguage.TURKISH) }
+
+    // OpenSubtitles search state
+    var searchQuery by remember(initialContext.query) { mutableStateOf(initialContext.query) }
+    var seasonText by remember(initialContext.season) {
+        mutableStateOf(initialContext.season?.toString().orEmpty())
+    }
+    var episodeText by remember(initialContext.episode) {
+        mutableStateOf(initialContext.episode?.toString().orEmpty())
+    }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<ExternalSubtitleResult>>(emptyList()) }
+    var hasSearchedOnce by remember { mutableStateOf(false) }
+    var downloadingId by remember { mutableStateOf<String?>(null) }
+
+    // Direct URL state
+    var externalUrl by remember { mutableStateOf("") }
+    var isAttachingExternal by remember { mutableStateOf(false) }
+
+    // Shared inline error message
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun triggerSearch(langOverride: SubtitleSearchLanguage = selectedLanguage) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            errorMessage = "Arama için film veya dizi adı yazın."
+            return
+        }
+        val sNum = seasonText.trim().toIntOrNull()?.takeIf { it > 0 }
+        val eNum = episodeText.trim().toIntOrNull()?.takeIf { it > 0 }
+        scope.launch {
+            isSearching = true
+            errorMessage = null
+            val res = onSearch(q, langOverride, sNum, eNum)
+            isSearching = false
+            hasSearchedOnce = true
+            res.onSuccess { list ->
+                searchResults = list
+            }.onFailure { err ->
+                searchResults = emptyList()
+                errorMessage = err.localizedMessage ?: "Altyazı araması başarısız oldu."
+            }
+        }
+    }
+
+    // Auto-search OpenSubtitles when dialog opens with a prefilled title
+    LaunchedEffect(Unit) {
+        if (searchQuery.isNotBlank()) {
+            triggerSearch(selectedLanguage)
+        }
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val fileName = resolveDisplayFileName(context, uri)
+        scope.launch {
+            isAttachingExternal = true
+            errorMessage = null
+            val res = onPickLocalFile(uri, fileName, selectedLanguage)
+            isAttachingExternal = false
+            res.onFailure { err ->
+                errorMessage = err.localizedMessage ?: "Altyazı dosyası eklenemedi."
+            }
+        }
+    }
+
+    val inputColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        cursorColor = MaterialTheme.colorScheme.primary,
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+        focusedLabelColor = MaterialTheme.colorScheme.primary,
+        unfocusedLabelColor = Color.White.copy(alpha = 0.6f),
+        focusedPlaceholderColor = Color.White.copy(alpha = 0.45f),
+        unfocusedPlaceholderColor = Color.White.copy(alpha = 0.45f)
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFF16161E),
+            tonalElevation = 10.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Subtitles,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Harici Altyazı Ekle",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Mode Tabs (OpenSubtitles / URL / Dosya)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ExternalSubtitleTab.entries.forEach { tab ->
+                        val active = selectedTab == tab
+                        val icon = when (tab) {
+                            ExternalSubtitleTab.OPENSUBTITLES -> Icons.Default.Search
+                            ExternalSubtitleTab.DIRECT_URL -> Icons.Default.Link
+                            ExternalSubtitleTab.LOCAL_FILE -> Icons.Default.FolderOpen
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                            } else {
+                                Color.White.copy(alpha = 0.08f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) MaterialTheme.colorScheme.primary else Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    selectedTab = tab
+                                    errorMessage = null
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = tab.label,
+                                    tint = if (active) Color.White else Color.White.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = tab.label,
+                                    color = if (active) Color.White else Color.White.copy(alpha = 0.75f),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Language Chips Row (Türkçe selected by default)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(SubtitleSearchLanguage.entries) { lang ->
+                        val isSelected = selectedLanguage == lang
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                if (selectedLanguage != lang) {
+                                    selectedLanguage = lang
+                                    if (selectedTab == ExternalSubtitleTab.OPENSUBTITLES && searchQuery.isNotBlank()) {
+                                        triggerSearch(lang)
+                                    }
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = lang.displayName,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = Color.White,
+                                containerColor = Color.White.copy(alpha = 0.08f),
+                                labelColor = Color.White.copy(alpha = 0.8f)
+                            ),
+                            border = null
+                        )
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = errorMessage!!,
+                        color = Color(0xFFFF8A80),
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                when (selectedTab) {
+                    ExternalSubtitleTab.OPENSUBTITLES -> {
+                        // Search bar + optional Season/Episode fields
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Film veya dizi adı...", fontSize = 13.sp) },
+                                singleLine = true,
+                                colors = inputColors,
+                                textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (initialContext.isSeries || seasonText.isNotBlank() || episodeText.isNotBlank()) {
+                                OutlinedTextField(
+                                    value = seasonText,
+                                    onValueChange = { v -> seasonText = v.filter { it.isDigit() }.take(2) },
+                                    placeholder = { Text("S", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    colors = inputColors,
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.width(54.dp)
+                                )
+                                OutlinedTextField(
+                                    value = episodeText,
+                                    onValueChange = { v -> episodeText = v.filter { it.isDigit() }.take(3) },
+                                    placeholder = { Text("B", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    colors = inputColors,
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.width(56.dp)
+                                )
+                            }
+                            Button(
+                                onClick = { triggerSearch() },
+                                enabled = !isSearching && downloadingId == null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
+                            ) {
+                                if (isSearching) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = "Ara",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Results list
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            when {
+                                isSearching -> {
+                                    Row(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "OpenSubtitles.org aranıyor...",
+                                            color = Color.White.copy(alpha = 0.8f),
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                                searchResults.isEmpty() -> {
+                                    Text(
+                                        text = if (hasSearchedOnce) {
+                                            "${selectedLanguage.displayName} dilinde altyazı bulunamadı. Orijinal (İngilizce) adını yazarak tekrar arayabilir veya URL Bağlantısı sekmesini kullanabilirsiniz."
+                                        } else {
+                                            "OpenSubtitles.org üzerinden aramak için içerik adını yazıp Ara butonuna basın."
+                                        },
+                                        color = Color.White.copy(alpha = 0.65f),
+                                        fontSize = 13.sp,
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .padding(horizontal = 12.dp)
+                                    )
+                                }
+                                else -> {
+                                    LazyColumn(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        items(searchResults, key = { it.id }) { item ->
+                                            val isBusy = downloadingId == item.id
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color.White.copy(alpha = 0.07f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(enabled = downloadingId == null) {
+                                                        scope.launch {
+                                                            downloadingId = item.id
+                                                            errorMessage = null
+                                                            val res = onSelectResult(item)
+                                                            downloadingId = null
+                                                            res.onFailure { err ->
+                                                                errorMessage = err.localizedMessage
+                                                                    ?: "Altyazı indirilemedi."
+                                                            }
+                                                        }
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = item.fileName,
+                                                            color = Color.White,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Spacer(modifier = Modifier.height(2.dp))
+                                                        val downloadsStr = formatSubtitleDownloadCount(item.downloadCount)
+                                                        val metaText = buildList {
+                                                            add(item.languageName)
+                                                            add(item.format.uppercase(Locale.ROOT))
+                                                            if (downloadsStr.isNotBlank()) add(downloadsStr)
+                                                            add(item.source)
+                                                        }.joinToString(" • ")
+                                                        Text(
+                                                            text = metaText,
+                                                            color = Color.White.copy(alpha = 0.6f),
+                                                            fontSize = 11.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    if (isBusy) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Add,
+                                                            contentDescription = "Ekle",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ExternalSubtitleTab.DIRECT_URL -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "OpenSubtitles.org altyazı sayfası linkini veya doğrudan .srt / .vtt / .gz / .zip bağlantısını yapıştırın:",
+                                color = Color.White.copy(alpha = 0.75f),
+                                fontSize = 12.sp
+                            )
+                            OutlinedTextField(
+                                value = externalUrl,
+                                onValueChange = { externalUrl = it },
+                                placeholder = {
+                                    Text(
+                                        "https://www.opensubtitles.org/tr/subtitles/...",
+                                        fontSize = 12.sp
+                                    )
+                                },
+                                singleLine = true,
+                                colors = inputColors,
+                                textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    val trimmed = externalUrl.trim()
+                                    if (!trimmed.startsWith("http://", ignoreCase = true) &&
+                                        !trimmed.startsWith("https://", ignoreCase = true)
+                                    ) {
+                                        errorMessage = "Geçerli bir http:// veya https:// bağlantısı girin."
+                                        return@Button
+                                    }
+                                    scope.launch {
+                                        isAttachingExternal = true
+                                        errorMessage = null
+                                        val res = onSubmitUrl(trimmed, selectedLanguage)
+                                        isAttachingExternal = false
+                                        res.onFailure { err ->
+                                            errorMessage = err.localizedMessage ?: "Bağlantıdan altyazı yüklenemedi."
+                                        }
+                                    }
+                                },
+                                enabled = !isAttachingExternal && externalUrl.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isAttachingExternal) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("İndiriliyor ve ekleniyor...")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Altyazıyı İndir ve Videoya Ekle", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
+                    ExternalSubtitleTab.LOCAL_FILE -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Cihazınıza indirdiğiniz .srt, .vtt, .gz veya .zip altyazı dosyasını seçin. Türkçe karakter kodlaması (CP1254 / UTF-8) otomatik düzeltilir.",
+                                color = Color.White.copy(alpha = 0.75f),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Button(
+                                onClick = {
+                                    documentPickerLauncher.launch(arrayOf("*/*"))
+                                },
+                                enabled = !isAttachingExternal,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                if (isAttachingExternal) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Yükleniyor...")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.FolderOpen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Cihazdan Altyazı Dosyası Seç", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSubtitleDownloadCount(count: Int): String {
+    if (count <= 0) return ""
+    return when {
+        count >= 1_000_000 -> String.format(Locale.US, "%.1fM indirme", count / 1_000_000f)
+        count >= 1_000 -> String.format(Locale.US, "%.1fB indirme", count / 1_000f)
+        else -> "$count indirme"
+    }
+}
+
+private fun resolveDisplayFileName(context: Context, uri: Uri): String {
+    return try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else null
+            }
+            ?: uri.lastPathSegment
+            ?: "altyazi.srt"
+    } catch (_: Exception) {
+        uri.lastPathSegment ?: "altyazi.srt"
     }
 }
 

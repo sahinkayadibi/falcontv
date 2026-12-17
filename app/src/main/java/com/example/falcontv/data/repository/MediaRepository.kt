@@ -8,6 +8,7 @@ import com.example.falcontv.data.model.AccountHelper
 import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
@@ -1340,6 +1341,45 @@ class MediaRepository(
 
     fun savePlatformOrderIds(orderIds: List<String>) {
         prefs.edit().putString("platform_order_ids_v1", gson.toJson(orderIds)).apply()
+    }
+
+    // --- LIVE TV CATEGORY & CHANNEL ORDER PREFERENCES ---
+
+    fun getLiveTvCategoryOrder(): List<String> = synchronized(syncStorageLock) {
+        val json = prefs.getString("live_tv_category_order_v1", null) ?: return@synchronized emptyList()
+        try {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson<List<String>>(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveLiveTvCategoryOrder(order: List<String>) = synchronized(syncStorageLock) {
+        val cleaned = order.filter { it.isNotBlank() && it != "Tümü" }.distinct()
+        prefs.edit().putString("live_tv_category_order_v1", gson.toJson(cleaned)).apply()
+    }
+
+    fun getLiveTvChannelOrderMap(): Map<String, List<String>> = synchronized(syncStorageLock) {
+        val json = prefs.getString("live_tv_channel_order_map_v1", null) ?: return@synchronized emptyMap()
+        try {
+            val type = object : TypeToken<Map<String, List<String>>>() {}.type
+            gson.fromJson<Map<String, List<String>>>(json, type) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveLiveTvChannelOrderForCategory(
+        categoryKey: String,
+        orderedChannelIds: List<String>
+    ) = synchronized(syncStorageLock) {
+        if (categoryKey.isBlank()) return@synchronized
+        val current = getLiveTvChannelOrderMap().toMutableMap()
+        // Cap stored IDs for huge "__all__" lists so SharedPreferences remains fast
+        val maxEntries = if (categoryKey == DiscoveryCatalogs.LIVE_TV_ALL_ORDER_KEY) 400 else 1500
+        current[categoryKey] = orderedChannelIds.distinct().take(maxEntries)
+        prefs.edit().putString("live_tv_channel_order_map_v1", gson.toJson(current)).apply()
     }
 
     // --- WATCH PROGRESS / CONTINUE WATCHING SYSTEM ---

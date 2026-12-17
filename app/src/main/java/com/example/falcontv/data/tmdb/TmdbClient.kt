@@ -118,6 +118,37 @@ class TmdbClient(private val apiKey: String) {
         else Result.failure(tvRes.exceptionOrNull() ?: movieRes.exceptionOrNull() ?: Exception("Provider logos unavailable"))
     }
 
+    suspend fun getExternalImdbId(tmdbId: Int, isTv: Boolean): String? = withContext(Dispatchers.IO) {
+        if (tmdbId <= 0) return@withContext null
+        val type = if (isTv) "tv" else "movie"
+        val res = fetchData<TmdbExternalIdsResponse>("$baseUrl/$type/$tmdbId/external_ids?api_key=$apiKey")
+        res.getOrNull()?.imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+    }
+
+    suspend fun resolveImdbIdByTitle(
+        query: String,
+        isSeries: Boolean,
+        year: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        val cleaned = query.trim()
+        if (cleaned.isBlank()) return@withContext null
+        val results = searchMulti(cleaned).getOrNull().orEmpty()
+        val expectedType = if (isSeries) "tv" else "movie"
+        val yearDigits = Regex("""(19|20)\d{2}""").find(year)?.value
+        val candidates = results.filter { it.mediaType == expectedType }.ifEmpty {
+            results.filter { it.mediaType == "movie" || it.mediaType == "tv" }
+        }
+        val best = candidates.firstOrNull { c ->
+            val candYear = c.releaseDate?.take(4) ?: c.firstAirDate?.take(4)
+            yearDigits != null && candYear == yearDigits
+        } ?: candidates.firstOrNull() ?: return@withContext null
+        getExternalImdbId(best.id, isTv = best.mediaType == "tv")
+    }
+
+    private data class TmdbExternalIdsResponse(
+        @com.google.gson.annotations.SerializedName("imdb_id") val imdbId: String? = null
+    )
+
     private inline fun <reified T> fetchData(url: String): Result<T> {
         return try {
             val request = Request.Builder().url(url).build()

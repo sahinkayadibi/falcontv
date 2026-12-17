@@ -287,6 +287,15 @@ fun FalconTvApp(
                             adjacentEpisodes.next != null
                     }
 
+                    val subtitleSearchContext = remember(
+                        currentPlaying.id,
+                        currentPlaying.title,
+                        selectedContentDetail?.title,
+                        selectedContentDetail?.originalTitle
+                    ) {
+                        viewModel.buildSubtitleSearchContextForCurrentPlayback()
+                    }
+
                     // Native Direct ExoPlayer Mode ONLY
                     VideoPlayerScreen(
                         mediaItem = currentPlaying,
@@ -314,6 +323,19 @@ fun FalconTvApp(
                         },
                         onSeamlessQualityUpgradeFailed = {
                             viewModel.onSeamlessQualityUpgradeFailed()
+                        },
+                        subtitleSearchContext = subtitleSearchContext,
+                        onSearchExternalSubtitles = { query, language, season, episode ->
+                            viewModel.searchExternalSubtitles(query, language, season, episode)
+                        },
+                        onAttachExternalSubtitleResult = { result, currentPosMs ->
+                            viewModel.attachExternalSubtitleFromResult(result, currentPosMs)
+                        },
+                        onAttachExternalSubtitleUrl = { url, language, currentPosMs ->
+                            viewModel.attachExternalSubtitleFromUrl(url, language, currentPosMs)
+                        },
+                        onAttachExternalSubtitleUri = { uri, fileName, language, currentPosMs ->
+                            viewModel.attachExternalSubtitleFromUri(uri, fileName, language, currentPosMs)
                         },
                         onProgressUpdate = { posMs, durMs ->
                             viewModel.onPlaybackProgress(posMs, durMs)
