@@ -455,9 +455,7 @@ fun VideoPlayerScreen(
     var autoRetryAttemptedForUrl by remember(mediaItem.id) { mutableStateOf("") }
     var autoFailoverBanner by remember(mediaItem.id) { mutableStateOf<String?>(null) }
     val failedSourceIds = remember(mediaItem.id) { mutableStateListOf<String>() }
-    var isLandscape by remember(appOrientationMode) {
-        mutableStateOf(appOrientationMode == AppOrientationMode.LANDSCAPE)
-    }
+    var isLandscape by remember { mutableStateOf(true) }
 
     // Gesture Volume (right half) & Brightness (left half) state
     val audioManager = remember(context) {
@@ -500,8 +498,10 @@ fun VideoPlayerScreen(
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var didAutoTriggerNext by remember(mediaItem.id) { mutableStateOf(false) }
 
-    // Restore user's configured app orientation and system brightness when leaving the player
+    // Automatically switch to landscape when video playback starts (even if app is set to Portrait),
+    // while allowing the user to toggle back to portrait on demand; restore user's app orientation on exit.
     DisposableEffect(Unit) {
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
             activity?.window?.let { win ->
                 val lp = win.attributes
@@ -1455,7 +1455,7 @@ fun VideoPlayerScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.ScreenRotation,
-                            contentDescription = "Ekranı Döndür",
+                            contentDescription = if (isLandscape) "Dikey Konuma Geç" else "Yatay Konuma Geç",
                             tint = Color.White
                         )
                     }

@@ -20,11 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -222,6 +227,7 @@ fun GenrePosterTabContent(
 /**
  * Canlı TV sekmesi: Türlere göre kategoriler ve altta logolarıyla & adlarıyla kanal listesi.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveTvTabContent(
     categories: List<String>,
@@ -232,12 +238,38 @@ fun LiveTvTabContent(
     userM3uPlaylistsCount: Int = 0,
     hasRemoteM3uPlaylists: Boolean = false,
     isLoadingM3u: Boolean = false,
+    excludedM3uCount: Int = 0,
     onSelectCategory: (String) -> Unit,
     onPlayChannel: (LiveTvChannel) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     onOpenM3uManager: () -> Unit = {},
-    onRefreshRemoteM3u: () -> Unit = {}
+    onRefreshRemoteM3u: () -> Unit = {},
+    onDeleteM3uChannel: (LiveTvChannel) -> Unit = {},
+    onDeleteM3uCategory: (String) -> Unit = {},
+    onRestoreDeletedM3uItems: () -> Unit = {}
 ) {
+    var pendingDeleteChannel by remember { mutableStateOf<LiveTvChannel?>(null) }
+    var pendingDeleteCategory by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var showFolderManagerSheet by remember { mutableStateOf(false) }
+
+    val m3uFolderCounts = remember(channels) {
+        val counts = LinkedHashMap<String, Int>()
+        for (ch in channels) {
+            if (ch.playlistId.isNotBlank() && ch.category.isNotBlank()) {
+                counts[ch.category] = (counts[ch.category] ?: 0) + 1
+            }
+        }
+        counts.entries.map { it.key to it.value }
+    }
+
+    val selectedCategoryM3uCount = remember(m3uFolderCounts, selectedCategory) {
+        if (selectedCategory == "Tümü" || selectedCategory == DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY) {
+            0
+        } else {
+            m3uFolderCounts.firstOrNull { it.first.equals(selectedCategory, ignoreCase = true) }?.second ?: 0
+        }
+    }
+
     val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
     val indexedChannels = remember(channels) {
         channels.map { ch ->
@@ -260,58 +292,89 @@ fun LiveTvTabContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Kişisel M3U / M3U8 Liste Yönetim Çubuğu
-        Row(
+        // Kişisel M3U / M3U8 Liste & Klasör Yönetim Çubuğu
+        LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(vertical = 4.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            FilledTonalButton(
-                onClick = onOpenM3uManager,
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (userM3uPlaylistsCount > 0) {
-                        "M3U Listeleri ($userM3uPlaylistsCount)"
-                    } else {
-                        "M3U / M3U8 Ekle"
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+            item(key = "m3u_manager_btn") {
+                FilledTonalButton(
+                    onClick = onOpenM3uManager,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (userM3uPlaylistsCount > 0) {
+                            "M3U Listeleri ($userM3uPlaylistsCount)"
+                        } else {
+                            "M3U / M3U8 Ekle"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (m3uFolderCounts.isNotEmpty() || excludedM3uCount > 0) {
+                item(key = "m3u_folders_btn") {
+                    OutlinedButton(
+                        onClick = { showFolderManagerSheet = true },
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = "M3U Klasörlerini Yönet",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (m3uFolderCounts.isNotEmpty()) {
+                                "Klasörler (${m3uFolderCounts.size})"
+                            } else {
+                                "Klasörler"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
 
             if (hasRemoteM3uPlaylists) {
-                OutlinedButton(
-                    onClick = onRefreshRemoteM3u,
-                    enabled = !isLoadingM3u,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    if (isLoadingM3u) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Yenileniyor", fontSize = 12.sp)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "M3U Listelerini Yenile",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Yenile", fontSize = 12.sp)
+                item(key = "m3u_refresh_btn") {
+                    OutlinedButton(
+                        onClick = onRefreshRemoteM3u,
+                        enabled = !isLoadingM3u,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        if (isLoadingM3u) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Yenileniyor", fontSize = 12.sp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "M3U Listelerini Yenile",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Yenile", fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -341,6 +404,55 @@ fun LiveTvTabContent(
                     ),
                     shape = RoundedCornerShape(20.dp)
                 )
+            }
+        }
+
+        // Seçili M3U klasörünü tek dokunuşla silme çubuğu
+        if (selectedCategoryM3uCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "$selectedCategory • $selectedCategoryM3uCount M3U kanalı",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { pendingDeleteCategory = selectedCategory to selectedCategoryM3uCount },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Klasörü Sil", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
 
@@ -378,8 +490,293 @@ fun LiveTvTabContent(
                         channel = channel,
                         isFavorite = isFav,
                         onClick = { onPlayChannel(channel) },
-                        onToggleFavorite = { onToggleFavorite(contentItem) }
+                        onToggleFavorite = { onToggleFavorite(contentItem) },
+                        onDeleteChannel = if (channel.playlistId.isNotBlank()) {
+                            { pendingDeleteChannel = channel }
+                        } else {
+                            null
+                        }
                     )
+                }
+            }
+        }
+    }
+
+    // Tek kanal silme onay penceresi
+    pendingDeleteChannel?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteChannel = null },
+            title = { Text("Kanalı Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"${target.name}\" kanalını M3U listenizden silmek istiyor musunuz?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteM3uChannel(target)
+                        pendingDeleteChannel = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Sil", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteChannel = null }) {
+                    Text("İptal")
+                }
+            }
+        )
+    }
+
+    // Klasör silme onay penceresi
+    pendingDeleteCategory?.let { (catName, count) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteCategory = null },
+            title = { Text("Klasörü Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"$catName\" klasöründeki $count M3U kanalının tamamını listeden silmek istiyor musunuz? İstediğiniz zaman Klasörler penceresinden geri alabilirsiniz.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteM3uCategory(catName)
+                        pendingDeleteCategory = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Klasörü Sil", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteCategory = null }) {
+                    Text("İptal")
+                }
+            }
+        )
+    }
+
+    // M3U Klasörleri toplu yönetim & silme / geri alma penceresi
+    if (showFolderManagerSheet) {
+        M3uFolderManagerSheet(
+            folderCounts = m3uFolderCounts,
+            excludedM3uCount = excludedM3uCount,
+            onDeleteFolder = { folderName -> onDeleteM3uCategory(folderName) },
+            onRestoreAll = { onRestoreDeletedM3uItems() },
+            onDismiss = { showFolderManagerSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun M3uFolderManagerSheet(
+    folderCounts: List<Pair<String, Int>>,
+    excludedM3uCount: Int,
+    onDeleteFolder: (String) -> Unit,
+    onRestoreAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var folderSearch by remember { mutableStateOf("") }
+    var lastDeletedFolder by remember { mutableStateOf<String?>(null) }
+
+    val normSearch = ProviderContentMatcher.normalizeForFilter(folderSearch)
+    val visibleFolders = remember(folderCounts, normSearch) {
+        if (normSearch.isBlank()) {
+            folderCounts
+        } else {
+            folderCounts.filter { (name, _) ->
+                ProviderContentMatcher.normalizeForFilter(name).contains(normSearch)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "M3U Klasörlerini Yönet",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${folderCounts.size} aktif klasör • İstemediğiniz klasörleri tek tıkla silebilirsiniz",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Kapat",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = folderSearch,
+                onValueChange = { folderSearch = it },
+                placeholder = { Text("Klasör ara (örn: documentary, spor...)") },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                trailingIcon = {
+                    if (folderSearch.isNotEmpty()) {
+                        IconButton(onClick = { folderSearch = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Temizle", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (excludedM3uCount > 0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (lastDeletedFolder != null) {
+                                "\"$lastDeletedFolder\" silindi ($excludedM3uCount gizli kural)"
+                            } else {
+                                "$excludedM3uCount silinmiş klasör/kanal kuralı var"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                lastDeletedFolder = null
+                                onRestoreAll()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Restore,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Tümünü Geri Al", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (visibleFolders.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (folderSearch.isNotBlank()) {
+                            "\"${folderSearch.trim()}\" ile eşleşen klasör bulunamadı."
+                        } else {
+                            "Aktif M3U klasörü kalmadı."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleFolders, key = { it.first }) { (folderName, channelCount) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = folderName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$channelCount kanal",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        lastDeletedFolder = folderName
+                                        onDeleteFolder(folderName)
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "$folderName klasörünü sil",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -391,7 +788,8 @@ private fun LiveTvChannelListRow(
     channel: LiveTvChannel,
     isFavorite: Boolean,
     onClick: () -> Unit,
-    onToggleFavorite: () -> Unit
+    onToggleFavorite: () -> Unit,
+    onDeleteChannel: (() -> Unit)? = null
 ) {
     var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
     val accent = Color(channel.accentHex)
@@ -531,6 +929,20 @@ private fun LiveTvChannelListRow(
                             )
                         }
                     }
+                }
+            }
+
+            if (onDeleteChannel != null) {
+                IconButton(
+                    onClick = onDeleteChannel,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Kanalı Sil",
+                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 

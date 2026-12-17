@@ -42,6 +42,7 @@ import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.BuildConfig
 import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.data.scraper.InatBoxScraper
 import com.example.falcontv.data.scraper.SiteDomainHelper
 import com.example.falcontv.data.sync.AccountSyncManager
 import com.example.falcontv.data.sync.SyncOutcome
@@ -71,6 +72,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -241,6 +244,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentSelectedContentItem: ContentItem? = null
     private var activeWatchProgressMeta: WatchProgress? = null
     private var pendingResumePositionMs: Long = 0L
+    private var returnDetailOnPlayerDismiss: ContentItem? = null
+    private var continueWatchingDetailPreloadJob: Job? = null
 
     private companion object {
         const val PRE_EXTRACT_CACHE_TTL_MS = 3 * 60 * 1000L
@@ -280,6 +285,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isLoadingM3uPlaylist: StateFlow<Boolean> = _isLoadingM3uPlaylist.asStateFlow()
     private val _showM3uManagerSheet = MutableStateFlow(false)
     val showM3uManagerSheet: StateFlow<Boolean> = _showM3uManagerSheet.asStateFlow()
+    private val _excludedM3uCount = MutableStateFlow(0)
+    val excludedM3uCount: StateFlow<Int> = _excludedM3uCount.asStateFlow()
 
     val platformCategories: List<String> = DiscoveryCatalogs.PLATFORM_CATEGORIES
     private val _selectedPlatformCategory = MutableStateFlow("Tümü")
@@ -423,11 +430,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncManager.scheduleDebouncedAutoSync()
     }
 
+    private fun buildDetailItemFromWatchProgress(progress: WatchProgress): ContentItem? {
+        val detailUrl = progress.contentDetailUrl.trim().ifBlank { progress.episodeUrl.trim() }
+        if (detailUrl.isBlank()) return null
+        val lowerUrl = detailUrl.lowercase(Locale.ROOT)
+        if (lowerUrl.endsWith(".m3u8") || lowerUrl.endsWith(".mp4") || lowerUrl.contains(".m3u8?")) {
+            return null
+        }
+        val providerHint = when {
+            detailUrl.startsWith("tmdb://", ignoreCase = true) -> "TMDb"
+            InatBoxScraper.isInatBoxUrl(detailUrl) -> "InatBox"
+            detailUrl.contains("hdfilmcehennemi", ignoreCase = true) -> "HdFilmCehennemi"
+            detailUrl.contains("dizibox", ignoreCase = true) && !detailUrl.contains("diziboxen", ignoreCase = true) -> "Dizibox"
+            detailUrl.startsWith("http", ignoreCase = true) -> SiteDomainHelper.deriveSiteName(detailUrl)
+            else -> ""
+        }
+        val rawCat = progress.category.trim()
+        val safeCategory = if (rawCat.isBlank() ||
+            rawCat.contains("tv", ignoreCase = true) ||
+            rawCat.contains("canlı", ignoreCase = true)
+        ) {
+            if (progress.isSeries) "Dizi" else "Film"
+        } else {
+            rawCat
+        }
+        return ContentItem(
+            id = progress.contentKey.ifBlank { detailUrl },
+            title = progress.title,
+            posterUrl = progress.posterUrl,
+            detailUrl = detailUrl,
+            category = safeCategory,
+            providerName = providerHint,
+            year = progress.year
+        )
+    }
+
     fun resumeWatchProgress(progress: WatchProgress) {
         activePlayJob?.cancel()
+        continueWatchingDetailPreloadJob?.cancel()
         currentContentDetailUrl = progress.contentDetailUrl
         activeWatchProgressMeta = progress
         pendingResumePositionMs = if (progress.isResumable) progress.positionMs else 0L
+
+        val targetDetailItem = if (_selectedContentDetail.value == null) {
+            buildDetailItemFromWatchProgress(progress)
+        } else {
+            null
+        }
+        returnDetailOnPlayerDismiss = targetDetailItem
+
+        // Silently preload the content detail page shortly after playback starts so pressing Back
+        // lands instantaneously on the info screen (and enables Prev/Next episode buttons in-player).
+        if (targetDetailItem != null) {
+            continueWatchingDetailPreloadJob = viewModelScope.launch {
+                combine(_playingMedia, _playingWebPage) { media, web ->
+                    media != null || web != null
+                }.first { it }
+                delay(1_200L)
+                if ((_playingMedia.value != null || _playingWebPage.value != null) &&
+                    _selectedContentDetail.value == null &&
+                    returnDetailOnPlayerDismiss?.detailUrl == targetDetailItem.detailUrl
+                ) {
+                    openContentDetail(targetDetailItem)
+                }
+            }
+        }
 
         val episode = Episode(
             title = progress.episodeTitle.ifBlank { progress.title },
@@ -1246,19 +1313,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
-                Quadruple(loadedPlaylists, combined, dynamicCategories.toList(), missing)
+                val excludedCount = repository.getExcludedM3uItemCount()
+                Quadruple(loadedPlaylists, combined, dynamicCategories.toList(), missing to excludedCount)
             }
 
             _userM3uPlaylists.value = playlists
             _liveTvChannels.value = combinedChannels
             _liveTvCategories.value = catList
+            _excludedM3uCount.value = missingRemote.second
             if (_selectedLiveTvCategory.value !in catList) {
                 _selectedLiveTvCategory.value = "Tümü"
             }
 
-            if (missingRemote.isNotEmpty()) {
+            if (missingRemote.first.isNotEmpty()) {
                 var refreshedAny = false
-                missingRemote.forEach { playlist ->
+                missingRemote.first.forEach { playlist ->
                     if (refreshM3uPlaylistInternal(playlist).isSuccess) {
                         refreshedAny = true
                     }
@@ -1512,6 +1581,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.removeUserM3uPlaylist(playlistId)
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
         syncManager.scheduleDebouncedAutoSync()
+    }
+
+    fun deleteM3uChannel(channel: LiveTvChannel) {
+        if (channel.playlistId.isBlank()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.excludeM3uChannel(channel.playlistId, channel.id)
+            }
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+        }
+    }
+
+    fun deleteM3uCategory(categoryName: String) {
+        val trimmed = categoryName.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.excludeM3uCategory(trimmed)
+            }
+            if (_selectedLiveTvCategory.value.equals(trimmed, ignoreCase = true)) {
+                _selectedLiveTvCategory.value = "Tümü"
+            }
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+        }
+    }
+
+    fun restoreDeletedM3uItems(playlistId: String? = null) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.restoreM3uExclusions(playlistId)
+            }
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+        }
     }
 
     fun playLiveTvChannel(channel: LiveTvChannel) {
@@ -2282,7 +2384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isTvCategory = contentItem.category.lowercase().contains("tv") ||
                            contentItem.category.lowercase().contains("canlı")
 
-        if (isTvCategory && !isDirectUrl) {
+        if (isTvCategory && !isDirectUrl && !contentItem.detailUrl.startsWith("tmdb://", ignoreCase = true)) {
             val episode = Episode(title = contentItem.title, url = contentItem.detailUrl)
             _currentPlayingEpisodeTitle.value = contentItem.title
             cancelExtraction()
@@ -3259,6 +3361,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playEpisode(episode: Episode, startFromBeginning: Boolean = false) {
+        returnDetailOnPlayerDismiss = null
+        continueWatchingDetailPreloadJob?.cancel()
+        continueWatchingDetailPreloadJob = null
         val detail = _selectedContentDetail.value
         playEpisodeInternal(
             episode = episode,
@@ -4013,6 +4118,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissPlayer() {
+        val pendingReturnDetail = returnDetailOnPlayerDismiss
+        returnDetailOnPlayerDismiss = null
+        continueWatchingDetailPreloadJob?.cancel()
+        continueWatchingDetailPreloadJob = null
         activeSwitchSourceJob?.cancel()
         activeSwitchSourceJob = null
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
@@ -4023,10 +4132,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingResumePositionMs = 0L
         cancelExtraction()
         syncManager.scheduleDebouncedAutoSync(delayMs = 500L)
+
+        if (pendingReturnDetail != null &&
+            _selectedContentDetail.value == null &&
+            !(_isLoadingDetail.value && _selectedContentDetailUrl.value == pendingReturnDetail.detailUrl)
+        ) {
+            openContentDetail(pendingReturnDetail)
+        }
     }
 
     fun dismissWebPlayer() {
+        val pendingReturnDetail = returnDetailOnPlayerDismiss
+        returnDetailOnPlayerDismiss = null
+        continueWatchingDetailPreloadJob?.cancel()
+        continueWatchingDetailPreloadJob = null
         _playingWebPage.value = null
+        if (pendingReturnDetail != null &&
+            _selectedContentDetail.value == null &&
+            !(_isLoadingDetail.value && _selectedContentDetailUrl.value == pendingReturnDetail.detailUrl)
+        ) {
+            openContentDetail(pendingReturnDetail)
+        }
     }
 
     fun clearStreamError() {
@@ -4036,6 +4162,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelExtraction() {
         activePlayJob?.cancel()
         activePlayJob = null
+        continueWatchingDetailPreloadJob?.cancel()
+        continueWatchingDetailPreloadJob = null
+        returnDetailOnPlayerDismiss = null
         _providerPlaybackOptions.value = null
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null

@@ -965,14 +965,94 @@ class MediaRepository(
             deletedMap["url:$normUrl"] = now
         }
 
+        val exclusions = getM3uExclusionsMapInternal().toMutableMap()
+        exclusions.remove(playlistId)
+
         prefs.edit()
             .putString("user_m3u_playlists_v1", gson.toJson(updated))
             .putString("user_m3u_deleted_ts_v1", gson.toJson(deletedMap))
+            .putString("user_m3u_exclusions_v1", gson.toJson(exclusions))
             .remove("user_m3u_channels_${playlistId}")
             .putLong("sync_local_updated_at_v1", now)
             .apply()
 
         runCatching { m3uCacheFileFor(playlistId).delete() }
+    }
+
+    data class M3uPlaylistExclusions(
+        val excludedCategories: Set<String> = emptySet(),
+        val excludedChannelIds: Set<String> = emptySet()
+    ) {
+        val totalExcludedCount: Int
+            get() = excludedCategories.size + excludedChannelIds.size
+    }
+
+    private fun getM3uExclusionsMapInternal(): Map<String, M3uPlaylistExclusions> {
+        val json = prefs.getString("user_m3u_exclusions_v1", null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, M3uPlaylistExclusions>>() {}.type
+            val raw = gson.fromJson<Map<String, M3uPlaylistExclusions>>(json, type) ?: return emptyMap()
+            raw.mapValues { (_, v) ->
+                @Suppress("USELESS_ELVIS")
+                M3uPlaylistExclusions(
+                    excludedCategories = v.excludedCategories ?: emptySet(),
+                    excludedChannelIds = v.excludedChannelIds ?: emptySet()
+                )
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun saveM3uExclusionsMapInternal(map: Map<String, M3uPlaylistExclusions>) {
+        val cleaned = map.filterValues { it.totalExcludedCount > 0 }
+        prefs.edit()
+            .putString("user_m3u_exclusions_v1", gson.toJson(cleaned))
+            .apply()
+    }
+
+    fun getExcludedM3uItemCount(playlistId: String? = null): Int = synchronized(syncStorageLock) {
+        val map = getM3uExclusionsMapInternal()
+        if (playlistId != null) {
+            map[playlistId]?.totalExcludedCount ?: 0
+        } else {
+            val enabledIds = getUserM3uPlaylists().filter { it.enabled }.map { it.id }.toSet()
+            map.filterKeys { it in enabledIds }.values.sumOf { it.totalExcludedCount }
+        }
+    }
+
+    fun excludeM3uChannel(playlistId: String, channelId: String) = synchronized(syncStorageLock) {
+        if (playlistId.isBlank() || channelId.isBlank()) return@synchronized
+        val map = getM3uExclusionsMapInternal().toMutableMap()
+        val current = map[playlistId] ?: M3uPlaylistExclusions()
+        map[playlistId] = current.copy(excludedChannelIds = current.excludedChannelIds + channelId)
+        saveM3uExclusionsMapInternal(map)
+    }
+
+    fun excludeM3uCategory(categoryName: String, playlistId: String? = null) = synchronized(syncStorageLock) {
+        val normCat = normalizeM3uCategoryKey(categoryName)
+        if (normCat.isBlank()) return@synchronized
+        val map = getM3uExclusionsMapInternal().toMutableMap()
+        val targetPlaylistIds = if (playlistId != null) {
+            listOf(playlistId)
+        } else {
+            getUserM3uPlaylists().filter { it.enabled }.map { it.id }
+        }
+        for (pid in targetPlaylistIds) {
+            val current = map[pid] ?: M3uPlaylistExclusions()
+            map[pid] = current.copy(excludedCategories = current.excludedCategories + normCat)
+        }
+        saveM3uExclusionsMapInternal(map)
+    }
+
+    fun restoreM3uExclusions(playlistId: String? = null) = synchronized(syncStorageLock) {
+        if (playlistId == null) {
+            prefs.edit().remove("user_m3u_exclusions_v1").apply()
+        } else {
+            val map = getM3uExclusionsMapInternal().toMutableMap()
+            map.remove(playlistId)
+            saveM3uExclusionsMapInternal(map)
+        }
     }
 
     private fun m3uCacheFileFor(playlistId: String): File {
@@ -1046,18 +1126,22 @@ class MediaRepository(
 
     fun getAllEnabledM3uChannels(): List<LiveTvChannel> {
         val playlists = getUserM3uPlaylists().filter { it.enabled }
+        val exclusionsByPlaylist = synchronized(syncStorageLock) { getM3uExclusionsMapInternal() }
         val result = ArrayList<LiveTvChannel>()
         for (playlist in playlists) {
-            val cached = getCachedM3uChannels(playlist.id)
-            if (cached.isNotEmpty()) {
-                result.addAll(cached)
-            } else if (!playlist.isRemoteUrl && playlist.rawContent.isNotBlank()) {
-                val parsed = M3uPlaylistParser.parse(playlist.rawContent, playlist.id, playlist.name)
-                if (parsed.isNotEmpty()) {
-                    saveCachedM3uChannels(playlist.id, parsed)
-                    result.addAll(parsed)
+            val rawChannels = getCachedM3uChannels(playlist.id).ifEmpty {
+                if (!playlist.isRemoteUrl && playlist.rawContent.isNotBlank()) {
+                    val parsed = M3uPlaylistParser.parse(playlist.rawContent, playlist.id, playlist.name)
+                    if (parsed.isNotEmpty()) {
+                        saveCachedM3uChannels(playlist.id, parsed)
+                    }
+                    parsed
+                } else {
+                    emptyList()
                 }
             }
+            val exclusions = exclusionsByPlaylist[playlist.id]
+            result.addAll(filterExcludedM3uChannels(rawChannels, exclusions))
         }
         return result
     }
@@ -2208,6 +2292,21 @@ class MediaRepository(
     }
 
     internal companion object {
+        fun normalizeM3uCategoryKey(categoryName: String): String =
+            categoryName.trim().lowercase(Locale.ROOT)
+
+        fun filterExcludedM3uChannels(
+            channels: List<LiveTvChannel>,
+            exclusions: M3uPlaylistExclusions?
+        ): List<LiveTvChannel> {
+            if (exclusions == null || exclusions.totalExcludedCount == 0) return channels
+            val hiddenCats = exclusions.excludedCategories
+            val hiddenIds = exclusions.excludedChannelIds
+            return channels.filter { ch ->
+                ch.id !in hiddenIds && normalizeM3uCategoryKey(ch.category) !in hiddenCats
+            }
+        }
+
         fun isDirectPlayableStreamUrl(url: String): Boolean {
             return url.contains(".m3u8", ignoreCase = true) ||
                 url.contains("/m3u8", ignoreCase = true) ||

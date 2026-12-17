@@ -213,9 +213,10 @@ fun FalconTvApp(
     val isExtracting = isExtractingStream || sniffingPageUrl != null || cloudflareUrlToResolve != null
 
     // Kullanıcının Ayarlar -> Ekran Yönü tercihini (Dikey / Yatay / Otomatik) gerçek zamanlı uygula
-    // Oynatıcı açıkken ekran yönü kontrolünü VideoPlayerScreen yönetir.
-    LaunchedEffect(appSettings.orientationMode, currentPlaying == null) {
-        if (currentPlaying != null) return@LaunchedEffect
+    // Oynatıcı açıkken ekran yönü kontrolünü VideoPlayerScreen / WebPlayerScreen yönetir.
+    val isPlayerOpen = currentPlaying != null || playingWebPage != null
+    LaunchedEffect(appSettings.orientationMode, isPlayerOpen) {
+        if (isPlayerOpen) return@LaunchedEffect
         val hostActivity = context as? Activity ?: return@LaunchedEffect
         val targetOrientation = when (appSettings.orientationMode) {
             AppOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -326,6 +327,7 @@ fun FalconTvApp(
         WebPlayerScreen(
             title = playingWebPage!!.first,
             webUrl = playingWebPage!!.second,
+            appOrientationMode = appSettings.orientationMode,
             onBack = { viewModel.dismissWebPlayer() }
         )
     } else {

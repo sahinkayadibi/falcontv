@@ -142,4 +142,37 @@ class M3uPlaylistParserTest {
         assertTrue(err is IllegalStateException)
         assertTrue(err?.message.orEmpty().contains("web sayfası", ignoreCase = true))
     }
+
+    @Test
+    fun filterExcludedM3uChannels_removesDeletedFoldersAndSingleChannels() {
+        val sample = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Documentary",Nat Geo
+            https://cdn.example.com/natgeo.m3u8
+            #EXTINF:-1 group-title="Documentary",Discovery
+            https://cdn.example.com/discovery.m3u8
+            #EXTINF:-1 group-title="Ulusal",TRT 1
+            https://cdn.example.com/trt1.m3u8
+            #EXTINF:-1 group-title="Ulusal",Kanal 2
+            https://cdn.example.com/k2.m3u8
+        """.trimIndent()
+
+        val parsed = M3uPlaylistParser.parse(sample, "pl_excl", "Listem")
+        assertEquals(4, parsed.size)
+        val k2Id = parsed.first { it.name == "Kanal 2" }.id
+
+        val exclusions = com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions(
+            excludedCategories = setOf(
+                com.example.falcontv.data.repository.MediaRepository.normalizeM3uCategoryKey("Belgesel")
+            ),
+            excludedChannelIds = setOf(k2Id)
+        )
+
+        val remaining = com.example.falcontv.data.repository.MediaRepository.filterExcludedM3uChannels(
+            channels = parsed,
+            exclusions = exclusions
+        )
+        assertEquals(1, remaining.size)
+        assertEquals("TRT 1", remaining[0].name)
+    }
 }

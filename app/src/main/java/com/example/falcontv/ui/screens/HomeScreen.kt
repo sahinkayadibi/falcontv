@@ -161,6 +161,7 @@ fun HomeScreen(
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
     val isLoadingM3uPlaylist by viewModel.isLoadingM3uPlaylist.collectAsState()
+    val excludedM3uCount by viewModel.excludedM3uCount.collectAsState()
     val selectedPlatformCategory by viewModel.selectedPlatformCategory.collectAsState()
     val orderedPlatforms by viewModel.orderedPlatforms.collectAsState()
     val selectedPlatform by viewModel.selectedPlatform.collectAsState()
@@ -1002,11 +1003,15 @@ fun HomeScreen(
                             userM3uPlaylistsCount = userM3uPlaylists.size,
                             hasRemoteM3uPlaylists = userM3uPlaylists.any { it.enabled && it.isRemoteUrl },
                             isLoadingM3u = isLoadingM3uPlaylist,
+                            excludedM3uCount = excludedM3uCount,
                             onSelectCategory = { viewModel.selectLiveTvCategory(it) },
                             onPlayChannel = { viewModel.playLiveTvChannel(it) },
                             onToggleFavorite = onToggleFavorite,
                             onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
-                            onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() }
+                            onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() },
+                            onDeleteM3uChannel = { viewModel.deleteM3uChannel(it) },
+                            onDeleteM3uCategory = { viewModel.deleteM3uCategory(it) },
+                            onRestoreDeletedM3uItems = { viewModel.restoreDeletedM3uItems() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
                         PlatformsTabContent(
