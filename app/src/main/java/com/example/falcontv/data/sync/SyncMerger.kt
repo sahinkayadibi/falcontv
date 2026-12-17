@@ -235,11 +235,26 @@ object SyncMerger {
     }
 
     private fun preferRicherContentItem(primary: ContentItem, fallback: ContentItem): ContentItem {
+        val pPoster = (primary.posterUrl as String?) ?: ""
+        val fPoster = (fallback.posterUrl as String?) ?: ""
+        val pYear = (primary.year as String?) ?: ""
+        val fYear = (fallback.year as String?) ?: ""
+        val pCat = (primary.category as String?) ?: ""
+        val fCat = (fallback.category as String?) ?: ""
+        val pProv = (primary.providerName as String?) ?: ""
+        val fProv = (fallback.providerName as String?) ?: ""
+        val pRating = (primary.rating as String?) ?: ""
+        val fRating = (fallback.rating as String?) ?: ""
+
         return primary.copy(
-            posterUrl = primary.posterUrl.ifBlank { fallback.posterUrl },
-            year = primary.year.ifBlank { fallback.year },
-            category = primary.category.ifBlank { fallback.category },
-            providerName = primary.providerName.ifBlank { fallback.providerName }
+            id = (primary.id as String?) ?: java.util.UUID.randomUUID().toString(),
+            title = (primary.title as String?) ?: "",
+            detailUrl = (primary.detailUrl as String?) ?: "",
+            posterUrl = if (pPoster.isBlank()) fPoster else pPoster,
+            year = if (pYear.isBlank()) fYear else pYear,
+            category = if (pCat.isBlank()) fCat else pCat,
+            providerName = if (pProv.isBlank()) fProv else pProv,
+            rating = if (pRating.isBlank()) fRating else pRating
         )
     }
 
