@@ -379,6 +379,14 @@ object HiddenContentHelper {
     }
 }
 
+data class M3uPlaylistExclusions(
+    val excludedCategories: Set<String> = emptySet(),
+    val excludedChannelIds: Set<String> = emptySet()
+) {
+    val totalExcludedCount: Int
+        get() = excludedCategories.size + excludedChannelIds.size
+}
+
 enum class AppThemeMode {
     DARK,
     AMOLED,

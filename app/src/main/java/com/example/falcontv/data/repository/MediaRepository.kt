@@ -21,6 +21,7 @@ import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
+import com.example.falcontv.data.model.M3uPlaylistExclusions
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
@@ -931,7 +932,10 @@ class MediaRepository(
             savedRepositories = syncableRepos,
             savedRepositoriesAddedAt = getLongMap("saved_repos_added_ts_v1"),
             savedRepositoriesDeletedAt = getLongMap("saved_repos_deleted_ts_v1"),
-            activeRepositoryUrl = activeUrl
+            activeRepositoryUrl = activeUrl,
+            m3uExclusions = getM3uExclusionsMapInternal(),
+            appSettings = getAppSettings(),
+            playbackSettings = getPlaybackSettings()
         )
     }
 
@@ -1022,6 +1026,17 @@ class MediaRepository(
                 editor.putString("active_json_url", activeRepo)
             }
         }
+        
+        if (merged.m3uExclusions.isNotEmpty()) {
+            editor.putString("user_m3u_exclusions_v1", gson.toJson(merged.m3uExclusions))
+        }
+        merged.appSettings?.let {
+            editor.putString("app_settings_v1", gson.toJson(it))
+        }
+        merged.playbackSettings?.let {
+            editor.putString(PLAYBACK_SETTINGS_KEY, gson.toJson(it))
+        }
+
         editor.apply()
 
         // Ensure local/inline M3U playlists synced from another device immediately populate cached channels
@@ -1167,12 +1182,12 @@ class MediaRepository(
         runCatching { m3uCacheFileFor(playlistId).delete() }
     }
 
-    data class M3uPlaylistExclusions(
-        val excludedCategories: Set<String> = emptySet(),
-        val excludedChannelIds: Set<String> = emptySet()
-    ) {
-        val totalExcludedCount: Int
-            get() = excludedCategories.size + excludedChannelIds.size
+    fun getM3uExclusionsMap(): Map<String, M3uPlaylistExclusions> = synchronized(syncStorageLock) {
+        getM3uExclusionsMapInternal()
+    }
+
+    fun saveM3uExclusionsMap(map: Map<String, M3uPlaylistExclusions>) = synchronized(syncStorageLock) {
+        saveM3uExclusionsMapInternal(map)
     }
 
     private fun getM3uExclusionsMapInternal(): Map<String, M3uPlaylistExclusions> {

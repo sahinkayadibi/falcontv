@@ -6,6 +6,9 @@ import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.M3uPlaylistExclusions
+import com.example.falcontv.data.model.AppSettings
+import com.example.falcontv.data.model.PlaybackSettings
 
 /**
  * Full user state exchanged between paired Falcon TV devices (Phone <-> Fire TV / Android TV).
@@ -30,6 +33,9 @@ data class SyncSnapshot(
     val pairedDevices: List<PairedDevice> = emptyList(),
     val userM3uPlaylists: List<UserM3uPlaylist> = emptyList(),
     val userM3uPlaylistsDeletedAt: Map<String, Long> = emptyMap(),
+    val m3uExclusions: Map<String, M3uPlaylistExclusions> = emptyMap(),
+    val appSettings: AppSettings? = null,
+    val playbackSettings: PlaybackSettings? = null,
     val savedRepositories: List<SavedRepo> = emptyList(),
     val savedRepositoriesAddedAt: Map<String, Long> = emptyMap(),
     val savedRepositoriesDeletedAt: Map<String, Long> = emptyMap(),

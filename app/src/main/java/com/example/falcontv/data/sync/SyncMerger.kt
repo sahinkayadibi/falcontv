@@ -114,7 +114,28 @@ object SyncMerger {
 
         val localActiveRepo = local.activeRepositoryUrl.orEmpty().takeIf(::isSyncableSavedRepoUrl).orEmpty()
         val remoteActiveRepo = remote.activeRepositoryUrl.orEmpty().takeIf(::isSyncableSavedRepoUrl).orEmpty()
-        val candidateActiveRepo = if (remote.updatedAt > local.updatedAt) {
+        
+        val remoteIsNewer = remote.updatedAt > local.updatedAt
+        
+        val mergedM3uExclusions = if (remoteIsNewer) {
+            remote.m3uExclusions.ifEmpty { local.m3uExclusions }
+        } else {
+            local.m3uExclusions.ifEmpty { remote.m3uExclusions }
+        }
+
+        val mergedAppSettings = if (remoteIsNewer) {
+            remote.appSettings ?: local.appSettings
+        } else {
+            local.appSettings ?: remote.appSettings
+        }
+
+        val mergedPlaybackSettings = if (remoteIsNewer) {
+            remote.playbackSettings ?: local.playbackSettings
+        } else {
+            local.playbackSettings ?: remote.playbackSettings
+        }
+
+        val candidateActiveRepo = if (remoteIsNewer) {
             remoteActiveRepo.ifBlank { localActiveRepo }
         } else {
             localActiveRepo.ifBlank { remoteActiveRepo }
@@ -151,7 +172,10 @@ object SyncMerger {
             savedRepositories = mergedSavedRepos,
             savedRepositoriesAddedAt = trimTombstones(mergedReposAdded),
             savedRepositoriesDeletedAt = trimTombstones(mergedReposDeleted),
-            activeRepositoryUrl = mergedActiveRepoUrl
+            activeRepositoryUrl = mergedActiveRepoUrl,
+            m3uExclusions = mergedM3uExclusions,
+            appSettings = mergedAppSettings,
+            playbackSettings = mergedPlaybackSettings
         )
     }
 
