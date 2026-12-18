@@ -168,8 +168,10 @@ fun HomeScreen(
     val appSettings by viewModel.appSettings.collectAsState()
     val activeBottomTab by viewModel.activeBottomTab.collectAsState()
     val selectedMovieGenreId by viewModel.selectedMovieGenreId.collectAsState()
+    val movieFilterState by viewModel.movieFilterState.collectAsState()
     val movieGenreState by viewModel.movieGenreState.collectAsState()
     val selectedSeriesGenreId by viewModel.selectedSeriesGenreId.collectAsState()
+    val seriesFilterState by viewModel.seriesFilterState.collectAsState()
     val seriesGenreState by viewModel.seriesGenreState.collectAsState()
     val liveTvCategories by viewModel.liveTvCategories.collectAsState()
     val selectedLiveTvCategory by viewModel.selectedLiveTvCategory.collectAsState()
@@ -1204,6 +1206,9 @@ fun HomeScreen(
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
                             emptyLabel = "Bu türde film bulunamadı.",
+                            filterState = movieFilterState,
+                            onUpdateFilter = { viewModel.updateMovieFilter(it) },
+                            onClearFilter = { viewModel.clearMovieFilter() },
                             onSelectGenre = { viewModel.selectMovieGenre(it) },
                             onRetry = { viewModel.loadMoviesForGenre(selectedMovieGenreId) },
                             onContentItemSelected = onContentItemSelected,
@@ -1220,6 +1225,9 @@ fun HomeScreen(
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
                             emptyLabel = "Bu türde dizi bulunamadı.",
+                            filterState = seriesFilterState,
+                            onUpdateFilter = { viewModel.updateSeriesFilter(it) },
+                            onClearFilter = { viewModel.clearSeriesFilter() },
                             onSelectGenre = { viewModel.selectSeriesGenre(it) },
                             onRetry = { viewModel.loadSeriesForGenre(selectedSeriesGenreId) },
                             onContentItemSelected = onContentItemSelected,

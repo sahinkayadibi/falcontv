@@ -81,6 +81,8 @@ import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.viewmodel.CatalogUiState
+import com.example.falcontv.ui.viewmodel.FilterSortState
+import com.example.falcontv.ui.viewmodel.SortOrder
 
 /**
  * Film ve Dizi alt sekmeleri için tür bazlı kategori + poster kart ızgarası.
@@ -93,6 +95,9 @@ fun GenrePosterTabContent(
     searchQuery: String,
     favoriteKeySet: Set<String>,
     emptyLabel: String,
+    filterState: FilterSortState,
+    onUpdateFilter: ((FilterSortState) -> FilterSortState) -> Unit,
+    onClearFilter: () -> Unit,
     onSelectGenre: (Int) -> Unit,
     onRetry: () -> Unit,
     onContentItemSelected: (ContentItem) -> Unit,
@@ -187,6 +192,67 @@ fun GenrePosterTabContent(
             }
         }
 
+        var showFilterPanel by remember { mutableStateOf(false) }
+
+        if (showFilterPanel) {
+            FilterSortPanel(
+                isTv = isTv,
+                genres = genres,
+                filterState = filterState,
+                onDismiss = { showFilterPanel = false },
+                onUpdateFilter = onUpdateFilter,
+                onClearFilter = onClearFilter
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { showFilterPanel = true },
+                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            ) {
+                Text("Filtrele / Sırala")
+                if (filterState.hasActiveFilters) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Badge { Text("!") }
+                }
+            }
+            
+            if (filterState.hasActiveFilters) {
+                OutlinedButton(
+                    onClick = onClearFilter,
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                ) {
+                    Text("Temizle")
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (filterState.sortOrder != SortOrder.DEFAULT) {
+                        item { AssistChip(onClick = {}, label = { Text(filterState.sortOrder.label) }) }
+                    }
+                    if (filterState.minRating > 0.0) {
+                        item { AssistChip(onClick = {}, label = { Text("IMDb ${filterState.minRating}+") }) }
+                    }
+                    if (filterState.minYear != null || filterState.maxYear != null) {
+                        val lbl = if (filterState.minYear != null && filterState.maxYear != null) "${filterState.minYear}-${filterState.maxYear}" else if (filterState.minYear != null) "${filterState.minYear} Sonrası" else "${filterState.maxYear} Öncesi"
+                        item { AssistChip(onClick = {}, label = { Text(lbl) }) }
+                    }
+                }
+            }
+        }
+
         when (catalogState) {
             is CatalogUiState.Loading -> {
                 Box(
@@ -221,25 +287,26 @@ fun GenrePosterTabContent(
                             modifier = Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            val isFilterError = catalogState.message == "EMPTY_FILTER"
                             Text(
-                                text = "İçerikler Alınamadı",
+                                text = if (isFilterError) "Sonuç Bulunamadı" else "İçerikler Alınamadı",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.error,
+                                color = if (isFilterError) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = catalogState.message,
+                                text = if (isFilterError) "Mevcut filtrelerinize uygun içerik bulunmuyor." else catalogState.message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Button(
-                                onClick = onRetry,
+                                onClick = if (isFilterError) onClearFilter else onRetry,
                                 modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                             ) {
-                                Text("Yeniden Dene")
+                                Text(if (isFilterError) "Filtreleri Sıfırla" else "Yeniden Dene")
                             }
                         }
                     }
@@ -253,16 +320,27 @@ fun GenrePosterTabContent(
                             .padding(32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (searchQuery.isNotBlank()) {
-                                "\"${searchQuery.trim()}\" için sonuç bulunamadı."
-                            } else {
-                                emptyLabel
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "\"${searchQuery.trim()}\" için sonuç bulunamadı."
+                                } else {
+                                    emptyLabel
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            if (filterState.hasActiveFilters) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Button(
+                                    onClick = onClearFilter,
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                ) {
+                                    Text("Filtreleri Sıfırla")
+                                }
+                            }
+                        }
                     }
                 } else {
                     LazyVerticalGrid(

@@ -85,6 +85,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -99,6 +101,25 @@ data class ProviderPlaybackOption(
     val providerName: String,
     val pageUrl: String
 )
+
+enum class SortOrder(val label: String) {
+    DEFAULT("Varsayılan"),
+    RATING_DESC("En Yüksek Puan"),
+    YEAR_DESC("En Yeni Yıl"),
+    TITLE_ASC("A-Z")
+}
+
+data class FilterSortState(
+    val selectedGenres: Set<Int> = emptySet(),
+    val minRating: Double = 0.0,
+    val selectedPlatforms: Set<String> = emptySet(),
+    val minYear: Int? = null,
+    val maxYear: Int? = null,
+    val sortOrder: SortOrder = SortOrder.DEFAULT
+) {
+    val hasActiveFilters: Boolean
+        get() = selectedGenres.isNotEmpty() || minRating > 0.0 || selectedPlatforms.isNotEmpty() || minYear != null || maxYear != null || sortOrder != SortOrder.DEFAULT
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -284,7 +305,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedMovieGenreId = MutableStateFlow(0)
     val selectedMovieGenreId: StateFlow<Int> = _selectedMovieGenreId.asStateFlow()
     private val _movieGenreState = MutableStateFlow<CatalogUiState>(CatalogUiState.Loading)
-    val movieGenreState: StateFlow<CatalogUiState> = _movieGenreState.asStateFlow()
     private val movieGenreCache = ConcurrentHashMap<Int, List<ContentItem>>()
     private var movieGenreJob: Job? = null
 
@@ -292,7 +312,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedSeriesGenreId = MutableStateFlow(0)
     val selectedSeriesGenreId: StateFlow<Int> = _selectedSeriesGenreId.asStateFlow()
     private val _seriesGenreState = MutableStateFlow<CatalogUiState>(CatalogUiState.Loading)
-    val seriesGenreState: StateFlow<CatalogUiState> = _seriesGenreState.asStateFlow()
+    
+    private val _movieFilterState = MutableStateFlow(FilterSortState())
+    val movieFilterState: StateFlow<FilterSortState> = _movieFilterState.asStateFlow()
+
+    private val _seriesFilterState = MutableStateFlow(FilterSortState())
+    val seriesFilterState: StateFlow<FilterSortState> = _seriesFilterState.asStateFlow()
+
+    val movieGenreState: StateFlow<CatalogUiState> = combine(_movieGenreState, _movieFilterState) { state, filter ->
+        if (state is CatalogUiState.Success) {
+            val filtered = applyFiltersAndSort(state.items, filter)
+            if (filtered.isEmpty() && filter.hasActiveFilters) {
+                CatalogUiState.Error("EMPTY_FILTER")
+            } else {
+                CatalogUiState.Success(filtered)
+            }
+        } else state
+    }.stateIn(viewModelScope, SharingStarted.Lazily, CatalogUiState.Loading)
+
+    val seriesGenreState: StateFlow<CatalogUiState> = combine(_seriesGenreState, _seriesFilterState) { state, filter ->
+        if (state is CatalogUiState.Success) {
+            val filtered = applyFiltersAndSort(state.items, filter)
+            if (filtered.isEmpty() && filter.hasActiveFilters) {
+                CatalogUiState.Error("EMPTY_FILTER")
+            } else {
+                CatalogUiState.Success(filtered)
+            }
+        } else state
+    }.stateIn(viewModelScope, SharingStarted.Lazily, CatalogUiState.Loading)
+
     private val seriesGenreCache = ConcurrentHashMap<Int, List<ContentItem>>()
     private var seriesGenreJob: Job? = null
 
@@ -1534,7 +1582,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             category = if (genreId == 0) "Film" else genreName,
                             providerName = "TMDb",
                             year = m.releaseYear,
-                            rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
+                            rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
+                            genreIds = m.genreIds
                         )
                     }
             }
@@ -1577,7 +1626,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             category = if (genreId == 0) "Dizi" else genreName,
                             providerName = "TMDb",
                             year = tv.releaseYear,
-                            rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage)
+                            rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
+                            genreIds = tv.genreIds
                         )
                     }
             }
@@ -2232,7 +2282,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     category = "Dizi",
                     providerName = platform.name,
                     year = tv.releaseYear,
-                    rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage)
+                    rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
+                    genreIds = tv.genreIds,
+                    platforms = listOf(platform.id)
                 )
             }
             val movieItems = moviesDeferred.await().mapNotNull { m ->
@@ -2245,7 +2297,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     category = "Film",
                     providerName = platform.name,
                     year = m.releaseYear,
-                    rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
+                    rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
+                    genreIds = m.genreIds,
+                    platforms = listOf(platform.id)
                 )
             }
 
@@ -2372,7 +2426,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 category = "Film",
                                 providerName = "TMDb",
                                 year = m.releaseYear,
-                                rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage)
+                                rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
+                                genreIds = m.genreIds
                             )
                         }
                     if (movies.isNotEmpty()) break
@@ -2407,7 +2462,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 category = "Dizi",
                                 providerName = "TMDb",
                                 year = tv.releaseYear,
-                                rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage)
+                                rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
+                                genreIds = tv.genreIds
                             )
                         }
                     if (series.isNotEmpty()) break
@@ -4667,6 +4723,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _isLoadingDetail.value = false
         cancelExtraction()
+    }
+
+    // --- Filter & Sort Logic ---
+    fun updateMovieFilter(modifier: (FilterSortState) -> FilterSortState) {
+        _movieFilterState.value = modifier(_movieFilterState.value)
+    }
+
+    fun updateSeriesFilter(modifier: (FilterSortState) -> FilterSortState) {
+        _seriesFilterState.value = modifier(_seriesFilterState.value)
+    }
+
+    fun clearMovieFilter() {
+        _movieFilterState.value = FilterSortState()
+    }
+
+    fun clearSeriesFilter() {
+        _seriesFilterState.value = FilterSortState()
+    }
+
+    private suspend fun applyFiltersAndSort(items: List<ContentItem>, filter: FilterSortState): List<ContentItem> = withContext(Dispatchers.Default) {
+        var result = items.asSequence()
+
+        if (filter.selectedGenres.isNotEmpty()) {
+            result = result.filter { item ->
+                item.genreIds?.any { it in filter.selectedGenres } == true
+            }
+        }
+
+        if (filter.minRating > 0.0) {
+            result = result.filter { item ->
+                val ratingValue = item.rating.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
+                ratingValue >= filter.minRating
+            }
+        }
+
+        if (filter.selectedPlatforms.isNotEmpty()) {
+            result = result.filter { item ->
+                item.platforms?.any { it in filter.selectedPlatforms } == true
+            }
+        }
+
+        if (filter.minYear != null) {
+            result = result.filter { item ->
+                val year = item.year.toIntOrNull() ?: 0
+                year >= filter.minYear
+            }
+        }
+
+        if (filter.maxYear != null) {
+            result = result.filter { item ->
+                val year = item.year.toIntOrNull() ?: 0
+                year <= filter.maxYear
+            }
+        }
+
+        result = when (filter.sortOrder) {
+            SortOrder.DEFAULT -> result
+            SortOrder.RATING_DESC -> result.sortedByDescending { it.rating.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0 }
+            SortOrder.YEAR_DESC -> result.sortedByDescending { it.year.toIntOrNull() ?: 0 }
+            SortOrder.TITLE_ASC -> result.sortedBy { it.title }
+        }
+
+        result.toList()
     }
 
     fun onPlayerVideoQualityDetected(width: Int, height: Int) {

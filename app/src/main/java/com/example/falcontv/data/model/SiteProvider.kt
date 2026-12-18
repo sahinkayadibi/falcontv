@@ -28,7 +28,9 @@ data class ContentItem(
     val category: String = "Genel",
     val providerName: String = "",
     val year: String = "",
-    val rating: String = ""
+    val rating: String = "",
+    val genreIds: List<Int>? = null,
+    val platforms: List<String>? = null
 )
 
 data class CastMember(
