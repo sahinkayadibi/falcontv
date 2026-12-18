@@ -21,9 +21,9 @@ import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
-import com.example.falcontv.data.model.M3uPlaylistExclusions
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.model.DismissedItem
 import com.example.falcontv.data.parser.JsonPlaylistParser
 import com.example.falcontv.data.parser.M3uParseResult
 import com.example.falcontv.data.parser.M3uPlaylistParser
@@ -620,6 +620,31 @@ class MediaRepository(
         prefs.edit().putString(prefKey, gson.toJson(map)).apply()
     }
 
+    fun getDismissedRecommendations(): List<DismissedItem> = synchronized(syncStorageLock) {
+        val json = prefs.getString("dismissed_recommendations_v1", null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<DismissedItem>>() {}.type
+            gson.fromJson(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun dismissRecommendation(item: ContentItem) = synchronized(syncStorageLock) {
+        val current = getDismissedRecommendations().toMutableList()
+        if (current.none { it.id == item.id || it.detailUrl == item.detailUrl }) {
+            current.add(
+                DismissedItem(
+                    id = item.id,
+                    title = item.title,
+                    category = item.category,
+                    detailUrl = item.detailUrl
+                )
+            )
+            prefs.edit().putString("dismissed_recommendations_v1", gson.toJson(current)).apply()
+        }
+    }
+
     fun getFavoriteItems(): List<ContentItem> {
         val json = prefs.getString("favorites_items_list", null) ?: return emptyList()
         return try {
@@ -1180,6 +1205,14 @@ class MediaRepository(
             .apply()
 
         runCatching { m3uCacheFileFor(playlistId).delete() }
+    }
+
+    data class M3uPlaylistExclusions(
+        val excludedCategories: Set<String> = emptySet(),
+        val excludedChannelIds: Set<String> = emptySet()
+    ) {
+        val totalExcludedCount: Int
+            get() = excludedCategories.size + excludedChannelIds.size
     }
 
     fun getM3uExclusionsMap(): Map<String, M3uPlaylistExclusions> = synchronized(syncStorageLock) {

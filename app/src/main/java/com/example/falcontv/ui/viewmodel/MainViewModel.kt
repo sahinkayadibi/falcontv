@@ -40,6 +40,7 @@ import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
+import com.example.falcontv.data.recommendation.RecommendationEngine
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
@@ -177,6 +178,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _catalogState = MutableStateFlow<CatalogUiState>(CatalogUiState.Loading)
     val catalogState: StateFlow<CatalogUiState> = _catalogState.asStateFlow()
+
+    private val _forYouState = MutableStateFlow<CatalogUiState>(CatalogUiState.Success(emptyList()))
+    val forYouState: StateFlow<CatalogUiState> = _forYouState.asStateFlow()
+
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -2688,6 +2693,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { items ->
                 cachedActiveCatalogItems = items
                 _catalogState.value = CatalogUiState.Success(items)
+                updateForYouRecommendations(items)
             }.onFailure { err ->
                 if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
                     val cfUrl = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
@@ -2700,6 +2706,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _catalogState.value = CatalogUiState.Error(err.localizedMessage ?: "Site kataloğu çekilemedi.")
                 }
             }
+        }
+    }
+
+    private fun updateForYouRecommendations(catalogItems: List<ContentItem>) {
+        viewModelScope.launch {
+            val watchHistory = repository.getAllWatchProgress()
+            val favorites = repository.getFavoriteItems()
+            val dismissed = repository.getDismissedRecommendations()
+
+            val recommendations = RecommendationEngine.generateRecommendations(
+                catalog = catalogItems,
+                watchHistory = watchHistory,
+                favorites = favorites,
+                dismissed = dismissed,
+                maxResults = 15
+            )
+
+            if (recommendations.isNotEmpty()) {
+                _forYouState.value = CatalogUiState.Success(recommendations)
+            } else {
+                _forYouState.value = CatalogUiState.Success(emptyList())
+            }
+        }
+    }
+
+    fun dismissForYouItem(item: ContentItem) {
+        repository.dismissRecommendation(item)
+        val currentState = _forYouState.value
+        if (currentState is CatalogUiState.Success) {
+            val updated = currentState.items.filter { it.id != item.id && it.detailUrl != item.detailUrl }
+            _forYouState.value = CatalogUiState.Success(updated)
         }
     }
 

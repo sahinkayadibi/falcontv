@@ -69,6 +69,14 @@ data class DownloadedItem(
     val downloadedAt: Long = System.currentTimeMillis()
 )
 
+data class DismissedItem(
+    val id: String,
+    val title: String,
+    val category: String,
+    val detailUrl: String,
+    val dismissedAt: Long = System.currentTimeMillis()
+)
+
 enum class SourceSelectionMode {
     AUTOMATIC,
     LAST_CONNECTION

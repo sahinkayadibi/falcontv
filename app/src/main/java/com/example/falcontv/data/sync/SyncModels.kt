@@ -6,7 +6,7 @@ import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
-import com.example.falcontv.data.model.M3uPlaylistExclusions
+import com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions
 import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.PlaybackSettings
 

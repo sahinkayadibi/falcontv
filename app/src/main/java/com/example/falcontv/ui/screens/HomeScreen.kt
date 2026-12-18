@@ -7,6 +7,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -85,6 +87,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -158,6 +161,7 @@ fun HomeScreen(
     val downloadedItems by viewModel.downloadedItems.collectAsState()
     val hiddenItems by viewModel.hiddenItems.collectAsState()
     val activeMyListSection by viewModel.activeMyListSection.collectAsState()
+    val forYouState by viewModel.forYouState.collectAsState()
     val userAccount by viewModel.userAccount.collectAsState()
     val pairedDevices by viewModel.pairedDevices.collectAsState()
     val playbackSettings by viewModel.playbackSettings.collectAsState()
@@ -231,6 +235,15 @@ fun HomeScreen(
     }
     val visibleCatalogState = remember(catalogState, hiddenItems) {
         when (val st = catalogState) {
+            is CatalogUiState.Success -> CatalogUiState.Success(
+                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+            )
+            else -> st
+        }
+    }
+    
+    val visibleForYouState = remember(forYouState, hiddenItems) {
+        when (val st = forYouState) {
             is CatalogUiState.Success -> CatalogUiState.Success(
                 HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
             )
@@ -1590,6 +1603,51 @@ fun HomeScreen(
                                                 }
                                             }
                                         }
+
+                                        if (visibleForYouState is CatalogUiState.Success && visibleForYouState.items.isNotEmpty()) {
+                                            item {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Size Özel",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 18.sp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        text = "Öneriler",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                LazyRow(
+                                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    itemsIndexed(
+                                                        visibleForYouState.items,
+                                                        key = { _, it -> "foryou_${it.id}" }
+                                                    ) { _, item ->
+                                                        val isFav = visibleFavoriteItems.any { f -> f.id == item.id }
+                                                        FalconPosterCard(
+                                                            contentItem = item,
+                                                            isFavorite = isFav,
+                                                            onClick = { onContentItemSelected(item) },
+                                                            onToggleFavorite = { onToggleFavorite(item) },
+                                                            onDismiss = { viewModel.dismissForYouItem(item) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         groupedItems.forEach { (catName, catItems) ->
                                             item {
                                                 Row(
@@ -1900,28 +1958,66 @@ fun ChannelCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FalconPosterCard(
     contentItem: ContentItem,
     isFavorite: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     var isFocused by remember { mutableStateOf(false) }
+    var showDismissMenu by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.05f else 1f,
         animationSpec = tween(durationMillis = 300),
         label = "scale_anim"
     )
 
+    if (showDismissMenu) {
+        AlertDialog(
+            onDismissRequest = { showDismissMenu = false },
+            title = { Text("Önerilerden Kaldır", color = MaterialTheme.colorScheme.onSurface) },
+            text = { Text("Bu içerik 'Size Özel' listesinden kaldırılsın mı?") },
+            confirmButton = {
+                TextButton(onClick = { 
+                    showDismissMenu = false
+                    onDismiss?.invoke() 
+                }) { Text("Kaldır", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDismissMenu = false }) { Text("İptal", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            },
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface
+        )
+    }
+
     Column(
         modifier = modifier
             .scale(scale)
             .onFocusChanged { isFocused = it.hasFocus }
-            .clickable { onClick() }
+            .then(
+                if (onDismiss != null) {
+                    Modifier
+                        .combinedClickable(
+                            onClick = onClick,
+                            onLongClick = { showDismissMenu = true }
+                        )
+                        .onKeyEvent { event ->
+                            if (isFocused && event.key == Key.Menu && event.type == KeyEventType.KeyDown) {
+                                showDismissMenu = true
+                                true
+                            } else false
+                        }
+                } else {
+                    Modifier.clickable { onClick() }
+                }
+            )
     ) {
         Box(
             modifier = Modifier
