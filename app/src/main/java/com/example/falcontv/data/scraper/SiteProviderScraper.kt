@@ -46,11 +46,12 @@ class SiteProviderScraper(
             maxRequests = 64
             maxRequestsPerHost = 16
         })
-        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
-        .build()
+        .build(),
+    private val dynamicSelectorRepository: com.example.falcontv.data.repository.DynamicSelectorRepository? = null
 ) {
     @Volatile
     var onDomainRedirected: ((requestedOrigin: String, finalOrigin: String) -> Unit)? = null
@@ -307,6 +308,43 @@ class SiteProviderScraper(
         providerName: String
     ): List<ContentItem> {
         val items = mutableListOf<ContentItem>()
+
+        // 1. AI YENİDEN ONARILAN (DYNAMIC) SEÇİCİ KONTROLÜ
+        if (dynamicSelectorRepository != null) {
+            val customCard = dynamicSelectorRepository.getSelector(providerName, "catalog_card", "")
+            if (customCard.isNotEmpty() && customCard != "article, .movie-card, .item, .poster-item, .card") {
+                val customTitle = dynamicSelectorRepository.getSelector(providerName, "catalog_title", ".title, h2, h3, h4, .name")
+                val customLink = dynamicSelectorRepository.getSelector(providerName, "catalog_link", "a")
+                val customImg = dynamicSelectorRepository.getSelector(providerName, "catalog_img", "img")
+
+                val dynamicCards = doc.select(customCard)
+                if (dynamicCards.isNotEmpty()) {
+                    for (card in dynamicCards) {
+                        val aTag = card.selectFirst(customLink) ?: continue
+                        val detailUrl = aTag.attr("abs:href")
+                        val title = card.selectFirst(customTitle)?.text()?.trim() ?: ""
+                        val posterUrl = card.selectFirst(customImg)?.attr("abs:src")
+                            ?.ifBlank { card.selectFirst(customImg)?.attr("abs:data-src") }
+                            ?: ""
+
+                        if (title.isNotBlank() && detailUrl.isNotBlank()) {
+                            items.add(
+                                ContentItem(
+                                    id = "ai_${detailUrl.hashCode()}",
+                                    title = title,
+                                    posterUrl = posterUrl,
+                                    detailUrl = detailUrl,
+                                    category = "İçerik",
+                                    providerName = providerName,
+                                    platforms = emptyList()
+                                )
+                            )
+                        }
+                    }
+                    if (items.isNotEmpty()) return items // Başarılıysa diğer (hardcoded) yöntemleri atla
+                }
+            }
+        }
 
         // FilmMakinesi specific card structure: div.film-list div.item-relative > a.item[data-title]
         val fmCards = doc.select("div.film-list div.item-relative")

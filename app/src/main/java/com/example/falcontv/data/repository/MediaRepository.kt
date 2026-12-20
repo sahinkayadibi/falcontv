@@ -73,7 +73,7 @@ private data class CfCredentials(
 class MediaRepository(
     context: Context,
     private val jsonParser: JsonPlaylistParser = JsonPlaylistParser(),
-    private val siteScraper: SiteProviderScraper = SiteProviderScraper(),
+    private val siteScraper: SiteProviderScraper = SiteProviderScraper(dynamicSelectorRepository = DynamicSelectorRepository(context)),
     private val inatBoxScraper: InatBoxScraper = InatBoxScraper(),
     private val streamSniffer: BackgroundStreamSniffer = BackgroundStreamSniffer(context)
 ) {

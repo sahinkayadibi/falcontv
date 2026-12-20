@@ -26,7 +26,9 @@ class GenericWebScraper(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
-        .build()
+        .build(),
+    private val selectorRepo: com.example.falcontv.data.repository.DynamicSelectorRepository? = null,
+    private val providerName: String = "Generic"
 ) : WebScraper {
 
     private val defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -55,18 +57,21 @@ class GenericWebScraper(
             val doc = Jsoup.parse(html, pageUrl)
 
             // 1. Try finding <video> or <source> tags
-            val sourceSrc = doc.select("video source").attr("src")
+            val videoSourceSelector = selectorRepo?.getSelector(providerName, "video_source", "video source") ?: "video source"
+            val sourceSrc = doc.select(videoSourceSelector).attr("src")
             if (sourceSrc.isNotBlank()) {
                 return@withContext Result.success(buildWithAbsUrl(pageUrl, sourceSrc))
             }
 
-            val videoSrc = doc.select("video").attr("src")
+            val videoSelector = selectorRepo?.getSelector(providerName, "video", "video") ?: "video"
+            val videoSrc = doc.select(videoSelector).attr("src")
             if (videoSrc.isNotBlank()) {
                 return@withContext Result.success(buildWithAbsUrl(pageUrl, videoSrc))
             }
 
             // 2. Try finding iframe sources (embed players)
-            val iframeSrc = doc.select("iframe[src*=player], iframe[src*=embed], iframe[src*=stream]").attr("src")
+            val iframeSelector = selectorRepo?.getSelector(providerName, "iframe", "iframe[src*=player], iframe[src*=embed], iframe[src*=stream]") ?: "iframe[src*=player], iframe[src*=embed], iframe[src*=stream]"
+            val iframeSrc = doc.select(iframeSelector).attr("src")
             if (iframeSrc.isNotBlank()) {
                 val fullIframeUrl = buildWithAbsUrl(pageUrl, iframeSrc)
                 // Recursive attempt on embed page
@@ -102,11 +107,16 @@ class GenericWebScraper(
 
             val items = mutableListOf<MediaItem>()
             // Generic card selector strategy
-            val cards = doc.select("article, .movie-card, .item, .poster-item, .card")
+            val cardSelector = selectorRepo?.getSelector(providerName, "catalog_card", "article, .movie-card, .item, .poster-item, .card") ?: "article, .movie-card, .item, .poster-item, .card"
+            val titleSelector = selectorRepo?.getSelector(providerName, "catalog_title", ".title, h2, h3, h4, .name") ?: ".title, h2, h3, h4, .name"
+            val linkSelector = selectorRepo?.getSelector(providerName, "catalog_link", "a") ?: "a"
+            val imgSelector = selectorRepo?.getSelector(providerName, "catalog_img", "img") ?: "img"
+            
+            val cards = doc.select(cardSelector)
             for (card in cards) {
-                val title = card.select(".title, h2, h3, h4, .name").text()
-                val link = card.select("a").attr("abs:href")
-                val poster = card.select("img").attr("abs:src").ifEmpty { card.select("img").attr("abs:data-src") }
+                val title = card.select(titleSelector).text()
+                val link = card.select(linkSelector).attr("abs:href")
+                val poster = card.select(imgSelector).attr("abs:src").ifEmpty { card.select(imgSelector).attr("abs:data-src") }
 
                 if (title.isNotBlank() && link.isNotBlank()) {
                     items.add(

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
@@ -43,6 +44,8 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -1862,7 +1865,79 @@ fun AppSettingsSheet(
                 }
             }
 
-            // e. Uygulama Güncellemesi (Uygulama İçi OTA Güncelleme)
+            // e. AI Kaynak Onarma (Gemini)
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val aiSettingsRepo = remember { com.example.falcontv.data.repository.AiSettingsRepository(context) }
+            var aiKeyInput by remember { mutableStateOf(aiSettingsRepo.getApiKey() ?: "") }
+            var showAiEditor by remember { mutableStateOf(false) }
+            var aiSavedMessage by remember { mutableStateOf<String?>(null) }
+
+            SettingSectionCard(
+                icon = Icons.Default.SmartToy,
+                title = "AI Kaynak Onarma (Gemini)",
+                subtitle = "Bozulan site kurallarını yapay zeka ile düzeltin",
+                highlighted = focusSection == "ai_healing"
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "İçerik çekme kaynakları bozulduğunda, kendi Gemini API anahtarınızı kullanarak kuralları AI ile onarabilirsiniz. Anahtar cihazınızda güvenle (şifreli) saklanır.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { 
+                                showAiEditor = !showAiEditor
+                                aiSavedMessage = null
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (showAiEditor) "Gizle" else "API Anahtarı Gir", maxLines = 1)
+                        }
+                    }
+                    if (showAiEditor) {
+                        TvFriendlyOutlinedTextField(
+                            value = aiKeyInput,
+                            onValueChange = {
+                                aiKeyInput = it
+                                aiSavedMessage = null
+                            },
+                            labelText = "Gemini API Key",
+                            placeholderText = "AIzaSy...",
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    aiSettingsRepo.saveApiKey(aiKeyInput)
+                                    aiSavedMessage = "API Anahtarı güvenli şekilde kaydedildi."
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(strings.save)
+                            }
+                        }
+                        aiSavedMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // f. Uygulama Güncellemesi (Uygulama İçi OTA Güncelleme)
             var feedUrlInput by remember(settings.updateFeedUrl) {
                 mutableStateOf(settings.updateFeedUrl.ifBlank { AppUpdateHelper.DEFAULT_UPDATE_FEED_URL })
             }

@@ -2765,6 +2765,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun healActiveProvider() {
+        val provider = _activeProvider.value ?: return
+        activeCatalogJob?.cancel()
+        activeCatalogJob = viewModelScope.launch {
+            _catalogState.value = CatalogUiState.Loading
+            try {
+                val aiRepo = com.example.falcontv.data.repository.AiSettingsRepository(getApplication())
+                val apiKey = aiRepo.getApiKey()
+                if (apiKey.isNullOrBlank()) {
+                    _catalogState.value = CatalogUiState.Error("Lütfen Ayarlar -> Yapay Zeka menüsünden Gemini API Anahtarınızı girin.")
+                    return@launch
+                }
+
+                val dynRepo = com.example.falcontv.data.repository.DynamicSelectorRepository(getApplication())
+                val healer = com.example.falcontv.data.scraper.SelfHealingService(apiKey)
+                
+                // 1. Fetch raw HTML
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val targetUrl = repository.resolveProviderUrl(provider)
+                val request = okhttp3.Request.Builder().url(targetUrl).build()
+                val response = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { client.newCall(request).execute() }
+                val html = response.body?.string() ?: ""
+
+                if (html.isBlank()) {
+                    _catalogState.value = CatalogUiState.Error("Ağ hatası: HTML alınamadı.")
+                    return@launch
+                }
+
+                // 2. Identify broken selectors
+                val broken = mapOf(
+                    "catalog_card" to dynRepo.getSelector(provider.name, "catalog_card", "article, .movie-card, .item, .poster-item, .card"),
+                    "catalog_title" to dynRepo.getSelector(provider.name, "catalog_title", ".title, h2, h3, h4, .name"),
+                    "catalog_link" to dynRepo.getSelector(provider.name, "catalog_link", "a"),
+                    "catalog_img" to dynRepo.getSelector(provider.name, "catalog_img", "img")
+                )
+
+                // 3. Heal
+                val newSelectors = healer.healSelectors(html, broken)
+
+                // 4. Test & Save
+                if (newSelectors != null) {
+                    dynRepo.saveMultiple(provider.name, newSelectors)
+                    // Retry
+                    fetchCatalogForActiveProvider()
+                } else {
+                    _catalogState.value = CatalogUiState.Error("Bot koruması veya ağ hatası nedeniyle onarılamadı.")
+                }
+
+            } catch (e: Exception) {
+                _catalogState.value = CatalogUiState.Error("Onarım başarısız: ${e.message}")
+            }
+        }
+    }
+
     private fun updateForYouRecommendations(catalogItems: List<ContentItem>) {
         viewModelScope.launch {
             val watchHistory = repository.getAllWatchProgress()

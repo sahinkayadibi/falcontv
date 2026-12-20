@@ -30,7 +30,11 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -93,6 +97,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1394,6 +1399,15 @@ fun HomeScreen(
                                                 Text("Kaynak Seç")
                                             }
                                         }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        OutlinedButton(
+                                            onClick = { viewModel.healActiveProvider() },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("AI ile Kaynağı Onar")
+                                        }
                                     }
                                 }
                             }
@@ -1542,25 +1556,36 @@ fun HomeScreen(
                                             .padding(32.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = when {
-                                                isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.SAVED ->
-                                                    "Kaydettiklerim listeniz henüz boş.\nİçerik detay ekranındaki \"Kaydet\" butonuna dokunarak ekleyebilirsiniz."
-                                                isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.FAVORITES ->
-                                                    "Favorilerim listeniz henüz boş.\nPosterlerdeki veya detay ekranındaki kalp butonuna dokunarak ekleyebilirsiniz."
-                                                isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.HIDDEN ->
-                                                    "Gizlenen içerik yok.\nİçerik detay ekranındaki \"Gizle\" butonuna dokunarak görmek istemediğiniz içerikleri gizleyebilirsiniz."
-                                                isMyListView ->
-                                                    "\"${searchQuery.trim()}\" için listenizde sonuç bulunamadı."
-                                                searchQuery.isNotBlank() -> {
-                                                    val scopeLabel = activeProvider?.name?.let { "$it üzerinde " } ?: ""
-                                                    "\"${searchQuery.trim()}\" için ${scopeLabel}sonuç bulunamadı."
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = when {
+                                                    isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.SAVED ->
+                                                        "Kaydettiklerim listeniz henüz boş.\nİçerik detay ekranındaki \"Kaydet\" butonuna dokunarak ekleyebilirsiniz."
+                                                    isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.FAVORITES ->
+                                                        "Favorilerim listeniz henüz boş.\nPosterlerdeki veya detay ekranındaki kalp butonuna dokunarak ekleyebilirsiniz."
+                                                    isMyListView && searchQuery.isBlank() && activeMyListSection == MyListSection.HIDDEN ->
+                                                        "Gizlenen içerik yok.\nİçerik detay ekranındaki \"Gizle\" butonuna dokunarak görmek istemediğiniz içerikleri gizleyebilirsiniz."
+                                                    isMyListView ->
+                                                        "\"${searchQuery.trim()}\" için listenizde sonuç bulunamadı."
+                                                    searchQuery.isNotBlank() -> {
+                                                        val scopeLabel = activeProvider?.name?.let { "$it üzerinde " } ?: ""
+                                                        "\"${searchQuery.trim()}\" için ${scopeLabel}sonuç bulunamadı."
+                                                    }
+                                                    else -> "Aramanıza uygun yayın bulunamadı."
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            if (!isMyListView && activeProvider != null && searchQuery.isBlank()) {
+                                                Spacer(modifier = Modifier.height(16.dp))
+                                                OutlinedButton(onClick = { viewModel.healActiveProvider() }) {
+                                                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("AI ile Kaynağı Onar")
                                                 }
-                                                else -> "Aramanıza uygun yayın bulunamadı."
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                            }
+                                        }
                                     }
                                 } else if (activeMainTab == "Tümü" && searchQuery.isBlank() && effectiveSelectedCategory == "Tümü") {
                                     // NETFLIX STYLE HORIZONTAL ROWS

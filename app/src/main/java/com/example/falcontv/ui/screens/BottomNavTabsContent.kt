@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -100,6 +101,7 @@ fun GenrePosterTabContent(
     onClearFilter: () -> Unit,
     onSelectGenre: (Int) -> Unit,
     onRetry: () -> Unit,
+    onAiHealRequested: () -> Unit = {},
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
@@ -1706,6 +1708,7 @@ fun PlatformsTabContent(
     onMovePlatform: (fromId: String, toId: String) -> Unit,
     onSelectPlatform: (StreamingPlatform?) -> Unit,
     onRetryPlatformContent: () -> Unit,
+    onAiHealRequested: () -> Unit = {},
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
@@ -1953,6 +1956,15 @@ fun PlatformsTabContent(
                                 ) {
                                     Text("Yeniden Dene")
                                 }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = onAiHealRequested,
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                ) {
+                                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("AI ile Kaynağı Onar")
+                                }
                             }
                         }
                     }
@@ -1969,11 +1981,12 @@ fun PlatformsTabContent(
 
                     if (filteredContent.isEmpty()) {
                         item(key = "platform_content_empty") {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(32.dp),
-                                contentAlignment = Alignment.Center
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
                                     text = if (searchQuery.isNotBlank()) {
@@ -1985,6 +1998,15 @@ fun PlatformsTabContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
                                 )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                OutlinedButton(
+                                    onClick = onAiHealRequested,
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                ) {
+                                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("AI ile Kaynağı Onar")
+                                }
                             }
                         }
                     } else {
