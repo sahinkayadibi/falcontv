@@ -811,30 +811,14 @@ fun ContentDetailScreen(
                         }
 
                         if (detail.episodes.size > 5) {
-                            OutlinedTextField(
+                            TvFriendlySearchTextField(
                                 value = episodeSearchQuery,
                                 onValueChange = { episodeSearchQuery = it },
-                                placeholder = { Text("Bölümlerde ara...", fontSize = 12.sp, color = Color.Gray) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Default.Search,
-                                        contentDescription = null,
-                                        tint = Color.Gray,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                singleLine = true,
+                                placeholderText = "Bölümlerde ara...",
                                 shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Color(0xFF8B5CF6),
-                                    unfocusedBorderColor = Color(0xFF2E2E3E),
-                                    focusedContainerColor = Color(0xFF14141E),
-                                    unfocusedContainerColor = Color(0xFF14141E)
-                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
-                                    .tvDpadTextFieldNavigation(focusManager)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                         }

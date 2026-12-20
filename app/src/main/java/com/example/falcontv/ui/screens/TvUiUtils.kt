@@ -33,12 +33,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -573,6 +577,255 @@ fun TvFriendlyOutlinedTextField(
                 }
             }
         }
+    }
+}
+
+/**
+ * Telefon/tablette standart OutlinedTextField, Android TV ve Fire TV Stick'te ise
+ * D-Pad odaklaması esnasında sanal klavyeyi otomatik açmayan, OK / DPAD_CENTER basıldığında
+ * klavyeyi açan ve yön tuşlarında (Yukarı / Aşağı / BACK) klavyeyi kapatıp odağı sorunsuzca
+ * hareket ettiren TV uyumlu Arama Kutusu.
+ */
+@Composable
+fun TvFriendlySearchTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholderText: String = "Bölümlerde ara...",
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    containerFocusRequester: FocusRequester = remember { FocusRequester() },
+    onMoveDown: (() -> Boolean)? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    onSearchSubmit: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+
+    var isEditingOnTv by remember { mutableStateOf(false) }
+    var isContainerFocused by remember { mutableStateOf(false) }
+    val inputFocusRequester = remember { FocusRequester() }
+
+    fun exitTvEditing(moveDirection: FocusDirection? = null, customMove: (() -> Boolean)? = null) {
+        isEditingOnTv = false
+        runCatching { keyboardController?.hide() }
+        hideSoftKeyboardForcefully(context, view)
+        scope.launch {
+            delay(50L)
+            if (customMove?.invoke() == true) {
+                // Handled by custom move lambda
+            } else if (moveDirection != null) {
+                focusManager.moveFocus(moveDirection)
+            } else {
+                containerFocusRequester.safeRequestFocus()
+            }
+        }
+    }
+
+    LaunchedEffect(isEditingOnTv) {
+        if (isTv && isEditingOnTv) {
+            delay(70L)
+            if (inputFocusRequester.safeRequestFocus()) {
+                runCatching { keyboardController?.show() }
+            }
+        }
+    }
+
+    if (isTv) {
+        ForceHideImeOnPauseEffect(
+            onPauseOrStop = {
+                if (isEditingOnTv) {
+                    isEditingOnTv = false
+                }
+            }
+        )
+        BackHandler(enabled = isEditingOnTv) {
+            exitTvEditing(moveDirection = null)
+        }
+    }
+
+    if (isTv && !isEditingOnTv) {
+        Surface(
+            shape = shape,
+            color = if (isContainerFocused) Color(0xFF14141E) else Color(0xFF14141E),
+            border = BorderStroke(
+                width = if (isContainerFocused) 2.5.dp else 1.dp,
+                color = if (isContainerFocused) Color.White else Color(0xFF2E2E3E)
+            ),
+            modifier = modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .scale(if (isContainerFocused) 1.02f else 1f)
+                .clip(shape)
+                .focusRequester(containerFocusRequester)
+                .onFocusChanged { isContainerFocused = it.hasFocus }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        when (keyEvent.key) {
+                            Key.DirectionDown -> {
+                                if (onMoveDown?.invoke() == true) {
+                                    true
+                                } else {
+                                    focusManager.moveFocus(FocusDirection.Down)
+                                    true
+                                }
+                            }
+                            Key.DirectionUp -> {
+                                if (onMoveUp?.invoke() == true) {
+                                    true
+                                } else {
+                                    focusManager.moveFocus(FocusDirection.Up)
+                                    true
+                                }
+                            }
+                            Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
+                                isEditingOnTv = true
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                .clickable { isEditingOnTv = true }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Arama İkonu",
+                    tint = if (isContainerFocused) Color(0xFF8B5CF6) else Color.Gray,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = value.ifEmpty { placeholderText },
+                    color = if (value.isEmpty()) Color.Gray else Color.White,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isContainerFocused && value.isEmpty()) {
+                    Text(
+                        text = "OK • Ara",
+                        color = Color(0xFF8B5CF6),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                }
+                if (value.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onValueChange("") },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Temizle",
+                            tint = Color.Gray,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = { Text(placeholderText, fontSize = 12.sp, color = Color.Gray) },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    tint = if (isEditingOnTv) Color(0xFF8B5CF6) else Color.Gray,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            trailingIcon = if (value.isNotEmpty()) {
+                {
+                    IconButton(
+                        onClick = { onValueChange("") },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Temizle",
+                            tint = Color.Gray,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            } else null,
+            singleLine = true,
+            shape = shape,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = {
+                    onSearchSubmit?.invoke()
+                    if (isTv) exitTvEditing(moveDirection = FocusDirection.Down, customMove = onMoveDown)
+                    else keyboardController?.hide()
+                },
+                onDone = {
+                    onSearchSubmit?.invoke()
+                    if (isTv) exitTvEditing(moveDirection = FocusDirection.Down, customMove = onMoveDown)
+                    else keyboardController?.hide()
+                }
+            ),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color(0xFF8B5CF6),
+                unfocusedBorderColor = Color(0xFF2E2E3E),
+                focusedContainerColor = Color(0xFF14141E),
+                unfocusedContainerColor = Color(0xFF14141E),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White
+            ),
+            modifier = modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .focusRequester(inputFocusRequester)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        when (keyEvent.key) {
+                            Key.Back, Key.Escape -> {
+                                if (isTv) {
+                                    exitTvEditing(moveDirection = null)
+                                    true
+                                } else false
+                            }
+                            Key.DirectionDown -> {
+                                if (isTv) {
+                                    exitTvEditing(moveDirection = FocusDirection.Down, customMove = onMoveDown)
+                                    true
+                                } else false
+                            }
+                            Key.DirectionUp -> {
+                                if (isTv) {
+                                    exitTvEditing(moveDirection = FocusDirection.Up, customMove = onMoveUp)
+                                    true
+                                } else false
+                            }
+                            Key.Enter, Key.NumPadEnter -> {
+                                if (isTv) {
+                                    onSearchSubmit?.invoke()
+                                    exitTvEditing(moveDirection = FocusDirection.Down, customMove = onMoveDown)
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    } else false
+                }
+        )
     }
 }
 

@@ -268,7 +268,6 @@ fun FalconTopHeaderBar(
                                             when (keyEvent.key) {
                                                 Key.DirectionDown -> {
                                                     onMoveDownToContent?.invoke() ?: focusManager.moveFocus(FocusDirection.Down)
-                                                    true
                                                 }
                                                 Key.DirectionLeft -> {
                                                     menuButtonFocusRequester.safeRequestFocus()
@@ -933,11 +932,13 @@ fun HomeShowcaseFeed(
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
     onItemFocused: (FocusRequester) -> Unit = {},
     onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
+    onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
     onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
+    val focusManager = LocalFocusManager.current
     val feedListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -968,6 +969,21 @@ fun HomeShowcaseFeed(
 
     var lastFocusedRequester by remember { mutableStateOf<FocusRequester?>(null) }
 
+    fun focusContentFromTop(): Boolean {
+        return when {
+            heroPlayFocusRequester.safeRequestFocus() -> true
+            showContinueWatchingSection && continueWatchingItems.isNotEmpty() && continueFocusRequester.safeRequestFocus() -> true
+            featuredMovies.isNotEmpty() && moviesFirstFocusRequester.safeRequestFocus() -> true
+            moviesSeeAllFocusRequester.safeRequestFocus() -> true
+            featuredSeries.isNotEmpty() && seriesFirstFocusRequester.safeRequestFocus() -> true
+            seriesSeeAllFocusRequester.safeRequestFocus() -> true
+            liveTvChannels.isNotEmpty() && liveTvFirstFocusRequester.safeRequestFocus() -> true
+            orderedPlatforms.isNotEmpty() && platformsChipFocusRequester.safeRequestFocus() -> true
+            hasActiveProviderSection && providerFirstFocusRequester.safeRequestFocus() -> true
+            else -> false
+        }
+    }
+
     fun restoreFocusToBottomOrContent(): Boolean {
         if (lastFocusedRequester != null && lastFocusedRequester!!.safeRequestFocus()) return true
         return when {
@@ -984,23 +1000,28 @@ fun HomeShowcaseFeed(
     }
 
     LaunchedEffect(Unit) {
+        onRegisterRestoreFocusTop?.invoke { focusContentFromTop() }
         onRegisterRestoreFocus?.invoke { restoreFocusToBottomOrContent() }
     }
 
     fun scrollAndFocusSection(
         targetIndex: Int,
         primaryRequester: FocusRequester,
-        fallbackRequester: FocusRequester? = null
+        fallbackRequester: FocusRequester? = null,
+        directionIsDown: Boolean = true
     ): Boolean {
         if (!isTv || targetIndex < 0) return false
         lastFocusedRequester = primaryRequester
         onItemFocused(primaryRequester)
         scope.launch {
             runCatching { feedListState.scrollToItem(targetIndex) }
-            repeat(10) { attempt ->
-                delay(if (attempt == 0) 35L else 45L)
+            repeat(12) { attempt ->
+                delay(if (attempt == 0) 30L else 40L)
                 if (primaryRequester.safeRequestFocus()) return@launch
                 if (fallbackRequester != null && fallbackRequester.safeRequestFocus()) return@launch
+            }
+            runCatching {
+                focusManager.moveFocus(if (directionIsDown) FocusDirection.Down else FocusDirection.Up)
             }
         }
         return true

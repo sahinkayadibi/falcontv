@@ -285,10 +285,22 @@ fun HomeScreen(
     val myListPosterFocusRequester = remember { FocusRequester() }
     val bottomNavFocusRequester = remember { FocusRequester() }
     var lastFocusedContentRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var restoreTabContentFocusTop by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var restoreTabContentFocus by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var isMenuButtonFocused by remember { mutableStateOf(false) }
     var isSearchFieldFocused by remember { mutableStateOf(false) }
     var wasDrawerOpen by remember { mutableStateOf(false) }
+
+    fun focusTopContent(): Boolean {
+        if (isMyListView) {
+            if (activeContentFocusRequester.safeRequestFocus()) return true
+            if (myListCategoryFocusRequester.safeRequestFocus()) return true
+            if (myListPosterFocusRequester.safeRequestFocus()) return true
+        }
+        if (restoreTabContentFocusTop?.invoke() == true) return true
+        if (activeContentFocusRequester.safeRequestFocus()) return true
+        return focusManager.moveFocus(FocusDirection.Down)
+    }
 
     fun focusActiveMiddleContent(): Boolean {
         if (lastFocusedContentRequester != null && lastFocusedContentRequester!!.safeRequestFocus()) return true
@@ -896,7 +908,7 @@ fun HomeScreen(
                     menuButtonFocusRequester = menuButtonFocusRequester,
                     onMenuFocusChanged = { isMenuButtonFocused = it },
                     onSearchFocusChanged = { isSearchFieldFocused = it },
-                    onMoveDownToContent = { focusActiveMiddleContent() }
+                    onMoveDownToContent = { focusTopContent() }
                 )
             },
             bottomBar = {
@@ -1077,8 +1089,11 @@ fun HomeScreen(
                                                 if (activeMyListSection == MyListSection.DOWNLOADS) {
                                                     false
                                                 } else {
-                                                    myListCategoryFocusRequester.safeRequestFocus()
-                                                    true
+                                                    if (myListCategoryFocusRequester.safeRequestFocus()) {
+                                                        true
+                                                    } else {
+                                                        myListPosterFocusRequester.safeRequestFocus()
+                                                    }
                                                 }
                                             }
                                             else -> false
@@ -1356,6 +1371,7 @@ fun HomeScreen(
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
