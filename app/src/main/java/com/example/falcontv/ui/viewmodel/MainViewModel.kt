@@ -2796,6 +2796,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
+                val doc = org.jsoup.Jsoup.parse(html)
+                if (com.example.falcontv.data.scraper.CloudflarePageInspector.isChallengePage(doc.title(), doc.body().text(), html)) {
+                    _catalogState.value = CatalogUiState.Error("Site şu anda bot koruması (Cloudflare vb.) altında olduğu için AI onarımı boşa istek atmamak adına iptal edildi. Lütfen sayfayı yenileyin.")
+                    return@launch
+                }
+
                 // 2. Identify broken selectors
                 val broken = mapOf(
                     "catalog_card" to dynRepo.getSelector(provider.name, "catalog_card", "article, .movie-card, .item, .poster-item, .card"),
@@ -3144,7 +3150,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                                     episodeCode = "S" + season.seasonNumber + " B" + episode.episodeNumber,
                                                     duration = episode.runtime?.let { it.toString() + " dk" } ?: "",
                                                     airDate = episode.airDate.orEmpty().take(4),
-                                                    thumbnailUrl = episode.fullStillUrl.ifBlank { posterUrl }
+                                                    thumbnailUrl = episode.fullStillUrl.ifBlank { posterUrl },
+                                                    voteAverage = episode.voteAverage ?: 0.0
                                                 )
                                             }
                                     }

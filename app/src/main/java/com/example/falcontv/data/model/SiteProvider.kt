@@ -75,5 +75,6 @@ data class Episode(
     val episodeCode: String = "",
     val duration: String = "2s 42dk",
     val airDate: String = "2024",
-    val thumbnailUrl: String = ""
+    val thumbnailUrl: String = "",
+    val voteAverage: Double = 0.0
 )

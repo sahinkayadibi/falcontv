@@ -83,6 +83,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -2115,57 +2117,6 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val activeSourceLabel = mediaItem.category.ifBlank {
-                            mediaItem.sourceOptions.firstOrNull { it.id == mediaItem.activeSourceId }
-                                ?.providerName
-                                .orEmpty()
-                                .ifBlank { "Kaynak Seç" }
-                        }
-                        val sourceCount = mediaItem.sourceOptions.size
-                        val providerCount = mediaItem.sourceOptions
-                            .map { it.providerName }
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .size
-                        val countBadge = when {
-                            providerCount > 1 -> " • $providerCount site"
-                            sourceCount > 1 -> " • $sourceCount kaynak"
-                            else -> ""
-                        }
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primary.copy(
-                                alpha = if (sourceCount > 1) 0.26f else 0.16f
-                            ),
-                            modifier = Modifier
-                                .tvFocusHighlight(shape = RoundedCornerShape(50), scaleOnFocus = 1.04f)
-                                .clickable {
-                                    activeModal = PlayerSettingsModal.SOURCE
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "$activeSourceLabel$countBadge",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Kaynak Seç",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
                     }
                     if (!isTv) {
                         IconButton(
@@ -2531,7 +2482,25 @@ fun VideoPlayerScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                     }
 
-                    // Feature Action Chips: Live TV Prev/Next Channel + Audio/Language, Subtitles, Quality, Speed
+                    val activeSourceLabel = mediaItem.category.ifBlank {
+                        mediaItem.sourceOptions.firstOrNull { it.id == mediaItem.activeSourceId }
+                            ?.providerName
+                            .orEmpty()
+                            .ifBlank { "Kaynak Seç" }
+                    }
+                    val sourceCount = mediaItem.sourceOptions.size
+                    val providerCount = mediaItem.sourceOptions
+                        .map { it.providerName }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .size
+                    val countBadge = when {
+                        providerCount > 1 -> " • $providerCount site"
+                        sourceCount > 1 -> " • $sourceCount kaynak"
+                        else -> ""
+                    }
+
+                    // Feature Action Chips: Live TV Prev/Next Channel + Source, Audio/Language, Subtitles, Quality, Speed
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2540,6 +2509,12 @@ fun VideoPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        PlayerActionPill(
+                            icon = Icons.Default.Link,
+                            label = "$activeSourceLabel$countBadge",
+                            highlighted = sourceCount > 1,
+                            onClick = { activeModal = PlayerSettingsModal.SOURCE }
+                        )
                         if (hasAdjacentLiveChannels) {
                             PlayerActionPill(
                                 icon = Icons.Default.SkipPrevious,
@@ -2620,7 +2595,8 @@ fun VideoPlayerScreen(
                         top = if (isTv) 64.dp else 58.dp,
                         bottom = if (isTv) 76.dp else 72.dp
                     )
-                    .width(if (isTv) 304.dp else 264.dp)
+                    .width(if (isTv) 344.dp else 304.dp)
+                    .fillMaxHeight()
             } else {
                 Modifier
                     .align(Alignment.BottomStart)
@@ -2637,7 +2613,8 @@ fun VideoPlayerScreen(
                 PausedContentSideCard(
                     info = pausedContentInfo,
                     isTv = isTv,
-                    isCompactHorizontal = !isWidePausedLayout
+                    isCompactHorizontal = !isWidePausedLayout,
+                    modifier = if (isWidePausedLayout) Modifier.fillMaxHeight() else Modifier
                 )
             }
         }
@@ -4533,18 +4510,32 @@ private fun LiveTvPlayerChannelRow(
 private fun PausedContentSideCard(
     info: PlayerPausedContentInfo,
     isTv: Boolean,
-    isCompactHorizontal: Boolean
+    isCompactHorizontal: Boolean,
+    modifier: Modifier = Modifier
 ) {
     Surface(
+        modifier = modifier,
         shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF0A0E1A).copy(alpha = 0.78f),
+        color = Color(0xFF0A0E1A).copy(alpha = 0.58f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
     ) {
-        Column(
-            modifier = Modifier.padding(if (isTv) 14.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Top row: Poster thumbnail + Title / Episode / Metadata badges
+        Box {
+            if (info.posterUrl.isNotBlank()) {
+                AsyncImage(
+                    model = info.posterUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .blur(48.dp)
+                        .alpha(0.4f)
+                )
+            }
+            Column(
+                modifier = Modifier.padding(if (isTv) 14.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Top row: Poster thumbnail + Title / Episode / Metadata badges
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -4663,10 +4654,11 @@ private fun PausedContentSideCard(
                     color = Color.White.copy(alpha = 0.84f),
                     fontSize = if (isTv) 12.sp else 11.sp,
                     lineHeight = if (isTv) 17.sp else 15.sp,
-                    maxLines = if (isCompactHorizontal) 2 else if (isTv) 5 else 4,
+                    maxLines = if (isCompactHorizontal) 2 else 14,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
         }
     }
 }

@@ -163,7 +163,8 @@ data class TmdbTvEpisode(
     @SerializedName("still_path") val stillPath: String?,
     @SerializedName("air_date") val airDate: String?,
     @SerializedName("episode_number") val episodeNumber: Int,
-    @SerializedName("runtime") val runtime: Int?
+    @SerializedName("runtime") val runtime: Int?,
+    @SerializedName("vote_average") val voteAverage: Double?
 ) {
     val fullStillUrl: String
         get() = stillPath?.let { "https://image.tmdb.org/t/p/w500$it" }.orEmpty()

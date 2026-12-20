@@ -74,7 +74,15 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.Locale
 import coil.compose.AsyncImage
+import coil.ImageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import android.graphics.drawable.BitmapDrawable
+import androidx.palette.graphics.Palette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.falcontv.data.model.CastMember
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
@@ -155,6 +163,40 @@ fun ContentDetailScreen(
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
 
+    var dynamicDarkColor by remember(detail.posterUrl, detail.backdropUrl) { mutableStateOf<Color?>(null) }
+    var dynamicAccentColor by remember(detail.posterUrl, detail.backdropUrl) { mutableStateOf<Color?>(null) }
+
+    LaunchedEffect(detail.posterUrl, detail.backdropUrl) {
+        val imageUrl = detail.backdropUrl.ifBlank { detail.posterUrl }
+        if (imageUrl.isNotBlank()) {
+            withContext(Dispatchers.Default) {
+                try {
+                    val loader = ImageLoader(context)
+                    val request = ImageRequest.Builder(context)
+                        .data(imageUrl)
+                        .size(200, 200)
+                        .allowHardware(false)
+                        .build()
+                    val result = (loader.execute(request) as? SuccessResult)?.drawable
+                    val bitmap = (result as? BitmapDrawable)?.bitmap
+                    if (bitmap != null) {
+                        val palette = Palette.from(bitmap).generate()
+                        val darkSwatch = palette.darkMutedSwatch ?: palette.darkVibrantSwatch ?: palette.dominantSwatch
+                        val accentSwatch = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.mutedSwatch
+
+                        darkSwatch?.let { dynamicDarkColor = Color(it.rgb) }
+                        accentSwatch?.let { dynamicAccentColor = Color(it.rgb) }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    val themeBackgroundColor = dynamicDarkColor ?: Color(0xFF0A0A0F)
+    val themeAccentColor = dynamicAccentColor ?: Color(0xFF8B5CF6)
+
     val sectionTabs = if (isSeries) {
         listOf("Bölümler", "Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
     } else {
@@ -190,7 +232,7 @@ fun ContentDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0A0F))
+            .background(themeBackgroundColor)
     ) {
         LazyColumn(
             modifier = Modifier
@@ -223,8 +265,8 @@ fun ContentDetailScreen(
                                     colors = listOf(
                                         Color.Black.copy(alpha = 0.2f),
                                         Color.Black.copy(alpha = 0.5f),
-                                        Color(0xFF0A0A0F).copy(alpha = 0.95f),
-                                        Color(0xFF0A0A0F)
+                                        themeBackgroundColor.copy(alpha = 0.95f),
+                                        themeBackgroundColor
                                     )
                                 )
                             )
@@ -957,6 +999,18 @@ fun ContentDetailScreen(
                             }
                         }
                     }
+                }
+
+                item {
+                    val currentSeasonEpisodes = episodesBySeason[selectedSeason] ?: emptyList()
+                    EpisodeRatingMap(
+                        episodes = currentSeasonEpisodes,
+                        selectedSeason = selectedSeason,
+                        onSeasonSelected = { selectedSeason = it },
+                        allSeasons = episodesBySeason.keys.toList(),
+                        onPlayEpisode = onPlayEpisode,
+                        accentColor = themeAccentColor
+                    )
                 }
             }
 
@@ -1921,6 +1975,266 @@ fun DetailTableRow(label: String, value: String) {
     ) {
         Text(label, color = Color(0xFFB0B0B0), fontSize = 14.sp)
         Text(value, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun EpisodeRatingMap(
+    episodes: List<Episode>,
+    selectedSeason: Int,
+    onSeasonSelected: (Int) -> Unit,
+    allSeasons: List<Int>,
+    onPlayEpisode: (Episode) -> Unit,
+    accentColor: Color
+) {
+    val ratedEpisodes = remember(episodes) { episodes.filter { it.voteAverage > 0.0 } }
+    if (ratedEpisodes.isEmpty()) return
+
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+
+    val seasonAvg = remember(ratedEpisodes) {
+        if (ratedEpisodes.isNotEmpty()) ratedEpisodes.map { it.voteAverage }.average() else 0.0
+    }
+
+    val bestEpisode = remember(ratedEpisodes) { ratedEpisodes.maxByOrNull { it.voteAverage } }
+    val worstEpisode = remember(ratedEpisodes) { ratedEpisodes.minByOrNull { it.voteAverage } }
+
+    var selectedPreviewEpisode by remember(selectedSeason) { mutableStateOf<Episode?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .background(Color(0xFF14141E).copy(alpha = 0.85f), shape = RoundedCornerShape(16.dp))
+            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)), shape = RoundedCornerShape(16.dp))
+            .padding(16.dp)
+    ) {
+        // Header Row: Title & Avg Summary
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Derecelendirme Haritası",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFFFBBF24).copy(alpha = 0.15f),
+                border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.3f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = null,
+                        tint = Color(0xFFFBBF24),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Ortalama ${String.format(Locale.US, "%.1f", seasonAvg)} • ${ratedEpisodes.size} bölüm derecelendirildi",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFBBF24)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Season Selector Chips if multiple seasons
+        if (allSeasons.size > 1) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 12.dp)
+            ) {
+                items(allSeasons) { season ->
+                    val isSelected = season == selectedSeason
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) accentColor else Color(0xFF232334),
+                        modifier = Modifier
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.05f)
+                            .clickable { onSeasonSelected(season) }
+                    ) {
+                        Text(
+                            text = "$season. Sezon",
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) Color.White else Color.LightGray,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Episode Rating Grid (10 items per row)
+        val chunkedEpisodes = remember(episodes) { episodes.chunked(10) }
+        chunkedEpisodes.forEach { rowEpisodes ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(vertical = 3.dp)
+            ) {
+                rowEpisodes.forEach { ep ->
+                    val rating = ep.voteAverage
+                    val boxColor = when {
+                        rating >= 9.0 -> Color(0xFF1E7E34) // Dark Green
+                        rating >= 8.0 -> Color(0xFF4CAF50) // Light Green
+                        rating >= 7.0 -> Color(0xFFFBC02D) // Yellow
+                        rating >= 6.0 -> Color(0xFFE65100) // Orange
+                        rating > 0.0 -> Color(0xFFD32F2F)  // Red
+                        else -> Color(0xFF333344)           // Unrated fallback
+                    }
+
+                    val isSelected = selectedPreviewEpisode == ep
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = boxColor,
+                        border = if (isSelected) BorderStroke(2.dp, Color.White) else null,
+                        modifier = Modifier
+                            .size(if (isTv) 38.dp else 34.dp)
+                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.15f)
+                            .clickable {
+                                selectedPreviewEpisode = if (selectedPreviewEpisode == ep) null else ep
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (rating > 0.0) String.format(Locale.US, "%.1f", rating) else "-",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (rating >= 7.0 && rating < 8.0) Color.Black else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Selected Episode Preview Card (If focused/clicked)
+        selectedPreviewEpisode?.let { ep ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF1E1E2C),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${ep.episodeCode} • ${ep.title}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        if (ep.duration.isNotBlank()) {
+                            Text(
+                                text = "Süre: ${ep.duration}",
+                                fontSize = 11.sp,
+                                color = Color.Gray
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accentColor,
+                        modifier = Modifier
+                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.05f)
+                            .clickable { onPlayEpisode(ep) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Text("İzle", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Color Scale Legend
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RatingLegendItem("9.0+", Color(0xFF1E7E34))
+            RatingLegendItem("8.0-8.9", Color(0xFF4CAF50))
+            RatingLegendItem("7.0-7.9", Color(0xFFFBC02D))
+            RatingLegendItem("6.0-6.9", Color(0xFFE65100))
+            RatingLegendItem("< 6.0", Color(0xFFD32F2F))
+        }
+
+        // Highest & Lowest Badges Summary
+        if (bestEpisode != null || worstEpisode != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                bestEpisode?.let { ep ->
+                    Text(
+                        text = "🏆 En iyi: ${ep.episodeCode} (${String.format(Locale.US, "%.1f", ep.voteAverage)})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF4CAF50)
+                    )
+                }
+                worstEpisode?.let { ep ->
+                    Text(
+                        text = "🔻 En düşük: ${ep.episodeCode} (${String.format(Locale.US, "%.1f", ep.voteAverage)})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFEF4444)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RatingLegendItem(label: String, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = Color.Gray,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
