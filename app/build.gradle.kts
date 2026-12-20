@@ -142,7 +142,6 @@ dependencies {
 
     // Image loading
     implementation(libs.coil.compose)
-    implementation("androidx.palette:palette-ktx:1.0.0")
 
     // Security & AI
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

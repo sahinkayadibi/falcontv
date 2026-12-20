@@ -88,7 +88,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.palette.graphics.Palette
 import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -857,22 +856,16 @@ fun applyFastSoftwareBlur(source: Bitmap, radius: Int = 14): Bitmap {
     return bitmap
 }
 
-data class DynamicBackgroundResult(
-    val darkColor: Color = Color(0xFF0E0E10),
-    val accentColor: Color? = null,
-    val blurredImageBitmap: ImageBitmap? = null
-)
-
 @Composable
-fun rememberDynamicBackgroundState(
+fun rememberFadedPosterBitmap(
     imageUrl: String,
     context: Context = LocalContext.current
-): DynamicBackgroundResult {
-    var result by remember(imageUrl) { mutableStateOf(DynamicBackgroundResult()) }
+): ImageBitmap? {
+    var blurredImageBitmap by remember(imageUrl) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(imageUrl) {
         if (imageUrl.isBlank()) {
-            result = DynamicBackgroundResult()
+            blurredImageBitmap = null
             return@LaunchedEffect
         }
         withContext(Dispatchers.Default) {
@@ -887,57 +880,43 @@ fun rememberDynamicBackgroundState(
                 val bitmap = (drawable as? BitmapDrawable)?.bitmap
 
                 if (bitmap != null && !bitmap.isRecycled) {
-                    val palette = Palette.from(bitmap).generate()
-                    val darkSwatch = palette.darkMutedSwatch ?: palette.darkVibrantSwatch
-                    val extractedDarkColor = darkSwatch?.let { Color(it.rgb) } ?: Color(0xFF0E0E10)
-                    val accentSwatch = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.mutedSwatch
-                    val extractedAccentColor = accentSwatch?.let { Color(it.rgb) }
-
-                    val blurredBitmap = applyFastSoftwareBlur(bitmap, radius = 14)
-                    val imageBitmap = blurredBitmap.asImageBitmap()
-
-                    result = DynamicBackgroundResult(
-                        darkColor = extractedDarkColor,
-                        accentColor = extractedAccentColor,
-                        blurredImageBitmap = imageBitmap
-                    )
+                    val blurredBitmap = applyFastSoftwareBlur(bitmap, radius = 12)
+                    blurredImageBitmap = blurredBitmap.asImageBitmap()
                 } else {
-                    result = DynamicBackgroundResult()
+                    blurredImageBitmap = null
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
-                result = DynamicBackgroundResult()
+                blurredImageBitmap = null
             }
         }
     }
 
-    return result
+    return blurredImageBitmap
 }
 
 /**
  * Fire TV Stick (Android 9/11 - API 28-30) uyumlu, Modifier.blur() veya RenderEffect KULLANMADAN
- * Coil ile küçültülmüş (downsample) Bitmap üzerinde yazılım tabanlı blur ve AndroidX Palette API
- * ile koyu baskın renk çıkaran çok duraklı dikey gradyanlı (scrim) dinamik arka plan katmanı.
+ * Coil ile küçültülmüş (downsample) Bitmap üzerinde yazılım tabanlı hafif blur ve
+ * yalnızca nötr siyah/koyu füme yarı saydam dikey karartma katmanı (scrim) içeren soluk poster arka planı.
  */
 @Composable
-fun DynamicBlurredBackground(
+fun FadedPosterBackground(
     imageUrl: String,
     modifier: Modifier = Modifier,
-    fallbackColor: Color = Color(0xFF0E0E10),
+    backgroundColor: Color = Color(0xFF0E0E10),
     content: @Composable () -> Unit = {}
 ) {
-    val bgState = rememberDynamicBackgroundState(imageUrl = imageUrl)
-    val darkThemeColor = bgState.darkColor
+    val blurredImageBitmap = rememberFadedPosterBitmap(imageUrl = imageUrl)
 
-    // Çok duraklı dikey gradyan (scrim):
-    // üstte hafif koyu saydam (%25–%40) -> ortada yoğunlaşan (%75–%85) -> alt kısımlarda tamamen çıkarılan koyu tema rengi (%100)
-    val scrimBrush = remember(darkThemeColor) {
+    // Nötr siyah / koyu füme dikey karartma katmanı (renkli gradyan YOK):
+    // üstte hafif şeffaf siyah (%45) -> aşağı indikçe uygulamanın orijinal koyu arka plan rengine (%100) erir
+    val neutralScrimBrush = remember(backgroundColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to darkThemeColor.copy(alpha = 0.30f),
-                0.40f to darkThemeColor.copy(alpha = 0.55f),
-                0.72f to darkThemeColor.copy(alpha = 0.82f),
-                1.0f to darkThemeColor
+                0.0f to Color.Black.copy(alpha = 0.45f),
+                0.40f to Color.Black.copy(alpha = 0.65f),
+                0.75f to backgroundColor.copy(alpha = 0.90f),
+                1.0f to backgroundColor
             )
         )
     }
@@ -945,13 +924,14 @@ fun DynamicBlurredBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(darkThemeColor)
+            .background(backgroundColor)
     ) {
-        if (bgState.blurredImageBitmap != null) {
+        if (blurredImageBitmap != null) {
             Image(
-                bitmap = bgState.blurredImageBitmap,
+                bitmap = blurredImageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alpha = 0.30f,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -959,7 +939,7 @@ fun DynamicBlurredBackground(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(scrimBrush)
+                .background(neutralScrimBrush)
         )
 
         content()

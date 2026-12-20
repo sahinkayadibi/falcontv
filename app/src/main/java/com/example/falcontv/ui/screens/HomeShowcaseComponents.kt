@@ -1006,14 +1006,6 @@ fun HomeShowcaseFeed(
         return true
     }
 
-    val activeHeroImageUrl = remember(heroItems) {
-        heroItems.firstOrNull()?.let { it.backdropUrl.ifBlank { it.posterUrl } }.orEmpty()
-    }
-
-    DynamicBlurredBackground(
-        imageUrl = activeHeroImageUrl,
-        modifier = Modifier.fillMaxSize()
-    ) {
         LazyColumn(
             state = feedListState,
             modifier = Modifier.fillMaxSize(),
@@ -1535,7 +1527,6 @@ fun HomeShowcaseFeed(
             }
         }
     }
-}
 }
 
 @Composable

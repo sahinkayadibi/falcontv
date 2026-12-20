@@ -80,7 +80,6 @@ import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import android.graphics.drawable.BitmapDrawable
-import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.falcontv.data.model.CastMember
@@ -166,9 +165,8 @@ fun ContentDetailScreen(
     val detailImageUrl = remember(detail.posterUrl, detail.backdropUrl) {
         detail.backdropUrl.ifBlank { detail.posterUrl }
     }
-    val bgState = rememberDynamicBackgroundState(detailImageUrl)
-    val themeBackgroundColor = bgState.darkColor
-    val themeAccentColor = bgState.accentColor ?: Color(0xFF8B5CF6)
+    val themeBackgroundColor = Color(0xFF0E0E10)
+    val themeAccentColor = Color(0xFF8B5CF6)
 
     val sectionTabs = if (isSeries) {
         listOf("Bölümler", "Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
@@ -202,9 +200,9 @@ fun ContentDetailScreen(
         mutableIntStateOf(initialSeason)
     }
 
-    DynamicBlurredBackground(
+    FadedPosterBackground(
         imageUrl = detailImageUrl,
-        fallbackColor = themeBackgroundColor,
+        backgroundColor = themeBackgroundColor,
         modifier = Modifier.fillMaxSize()
     ) {
         LazyColumn(
@@ -236,8 +234,8 @@ fun ContentDetailScreen(
                             .background(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
-                                        0.0f to themeBackgroundColor.copy(alpha = 0.30f),
-                                        0.40f to themeBackgroundColor.copy(alpha = 0.55f),
+                                        0.0f to Color.Black.copy(alpha = 0.30f),
+                                        0.40f to Color.Black.copy(alpha = 0.55f),
                                         0.72f to themeBackgroundColor.copy(alpha = 0.82f),
                                         1.0f to themeBackgroundColor
                                     )
