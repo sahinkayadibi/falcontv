@@ -281,14 +281,28 @@ fun HomeScreen(
     val drawerFirstItemFocusRequester = remember { FocusRequester() }
     val menuButtonFocusRequester = remember { FocusRequester() }
     val activeContentFocusRequester = remember { FocusRequester() }
+    val myListCategoryFocusRequester = remember { FocusRequester() }
+    val myListPosterFocusRequester = remember { FocusRequester() }
     val bottomNavFocusRequester = remember { FocusRequester() }
+    var lastFocusedContentRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var restoreTabContentFocus by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var isMenuButtonFocused by remember { mutableStateOf(false) }
     var isSearchFieldFocused by remember { mutableStateOf(false) }
     var wasDrawerOpen by remember { mutableStateOf(false) }
 
     fun focusActiveMiddleContent(): Boolean {
+        if (lastFocusedContentRequester != null && lastFocusedContentRequester!!.safeRequestFocus()) return true
+        if (isMyListView) {
+            if (myListPosterFocusRequester.safeRequestFocus()) return true
+            if (myListCategoryFocusRequester.safeRequestFocus()) return true
+        }
+        if (restoreTabContentFocus?.invoke() == true) return true
         if (activeContentFocusRequester.safeRequestFocus()) return true
-        return focusManager.moveFocus(FocusDirection.Down)
+        return focusManager.moveFocus(FocusDirection.Up)
+    }
+
+    LaunchedEffect(activeBottomTab, isMyListView, searchQuery) {
+        lastFocusedContentRequester = null
     }
 
     // TV'de ilk açılışta veya alt sekme değiştiğinde odağı otomatik olarak orta içeriğe ver
@@ -1053,8 +1067,22 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
                                 .onPreviewKeyEvent { ev ->
-                                    if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
-                                        menuButtonFocusRequester.safeRequestFocus()
+                                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                                        when (ev.key) {
+                                            Key.DirectionUp -> {
+                                                menuButtonFocusRequester.safeRequestFocus()
+                                                true
+                                            }
+                                            Key.DirectionDown -> {
+                                                if (activeMyListSection == MyListSection.DOWNLOADS) {
+                                                    false
+                                                } else {
+                                                    myListCategoryFocusRequester.safeRequestFocus()
+                                                    true
+                                                }
+                                            }
+                                            else -> false
+                                        }
                                     } else {
                                         false
                                     }
@@ -1219,6 +1247,8 @@ fun HomeScreen(
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
                             contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
                             onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1238,6 +1268,8 @@ fun HomeScreen(
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
                             contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
                             onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1265,6 +1297,8 @@ fun HomeScreen(
                             onMoveChannel = { fromId, toId -> viewModel.moveLiveTvChannel(fromId, toId) },
                             onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) },
                             contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
                             onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1284,6 +1318,8 @@ fun HomeScreen(
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
                             contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
                             onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1318,6 +1354,8 @@ fun HomeScreen(
                             onToggleFavorite = onToggleFavorite,
                             onOpenProviderManager = onOpenProviderManager,
                             contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
                             onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1433,15 +1471,19 @@ fun HomeScreen(
                             }
 
                             // DYNAMICALLY EXTRACT ALL UNIQUE CATEGORIES / FOLDERS FROM CURRENT TAB ITEMS
-                            val dynamicCategories = remember(mainTabItems, activeMainTab) {
-                                val cats = if (activeMainTab == "Listem") {
-                                    mutableListOf("Tümü")
+                            val dynamicCategories = remember(mainTabItems, activeMainTab, isMyListView) {
+                                if (isMyListView) {
+                                    listOf("Tümü", "Film", "Dizi")
                                 } else {
-                                    mutableListOf("Tümü", "❤️ Listem")
+                                    val cats = if (activeMainTab == "Listem") {
+                                        mutableListOf("Tümü")
+                                    } else {
+                                        mutableListOf("Tümü", "❤️ Listem")
+                                    }
+                                    val uniqueCats = mainTabItems.map { it.category.ifBlank { "Genel" } }.distinct()
+                                    cats.addAll(uniqueCats)
+                                    cats
                                 }
-                                val uniqueCats = mainTabItems.map { it.category.ifBlank { "Genel" } }.distinct()
-                                cats.addAll(uniqueCats)
-                                cats
                             }
 
                             val effectiveSelectedCategory = if (selectedCategory in dynamicCategories) {
@@ -1451,15 +1493,35 @@ fun HomeScreen(
                             }
 
                             // Category Pills Row
-                            if (!isMyListView || dynamicCategories.size > 1) {
+                            if (isMyListView || dynamicCategories.size > 1) {
                                 LazyRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
+                                        .padding(vertical = 4.dp)
+                                        .onPreviewKeyEvent { ev ->
+                                            if (isTv && isMyListView && ev.type == KeyEventType.KeyDown) {
+                                                when (ev.key) {
+                                                    Key.DirectionUp -> {
+                                                        activeContentFocusRequester.safeRequestFocus()
+                                                        true
+                                                    }
+                                                    Key.DirectionDown -> {
+                                                        if (myListPosterFocusRequester.safeRequestFocus()) {
+                                                            true
+                                                        } else {
+                                                            bottomNavFocusRequester.safeRequestFocus()
+                                                        }
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else {
+                                                false
+                                            }
+                                        },
                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    items(dynamicCategories) { cat ->
+                                    itemsIndexed(dynamicCategories) { idx, cat ->
                                         val isSelected = (cat == effectiveSelectedCategory && activeFolder == null)
                                         FilterChip(
                                             selected = isSelected,
@@ -1480,7 +1542,13 @@ fun HomeScreen(
                                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
                                                 selectedLabelColor = Color.White
                                             ),
-                                            shape = RoundedCornerShape(20.dp)
+                                            shape = RoundedCornerShape(20.dp),
+                                            modifier = Modifier
+                                                .then(
+                                                    if (isMyListView && idx == 0) Modifier.focusRequester(myListCategoryFocusRequester)
+                                                    else Modifier
+                                                )
+                                                .tvFocusHighlight(shape = RoundedCornerShape(20.dp))
                                         )
                                     }
                                 }
@@ -1497,28 +1565,54 @@ fun HomeScreen(
                                 isRemoteSearchResult,
                                 isMyListView
                             ) {
-                                val matched = mainTabItems.filter { item ->
-                                    val currentCat = item.category.ifBlank { "Genel" }
-                                    val matchesFolder = if (activeFolder != null) currentCat.equals(activeFolder, ignoreCase = true)
-                                    else if (effectiveSelectedCategory == "Tümü" || effectiveSelectedCategory == "❤️ Listem") true
-                                    else currentCat.equals(effectiveSelectedCategory, ignoreCase = true)
+                                if (isMyListView) {
+                                    mainTabItems.filter { item ->
+                                        val catLower = item.category.lowercase()
+                                        val urlLower = item.detailUrl.lowercase()
+                                        val isSeries = catLower.contains("dizi") || catLower.contains("series") || catLower.contains("sezon") || catLower.contains("bölüm") || urlLower.contains("/dizi/")
+                                        val isMovie = !isSeries && !catLower.contains("tv") && !catLower.contains("canlı")
 
-                                    val matchesSearch = if (normSearch.isBlank() || (isRemoteSearchResult && !isMyListView)) true else {
-                                        ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
-                                        ProviderContentMatcher.normalizeForFilter(currentCat).contains(normSearch)
-                                    }
+                                        val matchesCategory = when (effectiveSelectedCategory) {
+                                            "Film" -> isMovie
+                                            "Dizi" -> isSeries
+                                            else -> true
+                                        }
 
-                                    if (normSearch.isNotBlank() && (!isRemoteSearchResult || isMyListView)) matchesSearch else (matchesFolder && matchesSearch)
-                                }
-                                // Arama veya düz ızgara görünümünde aynı içeriğin birden fazla kategoriden tekrar etmesini önle
-                                if (normSearch.isNotBlank() || activeFolder != null || effectiveSelectedCategory != "Tümü" || activeMainTab != "Tümü") {
-                                    matched.distinctBy { item ->
+                                        val matchesSearch = if (normSearch.isBlank()) true else {
+                                            ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
+                                            ProviderContentMatcher.normalizeForFilter(item.category).contains(normSearch)
+                                        }
+
+                                        matchesCategory && matchesSearch
+                                    }.distinctBy { item ->
                                         item.detailUrl.trim().lowercase().ifBlank {
                                             "${item.title.trim().lowercase()}_${item.category.trim().lowercase()}"
                                         }
                                     }
                                 } else {
-                                    matched
+                                    val matched = mainTabItems.filter { item ->
+                                        val currentCat = item.category.ifBlank { "Genel" }
+                                        val matchesFolder = if (activeFolder != null) currentCat.equals(activeFolder, ignoreCase = true)
+                                        else if (effectiveSelectedCategory == "Tümü" || effectiveSelectedCategory == "❤️ Listem") true
+                                        else currentCat.equals(effectiveSelectedCategory, ignoreCase = true)
+
+                                        val matchesSearch = if (normSearch.isBlank() || (isRemoteSearchResult && !isMyListView)) true else {
+                                            ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
+                                            ProviderContentMatcher.normalizeForFilter(currentCat).contains(normSearch)
+                                        }
+
+                                        if (normSearch.isNotBlank() && (!isRemoteSearchResult || isMyListView)) matchesSearch else (matchesFolder && matchesSearch)
+                                    }
+                                    // Arama veya düz ızgara görünümünde aynı içeriğin birden fazla kategoriden tekrar etmesini önle
+                                    if (normSearch.isNotBlank() || activeFolder != null || effectiveSelectedCategory != "Tümü" || activeMainTab != "Tümü") {
+                                        matched.distinctBy { item ->
+                                            item.detailUrl.trim().lowercase().ifBlank {
+                                                "${item.title.trim().lowercase()}_${item.category.trim().lowercase()}"
+                                            }
+                                        }
+                                    } else {
+                                        matched
+                                    }
                                 }
                             }
 
@@ -1587,7 +1681,7 @@ fun HomeScreen(
                                             }
                                         }
                                     }
-                                } else if (activeMainTab == "Tümü" && searchQuery.isBlank() && effectiveSelectedCategory == "Tümü") {
+                                } else if (!isMyListView && activeMainTab == "Tümü" && searchQuery.isBlank() && effectiveSelectedCategory == "Tümü") {
                                     // NETFLIX STYLE HORIZONTAL ROWS
                                     val groupedItems = remember(filteredItems) {
                                         filteredItems.groupBy { it.category.ifBlank { "Genel" } }
@@ -1755,16 +1849,26 @@ fun HomeScreen(
                                         itemsIndexed(
                                             filteredItems,
                                             key = { idx, item -> "grid_${idx}_${item.detailUrl}_${item.title}" }
-                                        ) { _, item ->
+                                        ) { index, item ->
                                             val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                                             val isTv = activeMainTab == "Canlı TV" || item.category.lowercase().contains("tv") || item.category.lowercase().contains("canlı") || item.category.lowercase().contains("haber") || item.category.lowercase().contains("spor") || item.category.lowercase().contains("belgesel") || item.category.lowercase().contains("çocuk") || item.category.lowercase().contains("ulusal")
+                                            val itemModifier = Modifier
+                                                .then(
+                                                    if (isMyListView && index == 0) Modifier.focusRequester(myListPosterFocusRequester)
+                                                    else Modifier
+                                                )
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        lastFocusedContentRequester = null
+                                                    }
+                                                }
                                             if (isTv) {
                                                 ChannelCard(
                                                     contentItem = item,
                                                     isFavorite = isFav,
                                                     onClick = { onContentItemSelected(item) },
                                                     onToggleFavorite = { onToggleFavorite(item) },
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    modifier = itemModifier.fillMaxWidth()
                                                 )
                                             } else {
                                                 FalconPosterCard(
@@ -1772,7 +1876,7 @@ fun HomeScreen(
                                                     isFavorite = isFav,
                                                     onClick = { onContentItemSelected(item) },
                                                     onToggleFavorite = { onToggleFavorite(item) },
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    modifier = itemModifier.fillMaxWidth()
                                                 )
                                             }
                                         }

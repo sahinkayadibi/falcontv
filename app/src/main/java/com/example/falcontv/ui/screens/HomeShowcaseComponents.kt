@@ -589,17 +589,17 @@ fun HeroMovieCarousel(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Alt Kısım Koyu Gradyan
+                // Alt Kısım Koyu Gradyan (Çok duraklı scrim gradyan)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color.Black.copy(alpha = 0.18f),
-                                    0.38f to Color.Black.copy(alpha = 0.32f),
-                                    0.68f to Color(0xFF0E1016).copy(alpha = 0.86f),
-                                    1.0f to Color(0xFF0B0D12).copy(alpha = 0.97f)
+                                    0.0f to Color.Black.copy(alpha = 0.30f),
+                                    0.40f to Color.Black.copy(alpha = 0.55f),
+                                    0.72f to Color(0xFF0E1016).copy(alpha = 0.82f),
+                                    1.0f to Color(0xFF0E0E10)
                                 )
                             )
                         )
@@ -931,6 +931,8 @@ fun HomeShowcaseFeed(
     onToggleFavorite: (ContentItem) -> Unit,
     onOpenProviderManager: () -> Unit,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onItemFocused: (FocusRequester) -> Unit = {},
+    onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
     onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
@@ -964,12 +966,35 @@ fun HomeShowcaseFeed(
     val platformsPosterFocusRequester = remember { FocusRequester() }
     val providerFirstFocusRequester = remember { FocusRequester() }
 
+    var lastFocusedRequester by remember { mutableStateOf<FocusRequester?>(null) }
+
+    fun restoreFocusToBottomOrContent(): Boolean {
+        if (lastFocusedRequester != null && lastFocusedRequester!!.safeRequestFocus()) return true
+        return when {
+            hasActiveProviderSection && providerFirstFocusRequester.safeRequestFocus() -> true
+            !isHomePlatformLoading && homePlatformItems.isNotEmpty() && platformsPosterFocusRequester.safeRequestFocus() -> true
+            orderedPlatforms.isNotEmpty() && platformsChipFocusRequester.safeRequestFocus() -> true
+            liveTvChannels.isNotEmpty() && liveTvFirstFocusRequester.safeRequestFocus() -> true
+            featuredSeries.isNotEmpty() && seriesFirstFocusRequester.safeRequestFocus() -> true
+            featuredMovies.isNotEmpty() && moviesFirstFocusRequester.safeRequestFocus() -> true
+            showContinueWatchingSection && continueWatchingItems.isNotEmpty() && continueFocusRequester.safeRequestFocus() -> true
+            heroPlayFocusRequester.safeRequestFocus() -> true
+            else -> false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        onRegisterRestoreFocus?.invoke { restoreFocusToBottomOrContent() }
+    }
+
     fun scrollAndFocusSection(
         targetIndex: Int,
         primaryRequester: FocusRequester,
         fallbackRequester: FocusRequester? = null
     ): Boolean {
         if (!isTv || targetIndex < 0) return false
+        lastFocusedRequester = primaryRequester
+        onItemFocused(primaryRequester)
         scope.launch {
             runCatching { feedListState.scrollToItem(targetIndex) }
             repeat(10) { attempt ->
@@ -981,37 +1006,46 @@ fun HomeShowcaseFeed(
         return true
     }
 
-    LazyColumn(
-        state = feedListState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
+    val activeHeroImageUrl = remember(heroItems) {
+        heroItems.firstOrNull()?.let { it.backdropUrl.ifBlank { it.posterUrl } }.orEmpty()
+    }
+
+    DynamicBlurredBackground(
+        imageUrl = activeHeroImageUrl,
+        modifier = Modifier.fillMaxSize()
     ) {
-        // 1. Trend Film Kart Şeridi
-        item(key = "home_hero_carousel") {
-            HeroMovieCarousel(
-                items = heroItems,
-                savedKeySet = savedKeySet,
-                onPlayNow = onPlayHeroNow,
-                onOpenDetails = onOpenHeroDetails,
-                onToggleSave = onToggleSaveHero,
-                playButtonFocusRequester = heroPlayFocusRequester,
-                onMoveUpFromActions = {
-                    onMoveUpToTopBar?.invoke() ?: false
-                },
-                onMoveDownFromActions = {
-                    if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
-                        scrollAndFocusSection(idxContinue, continueFocusRequester)
-                    } else {
-                        scrollAndFocusSection(
-                            idxMovies,
-                            if (featuredMovies.isNotEmpty()) moviesFirstFocusRequester else moviesSeeAllFocusRequester,
-                            moviesSeeAllFocusRequester
-                        )
+        LazyColumn(
+            state = feedListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
+        ) {
+            // 1. Trend Film Kart Şeridi
+            item(key = "home_hero_carousel") {
+                HeroMovieCarousel(
+                    items = heroItems,
+                    savedKeySet = savedKeySet,
+                    onPlayNow = onPlayHeroNow,
+                    onOpenDetails = onOpenHeroDetails,
+                    onToggleSave = onToggleSaveHero,
+                    playButtonFocusRequester = heroPlayFocusRequester,
+                    onMoveUpFromActions = {
+                        onMoveUpToTopBar?.invoke() ?: false
+                    },
+                    onMoveDownFromActions = {
+                        if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
+                            scrollAndFocusSection(idxContinue, continueFocusRequester)
+                        } else {
+                            scrollAndFocusSection(
+                                idxMovies,
+                                if (featuredMovies.isNotEmpty()) moviesFirstFocusRequester else moviesSeeAllFocusRequester,
+                                moviesSeeAllFocusRequester
+                            )
+                        }
                     }
-                }
-            )
-            Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
-        }
+                )
+                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
+            }
+
 
         // 2. İzlemeye Devam Et Videoları (TV'de boşken yer tutucu kutu gizlenir, böylece Başlıca Filmler hemen görünür)
         if (showContinueWatchingSection) {
@@ -1501,6 +1535,7 @@ fun HomeShowcaseFeed(
             }
         }
     }
+}
 }
 
 @Composable

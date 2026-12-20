@@ -5,11 +5,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -56,13 +60,17 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -80,8 +88,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.palette.graphics.Palette
+import coil.ImageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Android TV, Google TV, TV Box ve Amazon Fire TV Stick (Fire OS) cihazlarını güvenilir biçimde tespit eder.
@@ -620,3 +634,335 @@ fun AdaptiveSheetContainer(
         }
     }
 }
+
+/**
+ * Software-based fast StackBlur algorithm on Bitmap.
+ * Fire TV Stick (Android 9/11 - API 28-30) cihazlarında Android 12+ (API 31+) gerektiren
+ * RenderEffect veya Modifier.blur() yerine %100 uyumlu, yüksek performanslı yazılım tabanlı blur.
+ */
+fun applyFastSoftwareBlur(source: Bitmap, radius: Int = 14): Bitmap {
+    if (radius < 1) return source
+    val width = source.width
+    val height = source.height
+    if (width <= 0 || height <= 0) return source
+
+    val bitmap = try {
+        source.copy(Bitmap.Config.ARGB_8888, true)
+    } catch (e: Exception) {
+        null
+    } ?: return source
+
+    val pix = IntArray(width * height)
+    bitmap.getPixels(pix, 0, width, 0, 0, width, height)
+
+    val wm = width - 1
+    val hm = height - 1
+    val wh = width * height
+    val div = radius + radius + 1
+
+    val r = IntArray(wh)
+    val g = IntArray(wh)
+    val b = IntArray(wh)
+    val vmin = IntArray(maxOf(width, height))
+
+    var divsum = (div + 1) shr 1
+    divsum *= divsum
+    val dv = IntArray(256 * divsum)
+    for (i in 0 until 256 * divsum) {
+        dv[i] = i / divsum
+    }
+
+    var yw = 0
+    var yi = 0
+
+    val stack = Array(div) { IntArray(3) }
+    var stackpointer: Int
+    var stackstart: Int
+    var rbs: Int
+    val r1 = radius + 1
+    var routsum: Int
+    var goutsum: Int
+    var boutsum: Int
+    var rinsum: Int
+    var ginsum: Int
+    var binsum: Int
+    var rsum: Int
+    var gsum: Int
+    var bsum: Int
+
+    for (y in 0 until height) {
+        rinsum = 0
+        ginsum = 0
+        binsum = 0
+        routsum = 0
+        goutsum = 0
+        boutsum = 0
+        rsum = 0
+        gsum = 0
+        bsum = 0
+        for (i in -radius..radius) {
+            val p = pix[yi + minOf(wm, maxOf(i, 0))]
+            val sir = stack[i + radius]
+            sir[0] = (p and 0xff0000) shr 16
+            sir[1] = (p and 0x00ff00) shr 8
+            sir[2] = (p and 0x0000ff)
+            rbs = r1 - Math.abs(i)
+            rsum += sir[0] * rbs
+            gsum += sir[1] * rbs
+            bsum += sir[2] * rbs
+            if (i > 0) {
+                rinsum += sir[0]
+                ginsum += sir[1]
+                binsum += sir[2]
+            } else {
+                routsum += sir[0]
+                goutsum += sir[1]
+                boutsum += sir[2]
+            }
+        }
+        stackpointer = radius
+
+        for (x in 0 until width) {
+            r[yi] = dv[rsum]
+            g[yi] = dv[gsum]
+            b[yi] = dv[bsum]
+
+            rsum -= routsum
+            gsum -= goutsum
+            bsum -= boutsum
+
+            stackstart = stackpointer - radius + div
+            val sir = stack[stackstart % div]
+
+            routsum -= sir[0]
+            goutsum -= sir[1]
+            boutsum -= sir[2]
+
+            if (y == 0) {
+                vmin[x] = minOf(x + radius + 1, wm)
+            }
+            val p = pix[yw + vmin[x]]
+
+            sir[0] = (p and 0xff0000) shr 16
+            sir[1] = (p and 0x00ff00) shr 8
+            sir[2] = (p and 0x0000ff)
+
+            rinsum += sir[0]
+            ginsum += sir[1]
+            binsum += sir[2]
+
+            rsum += rinsum
+            gsum += ginsum
+            bsum += binsum
+
+            stackpointer = (stackpointer + 1) % div
+            val sirNext = stack[stackpointer % div]
+
+            routsum += sirNext[0]
+            goutsum += sirNext[1]
+            boutsum += sirNext[2]
+
+            rinsum -= sirNext[0]
+            ginsum -= sirNext[1]
+            binsum -= sirNext[2]
+
+            yi++
+        }
+        yw += width
+    }
+
+    for (x in 0 until width) {
+        rinsum = 0
+        ginsum = 0
+        binsum = 0
+        routsum = 0
+        goutsum = 0
+        boutsum = 0
+        rsum = 0
+        gsum = 0
+        bsum = 0
+        var yp = -radius * width
+        for (i in -radius..radius) {
+            yi = maxOf(0, yp) + x
+            val sir = stack[i + radius]
+            sir[0] = r[yi]
+            sir[1] = g[yi]
+            sir[2] = b[yi]
+            rbs = r1 - Math.abs(i)
+            rsum += r[yi] * rbs
+            gsum += g[yi] * rbs
+            bsum += b[yi] * rbs
+            if (i > 0) {
+                rinsum += sir[0]
+                ginsum += sir[1]
+                binsum += sir[2]
+            } else {
+                routsum += sir[0]
+                goutsum += sir[1]
+                boutsum += sir[2]
+            }
+            if (i < hm) {
+                yp += width
+            }
+        }
+        yi = x
+        stackpointer = radius
+        for (y in 0 until height) {
+            pix[yi] = (0xff000000.toInt()) or (dv[rsum] shl 16) or (dv[gsum] shl 8) or dv[bsum]
+
+            rsum -= routsum
+            gsum -= goutsum
+            bsum -= boutsum
+
+            stackstart = stackpointer - radius + div
+            val sir = stack[stackstart % div]
+
+            routsum -= sir[0]
+            goutsum -= sir[1]
+            boutsum -= sir[2]
+
+            if (x == 0) {
+                vmin[y] = minOf(y + r1, hm) * width
+            }
+            val p = x + vmin[y]
+
+            sir[0] = r[p]
+            sir[1] = g[p]
+            sir[2] = b[p]
+
+            rinsum += sir[0]
+            ginsum += sir[1]
+            binsum += sir[2]
+
+            rsum += rinsum
+            gsum += ginsum
+            bsum += binsum
+
+            stackpointer = (stackpointer + 1) % div
+            val sirNext = stack[stackpointer % div]
+
+            routsum += sirNext[0]
+            goutsum += sirNext[1]
+            boutsum += sirNext[2]
+
+            rinsum -= sirNext[0]
+            ginsum -= sirNext[1]
+            binsum -= sirNext[2]
+
+            yi += width
+        }
+    }
+
+    bitmap.setPixels(pix, 0, width, 0, 0, width, height)
+    return bitmap
+}
+
+data class DynamicBackgroundResult(
+    val darkColor: Color = Color(0xFF0E0E10),
+    val accentColor: Color? = null,
+    val blurredImageBitmap: ImageBitmap? = null
+)
+
+@Composable
+fun rememberDynamicBackgroundState(
+    imageUrl: String,
+    context: Context = LocalContext.current
+): DynamicBackgroundResult {
+    var result by remember(imageUrl) { mutableStateOf(DynamicBackgroundResult()) }
+
+    LaunchedEffect(imageUrl) {
+        if (imageUrl.isBlank()) {
+            result = DynamicBackgroundResult()
+            return@LaunchedEffect
+        }
+        withContext(Dispatchers.Default) {
+            try {
+                val loader = ImageLoader(context)
+                val request = ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .size(160, 160)
+                    .allowHardware(false)
+                    .build()
+                val drawable = (loader.execute(request) as? SuccessResult)?.drawable
+                val bitmap = (drawable as? BitmapDrawable)?.bitmap
+
+                if (bitmap != null && !bitmap.isRecycled) {
+                    val palette = Palette.from(bitmap).generate()
+                    val darkSwatch = palette.darkMutedSwatch ?: palette.darkVibrantSwatch
+                    val extractedDarkColor = darkSwatch?.let { Color(it.rgb) } ?: Color(0xFF0E0E10)
+                    val accentSwatch = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.mutedSwatch
+                    val extractedAccentColor = accentSwatch?.let { Color(it.rgb) }
+
+                    val blurredBitmap = applyFastSoftwareBlur(bitmap, radius = 14)
+                    val imageBitmap = blurredBitmap.asImageBitmap()
+
+                    result = DynamicBackgroundResult(
+                        darkColor = extractedDarkColor,
+                        accentColor = extractedAccentColor,
+                        blurredImageBitmap = imageBitmap
+                    )
+                } else {
+                    result = DynamicBackgroundResult()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                result = DynamicBackgroundResult()
+            }
+        }
+    }
+
+    return result
+}
+
+/**
+ * Fire TV Stick (Android 9/11 - API 28-30) uyumlu, Modifier.blur() veya RenderEffect KULLANMADAN
+ * Coil ile küçültülmüş (downsample) Bitmap üzerinde yazılım tabanlı blur ve AndroidX Palette API
+ * ile koyu baskın renk çıkaran çok duraklı dikey gradyanlı (scrim) dinamik arka plan katmanı.
+ */
+@Composable
+fun DynamicBlurredBackground(
+    imageUrl: String,
+    modifier: Modifier = Modifier,
+    fallbackColor: Color = Color(0xFF0E0E10),
+    content: @Composable () -> Unit = {}
+) {
+    val bgState = rememberDynamicBackgroundState(imageUrl = imageUrl)
+    val darkThemeColor = bgState.darkColor
+
+    // Çok duraklı dikey gradyan (scrim):
+    // üstte hafif koyu saydam (%25–%40) -> ortada yoğunlaşan (%75–%85) -> alt kısımlarda tamamen çıkarılan koyu tema rengi (%100)
+    val scrimBrush = remember(darkThemeColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to darkThemeColor.copy(alpha = 0.30f),
+                0.40f to darkThemeColor.copy(alpha = 0.55f),
+                0.72f to darkThemeColor.copy(alpha = 0.82f),
+                1.0f to darkThemeColor
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(darkThemeColor)
+    ) {
+        if (bgState.blurredImageBitmap != null) {
+            Image(
+                bitmap = bgState.blurredImageBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimBrush)
+        )
+
+        content()
+    }
+}
+

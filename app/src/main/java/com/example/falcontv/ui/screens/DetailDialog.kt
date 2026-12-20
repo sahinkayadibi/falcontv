@@ -163,39 +163,12 @@ fun ContentDetailScreen(
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
 
-    var dynamicDarkColor by remember(detail.posterUrl, detail.backdropUrl) { mutableStateOf<Color?>(null) }
-    var dynamicAccentColor by remember(detail.posterUrl, detail.backdropUrl) { mutableStateOf<Color?>(null) }
-
-    LaunchedEffect(detail.posterUrl, detail.backdropUrl) {
-        val imageUrl = detail.backdropUrl.ifBlank { detail.posterUrl }
-        if (imageUrl.isNotBlank()) {
-            withContext(Dispatchers.Default) {
-                try {
-                    val loader = ImageLoader(context)
-                    val request = ImageRequest.Builder(context)
-                        .data(imageUrl)
-                        .size(200, 200)
-                        .allowHardware(false)
-                        .build()
-                    val result = (loader.execute(request) as? SuccessResult)?.drawable
-                    val bitmap = (result as? BitmapDrawable)?.bitmap
-                    if (bitmap != null) {
-                        val palette = Palette.from(bitmap).generate()
-                        val darkSwatch = palette.darkMutedSwatch ?: palette.darkVibrantSwatch ?: palette.dominantSwatch
-                        val accentSwatch = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.mutedSwatch
-
-                        darkSwatch?.let { dynamicDarkColor = Color(it.rgb) }
-                        accentSwatch?.let { dynamicAccentColor = Color(it.rgb) }
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-        }
+    val detailImageUrl = remember(detail.posterUrl, detail.backdropUrl) {
+        detail.backdropUrl.ifBlank { detail.posterUrl }
     }
-
-    val themeBackgroundColor = dynamicDarkColor ?: Color(0xFF0A0A0F)
-    val themeAccentColor = dynamicAccentColor ?: Color(0xFF8B5CF6)
+    val bgState = rememberDynamicBackgroundState(detailImageUrl)
+    val themeBackgroundColor = bgState.darkColor
+    val themeAccentColor = bgState.accentColor ?: Color(0xFF8B5CF6)
 
     val sectionTabs = if (isSeries) {
         listOf("Bölümler", "Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
@@ -229,10 +202,10 @@ fun ContentDetailScreen(
         mutableIntStateOf(initialSeason)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(themeBackgroundColor)
+    DynamicBlurredBackground(
+        imageUrl = detailImageUrl,
+        fallbackColor = themeBackgroundColor,
+        modifier = Modifier.fillMaxSize()
     ) {
         LazyColumn(
             modifier = Modifier
@@ -262,11 +235,11 @@ fun ContentDetailScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.2f),
-                                        Color.Black.copy(alpha = 0.5f),
-                                        themeBackgroundColor.copy(alpha = 0.95f),
-                                        themeBackgroundColor
+                                    colorStops = arrayOf(
+                                        0.0f to themeBackgroundColor.copy(alpha = 0.30f),
+                                        0.40f to themeBackgroundColor.copy(alpha = 0.55f),
+                                        0.72f to themeBackgroundColor.copy(alpha = 0.82f),
+                                        1.0f to themeBackgroundColor
                                     )
                                 )
                             )

@@ -105,6 +105,8 @@ fun GenrePosterTabContent(
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onItemFocused: (FocusRequester) -> Unit = {},
+    onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
     onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
@@ -113,6 +115,8 @@ fun GenrePosterTabContent(
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val gridItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+
+    var lastFocusedGridIndex by remember { mutableStateOf<Int?>(null) }
 
     val filteredItems = remember(catalogState, searchQuery) {
         val raw = (catalogState as? CatalogUiState.Success)?.items.orEmpty()
@@ -135,15 +139,34 @@ fun GenrePosterTabContent(
     fun scrollAndFocusGridIndex(targetIndex: Int): Boolean {
         if (!isTv || filteredItems.isEmpty()) return false
         val clamped = targetIndex.coerceIn(0, filteredItems.lastIndex)
+        lastFocusedGridIndex = clamped
         scope.launch {
             runCatching { gridState.scrollToItem(clamped) }
             repeat(10) { attempt ->
                 delay(if (attempt == 0) 35L else 40L)
                 val req = gridItemRequesters[clamped]
-                if (req != null && req.safeRequestFocus()) return@launch
+                if (req != null && req.safeRequestFocus()) {
+                    onItemFocused(req)
+                    return@launch
+                }
             }
         }
         return true
+    }
+
+    LaunchedEffect(Unit) {
+        onRegisterRestoreFocus?.invoke {
+            val targetIdx = lastFocusedGridIndex ?: filteredItems.lastIndex.takeIf { it >= 0 }
+            if (targetIdx != null) {
+                val req = gridItemRequesters[targetIdx]
+                if (req != null && req.safeRequestFocus()) {
+                    onItemFocused(req)
+                    return@invoke true
+                }
+                return@invoke scrollAndFocusGridIndex(targetIdx)
+            }
+            contentEntryFocusRequester.safeRequestFocus()
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -439,6 +462,8 @@ fun LiveTvTabContent(
     onMoveChannel: (fromChannelId: String, toChannelId: String) -> Unit = { _, _ -> },
     onCommitChannelOrder: (selectedCategory: String) -> Unit = {},
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onItemFocused: (FocusRequester) -> Unit = {},
+    onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
     onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
@@ -448,6 +473,7 @@ fun LiveTvTabContent(
     val m3uFirstFocusRequester = remember { FocusRequester() }
     val categoryFirstFocusRequester = contentEntryFocusRequester
     val channelItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+    var lastFocusedChannelIndex by remember { mutableStateOf<Int?>(null) }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val latestOnMoveCategory by rememberUpdatedState(onMoveCategory)
@@ -595,15 +621,40 @@ fun LiveTvTabContent(
     fun scrollAndFocusChannelIndex(targetIndex: Int): Boolean {
         if (!isTv || filteredChannels.isEmpty()) return false
         val clamped = targetIndex.coerceIn(0, filteredChannels.lastIndex)
+        lastFocusedChannelIndex = clamped
         scope.launch {
             runCatching { channelListState.scrollToItem(clamped) }
             repeat(10) { attempt ->
                 delay(if (attempt == 0) 35L else 40L)
                 val req = channelItemRequesters[clamped]
-                if (req != null && req.safeRequestFocus()) return@launch
+                if (req != null && req.safeRequestFocus()) {
+                    onItemFocused(req)
+                    return@launch
+                }
             }
         }
         return true
+    }
+
+    LaunchedEffect(Unit) {
+        onRegisterRestoreFocus?.invoke {
+            val targetIdx = lastFocusedChannelIndex ?: filteredChannels.lastIndex.takeIf { it >= 0 }
+            if (targetIdx != null) {
+                val req = channelItemRequesters[targetIdx]
+                if (req != null && req.safeRequestFocus()) {
+                    onItemFocused(req)
+                    return@invoke true
+                }
+                return@invoke scrollAndFocusChannelIndex(targetIdx)
+            }
+            if (categoryFirstFocusRequester.safeRequestFocus()) {
+                onItemFocused(categoryFirstFocusRequester)
+                true
+            } else if (m3uFirstFocusRequester.safeRequestFocus()) {
+                onItemFocused(m3uFirstFocusRequester)
+                true
+            } else false
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1712,6 +1763,8 @@ fun PlatformsTabContent(
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onItemFocused: (FocusRequester) -> Unit = {},
+    onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
     onMoveDownToBottomBar: (() -> Boolean)? = null
 ) {
@@ -1719,6 +1772,9 @@ fun PlatformsTabContent(
     val isTv = remember(context) { isTelevisionDevice(context) }
     val platformListState = rememberLazyListState()
     val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
+
+    val platformItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+    var lastFocusedPlatformIndex by remember { mutableStateOf<Int?>(null) }
 
     val visiblePlatforms = remember(orderedPlatforms, selectedCategory, normSearch, selectedPlatform) {
         orderedPlatforms.filter { platform ->
@@ -1732,6 +1788,23 @@ fun PlatformsTabContent(
                     ProviderContentMatcher.normalizeForFilter(platform.category).contains(normSearch)
             }
             matchesCat && matchesQuery
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        onRegisterRestoreFocus?.invoke {
+            val targetIdx = lastFocusedPlatformIndex ?: visiblePlatforms.lastIndex.takeIf { it >= 0 }
+            if (targetIdx != null) {
+                val req = platformItemRequesters[targetIdx]
+                if (req != null && req.safeRequestFocus()) {
+                    onItemFocused(req)
+                    return@invoke true
+                }
+            }
+            if (contentEntryFocusRequester.safeRequestFocus()) {
+                onItemFocused(contentEntryFocusRequester)
+                true
+            } else false
         }
     }
 
