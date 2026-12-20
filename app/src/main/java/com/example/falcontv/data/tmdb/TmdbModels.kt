@@ -82,6 +82,41 @@ data class TmdbVideos(
     @SerializedName("results") val results: List<TmdbVideo>?
 )
 
+data class TmdbImageItem(
+    @SerializedName("file_path") val filePath: String?,
+    @SerializedName("iso_639_1") val iso6391: String?,
+    @SerializedName("aspect_ratio") val aspectRatio: Double? = null,
+    @SerializedName("height") val height: Int? = null,
+    @SerializedName("width") val width: Int? = null
+) {
+    val fullLogoUrl: String
+        get() = if (!filePath.isNullOrBlank()) "https://image.tmdb.org/t/p/w500$filePath" else ""
+}
+
+data class TmdbImages(
+    @SerializedName("logos") val logos: List<TmdbImageItem>? = null
+) {
+    val bestLogoUrl: String?
+        get() {
+            val validLogos = logos.orEmpty().filter { logo ->
+                val path = logo.filePath.orEmpty()
+                path.isNotBlank() && !path.endsWith(".svg", ignoreCase = true)
+            }
+            if (validLogos.isEmpty()) return null
+
+            val trLogo = validLogos.firstOrNull { it.iso6391.equals("tr", ignoreCase = true) }
+            if (trLogo != null) return trLogo.fullLogoUrl
+
+            val enLogo = validLogos.firstOrNull { it.iso6391.equals("en", ignoreCase = true) }
+            if (enLogo != null) return enLogo.fullLogoUrl
+
+            val nullLogo = validLogos.firstOrNull { it.iso6391.isNullOrBlank() }
+            if (nullLogo != null) return nullLogo.fullLogoUrl
+
+            return validLogos.firstOrNull()?.fullLogoUrl
+        }
+}
+
 data class TmdbMovieDetail(
     @SerializedName("id") val id: Int,
     @SerializedName("title") val title: String,
@@ -94,7 +129,8 @@ data class TmdbMovieDetail(
     @SerializedName("runtime") val runtime: Int?,
     @SerializedName("genres") val genres: List<TmdbGenre>?,
     @SerializedName("credits") val credits: TmdbCredits?,
-    @SerializedName("videos") val videos: TmdbVideos? = null
+    @SerializedName("videos") val videos: TmdbVideos? = null,
+    @SerializedName("images") val images: TmdbImages? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -113,6 +149,9 @@ data class TmdbMovieDetail(
             (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) && 
             it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() 
         }?.key
+
+    val bestLogoUrl: String?
+        get() = images?.bestLogoUrl
 }
 
 data class TmdbTvDetail(
@@ -129,6 +168,7 @@ data class TmdbTvDetail(
     @SerializedName("genres") val genres: List<TmdbGenre>?,
     @SerializedName("credits") val credits: TmdbCredits?,
     @SerializedName("videos") val videos: TmdbVideos? = null,
+    @SerializedName("images") val images: TmdbImages? = null,
     @SerializedName("seasons") val seasons: List<TmdbTvSeasonSummary>? = null
 ) {
     val fullPosterUrl: String
@@ -145,6 +185,9 @@ data class TmdbTvDetail(
             (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) &&
                 it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank()
         }?.key
+
+    val bestLogoUrl: String?
+        get() = images?.bestLogoUrl
 }
 
 data class TmdbTvSeasonSummary(

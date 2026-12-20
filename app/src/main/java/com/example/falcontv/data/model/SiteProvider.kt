@@ -63,6 +63,7 @@ data class ContentDetail(
     val ageRating: String = "16+",
     val genres: List<String> = listOf("Tarih", "Dram", "Aksiyon", "Savaş"),
     val trailerUrl: String = "",
+    val logoUrl: String? = null,
     val similarItems: List<ContentItem> = emptyList()
 )
 

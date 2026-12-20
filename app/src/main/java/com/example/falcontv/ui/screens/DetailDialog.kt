@@ -250,15 +250,33 @@ fun ContentDetailScreen(
                             .padding(horizontal = 20.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            text = detail.title.uppercase(),
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color.White,
-                            lineHeight = 30.sp,
-                            letterSpacing = 1.2.sp,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
+                        var logoLoadFailed by remember(detail.logoUrl) { mutableStateOf(false) }
+                        val showLogo = !detail.logoUrl.isNullOrBlank() && !logoLoadFailed
+
+                        if (showLogo) {
+                            val maxLogoHeight = if (isTv) 120.dp else 100.dp
+                            AsyncImage(
+                                model = detail.logoUrl,
+                                contentDescription = detail.title,
+                                contentScale = ContentScale.Fit,
+                                onError = { logoLoadFailed = true },
+                                modifier = Modifier
+                                    .fillMaxWidth(0.70f)
+                                    .heightIn(max = maxLogoHeight)
+                                    .padding(bottom = 8.dp)
+                            )
+                        } else {
+                            Text(
+                                text = detail.title.uppercase(),
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                lineHeight = 30.sp,
+                                letterSpacing = 1.2.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
 
                         // NUVIO-ONE RATING BADGES (IMDb, TMDb, Age, Status)
                         Row(

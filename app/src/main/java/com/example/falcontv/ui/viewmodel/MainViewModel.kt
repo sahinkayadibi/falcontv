@@ -3124,6 +3124,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var castList = emptyList<CastMember>()
                 var trailerUrl = ""
                 var tvEpisodes = emptyList<Episode>()
+                var logoUrl: String? = null
 
                 if (tmdbId > 0) {
                     if (isTv) {
@@ -3131,6 +3132,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             title = tv.name
                             originalTitle = tv.originalName.orEmpty()
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
+                            logoUrl = tv.bestLogoUrl
                             val orderedSeasons = tv.seasons.orEmpty()
                                 .filter { it.seasonNumber > 0 }
                                 .sortedBy { it.seasonNumber }
@@ -3177,6 +3179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             overview = m.overview ?: ""
                             if (m.fullPosterUrl.isNotBlank()) posterUrl = m.fullPosterUrl
                             if (m.fullBackdropUrl.isNotBlank()) backdropUrl = m.fullBackdropUrl
+                            logoUrl = m.bestLogoUrl
                             if (m.releaseYear.isNotBlank()) year = m.releaseYear
                             rating = String.format(Locale.US, "%.1f", m.voteAverage)
                             duration = m.formattedDuration
@@ -3229,6 +3232,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ageRating = "16+",
                     genres = genres,
                     trailerUrl = trailerUrl,
+                    logoUrl = logoUrl,
                     similarItems = similarFromCatalog
                 )
                 _isLoadingDetail.value = false
@@ -3301,7 +3305,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                                         } ?: finalDetail.cast
                                     } else finalDetail.cast,
-                                    trailerUrl = tUrl
+                                    trailerUrl = tUrl,
+                                    logoUrl = tv.bestLogoUrl ?: finalDetail.logoUrl
                                 )
                             }
                         } else {
@@ -3323,7 +3328,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                                         } ?: finalDetail.cast
                                     } else finalDetail.cast,
-                                    trailerUrl = tUrl
+                                    trailerUrl = tUrl,
+                                    logoUrl = m.bestLogoUrl ?: finalDetail.logoUrl
                                 )
                             }
                         }
