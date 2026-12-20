@@ -1199,3 +1199,72 @@ fun FadedPosterBackground(
     }
 }
 
+/**
+ * Clean, lightweight high-contrast Compose badges for Smart Signs (Akıllı İşaretler).
+ * Informational only, non-focusable for TV D-Pad safety.
+ */
+@androidx.compose.runtime.Composable
+fun SmartSignBadge(
+    sign: com.example.falcontv.data.model.SmartSign,
+    modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,
+    compact: Boolean = false
+) {
+    val (borderColor, textColor, labelText) = when (sign) {
+        com.example.falcontv.data.model.SmartSign.GENERAL -> Triple(androidx.compose.ui.graphics.Color(0xFF2ECC71), androidx.compose.ui.graphics.Color(0xFF2ECC71), "G")
+        com.example.falcontv.data.model.SmartSign.AGE_6 -> Triple(androidx.compose.ui.graphics.Color(0xFF3498DB), androidx.compose.ui.graphics.Color(0xFF3498DB), "6+")
+        com.example.falcontv.data.model.SmartSign.AGE_7 -> Triple(androidx.compose.ui.graphics.Color(0xFFF39C12), androidx.compose.ui.graphics.Color(0xFFF39C12), "7+")
+        com.example.falcontv.data.model.SmartSign.AGE_10 -> Triple(androidx.compose.ui.graphics.Color(0xFFE67E22), androidx.compose.ui.graphics.Color(0xFFE67E22), "10+")
+        com.example.falcontv.data.model.SmartSign.AGE_13 -> Triple(androidx.compose.ui.graphics.Color(0xFFE74C3C), androidx.compose.ui.graphics.Color(0xFFE74C3C), "13+")
+        com.example.falcontv.data.model.SmartSign.AGE_16 -> Triple(androidx.compose.ui.graphics.Color(0xFFFF4757), androidx.compose.ui.graphics.Color(0xFFFF4757), "16+")
+        com.example.falcontv.data.model.SmartSign.AGE_18 -> Triple(androidx.compose.ui.graphics.Color(0xFFC0392B), androidx.compose.ui.graphics.Color(0xFFC0392B), "18+")
+        com.example.falcontv.data.model.SmartSign.VIOLENCE_FEAR -> Triple(androidx.compose.ui.graphics.Color(0xFFE74C3C), androidx.compose.ui.graphics.Color(0xFFFF6B6B), if (compact) "⚡ Şiddet" else "⚡ Şiddet / Korku")
+        com.example.falcontv.data.model.SmartSign.NEGATIVE_EXAMPLE -> Triple(androidx.compose.ui.graphics.Color(0xFFF39C12), androidx.compose.ui.graphics.Color(0xFFFFC048), if (compact) "⚠️ Olumsuz" else "⚠️ Olumsuz Örnek")
+        com.example.falcontv.data.model.SmartSign.SEXUAL_CONTENT -> Triple(androidx.compose.ui.graphics.Color(0xFF9B59B6), androidx.compose.ui.graphics.Color(0xFFD6A2E8), if (compact) "🔞 Cinsellik" else "🔞 Cinsellik")
+    }
+
+    Box(
+        modifier = modifier
+            .background(
+                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(6.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = borderColor.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(6.dp)
+            )
+            .padding(
+                horizontal = if (compact) 5.dp else 7.dp,
+                vertical = if (compact) 2.dp else 3.dp
+            )
+    ) {
+        androidx.compose.material3.Text(
+            text = labelText,
+            color = textColor,
+            fontSize = if (compact) 10.sp else 11.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+@androidx.compose.runtime.Composable
+fun SmartSignBadgesRow(
+    signs: List<com.example.falcontv.data.model.SmartSign>,
+    modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,
+    compact: Boolean = false
+) {
+    if (signs.isEmpty()) return
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
+        signs.forEach { sign ->
+            SmartSignBadge(sign = sign, compact = compact)
+        }
+    }
+}
+
+

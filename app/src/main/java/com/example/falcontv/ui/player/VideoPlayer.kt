@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import com.example.falcontv.data.model.SmartSign
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
 import android.media.AudioManager
@@ -123,6 +124,7 @@ import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvDpadTextFieldNavigation
 import com.example.falcontv.ui.screens.tvFocusHighlight
+import com.example.falcontv.ui.screens.SmartSignBadgesRow
 import com.example.falcontv.ui.screens.tvSafeOverscanPadding
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -514,7 +516,8 @@ data class PlayerPausedContentInfo(
     val duration: String = "",
     val genresLabel: String = "",
     val description: String = "",
-    val isSeries: Boolean = false
+    val isSeries: Boolean = false,
+    val smartSigns: List<SmartSign> = emptyList()
 )
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -664,6 +667,22 @@ fun VideoPlayerScreen(
     var pendingAutoSelectSubtitleLabel by remember(mediaItem.id) { mutableStateOf<String?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var didAutoTriggerNext by remember(mediaItem.id) { mutableStateOf(false) }
+
+    // Smart Signs (Akıllı İşaretler) initial overlay state (shown for ~5s on initial play)
+    var showSmartSignsOverlay by remember(mediaItem.id) { mutableStateOf(false) }
+    var hasShownSmartSignsForMediaKey by remember(mediaItem.id) { mutableStateOf(false) }
+    val currentSmartSigns = remember(pausedContentInfo, mediaItem.id) {
+        pausedContentInfo?.smartSigns ?: emptyList()
+    }
+
+    LaunchedEffect(mediaItem.id, hasReachedReady, isPlaying) {
+        if (!hasShownSmartSignsForMediaKey && hasReachedReady && isPlaying && currentSmartSigns.isNotEmpty()) {
+            hasShownSmartSignsForMediaKey = true
+            showSmartSignsOverlay = true
+            delay(5000L)
+            showSmartSignsOverlay = false
+        }
+    }
 
     // Automatically switch to landscape whenever any video or Live TV channel starts playing
     // (even if the app is set to Portrait), while allowing the user to toggle to Portrait on demand.
@@ -2615,6 +2634,45 @@ fun VideoPlayerScreen(
                     isCompactHorizontal = !isWidePausedLayout,
                     modifier = if (isWidePausedLayout) Modifier.fillMaxHeight() else Modifier
                 )
+            }
+        }
+
+        // Initial Playback Smart Signs Overlay (shown for ~5s on initial video play start)
+        AnimatedVisibility(
+            visible = showSmartSignsOverlay && currentSmartSigns.isNotEmpty(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 24.dp, vertical = 16.dp)
+                .padding(top = 16.dp, start = 16.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.Black.copy(alpha = 0.75f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "AKILLI İŞARETLER",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.5.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(Color.White.copy(alpha = 0.2f))
+                    )
+                    SmartSignBadgesRow(signs = currentSmartSigns, compact = true)
+                }
             }
         }
 

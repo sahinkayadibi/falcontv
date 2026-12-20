@@ -3,6 +3,55 @@ package com.example.falcontv.data.model
 import java.util.UUID
 
 /**
+ * Represents Smart Signs (Akıllı İşaretler: Yaş Sınırları ve İçerik Uyarıları)
+ */
+enum class SmartSign(
+    val code: String,
+    val label: String,
+    val isAge: Boolean
+) {
+    GENERAL("G", "Genel İzleyici", true),
+    AGE_6("6+", "6+", true),
+    AGE_7("7+", "7+", true),
+    AGE_10("10+", "10+", true),
+    AGE_13("13+", "13+", true),
+    AGE_16("16+", "16+", true),
+    AGE_18("18+", "18+", true),
+
+    VIOLENCE_FEAR("VF", "Şiddet / Korku", false),
+    NEGATIVE_EXAMPLE("NE", "Olumsuz Örnek", false),
+    SEXUAL_CONTENT("SC", "Cinsellik", false);
+
+    companion object {
+        fun parseAgeRating(raw: String?): SmartSign? {
+            if (raw.isNullOrBlank()) return null
+            val clean = raw.trim().uppercase()
+            return when {
+                clean == "GENEL" || clean == "G" || clean == "0+" || clean == "ALL" || clean == "APPROVED" || clean == "GENEL İZLEYİCİ" -> GENERAL
+                clean.startsWith("6") -> AGE_6
+                clean.startsWith("7") || clean == "PG" -> AGE_7
+                clean.startsWith("10") -> AGE_10
+                clean.startsWith("13") || clean == "PG-13" || clean == "TV-14" -> AGE_13
+                clean.startsWith("16") -> AGE_16
+                clean.startsWith("18") || clean == "R" || clean == "NC-17" || clean == "TV-MA" -> AGE_18
+                else -> null
+            }
+        }
+
+        fun parseContentWarning(raw: String?): SmartSign? {
+            if (raw.isNullOrBlank()) return null
+            val clean = raw.trim().lowercase()
+            return when {
+                clean.contains("şiddet") || clean.contains("siddet") || clean.contains("korku") || clean.contains("violence") || clean.contains("horror") -> VIOLENCE_FEAR
+                clean.contains("olumsuz") || clean.contains("negative") || clean.contains("örnek") -> NEGATIVE_EXAMPLE
+                clean.contains("cinsellik") || clean.contains("cinsel") || clean.contains("sex") || clean.contains("nudity") -> SEXUAL_CONTENT
+                else -> null
+            }
+        }
+    }
+}
+
+/**
  * Represents a Site Provider / Extension (e.g. Anizm, AsyaAnimeleri, AsyaDizi).
  */
 data class SiteProvider(
@@ -60,12 +109,24 @@ data class ContentDetail(
     val cast: List<CastMember> = emptyList(),
     val imdbRating: String = "8.6",
     val tmdbRating: String = "%89",
-    val ageRating: String = "16+",
+    val ageRating: String = "",
+    val contentWarnings: List<SmartSign> = emptyList(),
     val genres: List<String> = listOf("Tarih", "Dram", "Aksiyon", "Savaş"),
     val trailerUrl: String = "",
     val logoUrl: String? = null,
     val similarItems: List<ContentItem> = emptyList()
-)
+) {
+    fun getSmartSigns(): List<SmartSign> {
+        val result = mutableListOf<SmartSign>()
+        SmartSign.parseAgeRating(ageRating)?.let { result.add(it) }
+        contentWarnings.forEach { warning ->
+            if (warning !in result) {
+                result.add(warning)
+            }
+        }
+        return result
+    }
+}
 
 /**
  * Represents a single episode or movie stream link.

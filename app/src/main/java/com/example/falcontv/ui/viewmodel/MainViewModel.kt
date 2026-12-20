@@ -3229,7 +3229,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cast = castList,
                     imdbRating = rating,
                     tmdbRating = "%${((rating.toDoubleOrNull() ?: 8.0) * 10).toInt()}",
-                    ageRating = "16+",
+                    ageRating = "",
                     genres = genres,
                     trailerUrl = trailerUrl,
                     logoUrl = logoUrl,
@@ -5015,6 +5015,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: detail?.category?.trim()?.takeIf { it.isNotBlank() }
             ?: progress?.category?.trim().orEmpty()
         val description = detail?.description.orEmpty().trim()
+        val smartSigns = detail?.getSmartSigns() ?: emptyList()
 
         return PlayerPausedContentInfo(
             title = mainTitle,
@@ -5025,7 +5026,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             duration = duration,
             genresLabel = genresLabel,
             description = description,
-            isSeries = isSeriesPlayback
+            isSeries = isSeriesPlayback,
+            smartSigns = smartSigns
         )
     }
 

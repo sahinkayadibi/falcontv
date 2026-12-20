@@ -323,19 +323,24 @@ fun ContentDetailScreen(
                                 )
                             }
 
-                            // Age Rating Badge
-                            Surface(
-                                color = Color.Transparent,
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.border(1.dp, Color(0xFFFF4757), RoundedCornerShape(6.dp))
-                            ) {
-                                Text(
-                                    text = detail.ageRating,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFFF4757),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
+                            // Smart Signs & Age Rating Badges
+                            val smartSigns = remember(detail) { detail.getSmartSigns() }
+                            if (smartSigns.isNotEmpty()) {
+                                SmartSignBadgesRow(signs = smartSigns)
+                            } else if (detail.ageRating.isNotBlank()) {
+                                Surface(
+                                    color = Color.Transparent,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.border(1.dp, Color(0xFFFF4757), RoundedCornerShape(6.dp))
+                                ) {
+                                    Text(
+                                        text = detail.ageRating,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFFF4757),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
 
                             // Status Badge
