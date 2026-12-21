@@ -9,7 +9,7 @@ plugins {
 // YENI SURUM YAYINLAMAK ICIN SADECE BU SATIRI DEGISTIRIP PUSH EDIN.
 // versionCode otomatik hesaplanir ve GitHub Actions imzali Release APK yayinlar.
 // =========================================================================
-val appVersionName = "8.1"
+val appVersionName = "8.2"
 
 fun computeVersionCode(versionName: String): Int {
     val parts = versionName
