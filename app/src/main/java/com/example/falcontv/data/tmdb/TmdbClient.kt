@@ -70,6 +70,113 @@ class TmdbClient(private val apiKey: String) {
             .map { it.results }
     }
 
+    suspend fun discoverMoviesPage(
+        genreId: Int? = null,
+        genreIds: List<Int> = emptyList(),
+        watchProviderId: Int? = null,
+        watchRegion: String? = null,
+        withWatchMonetizationTypes: String? = null,
+        withOriginalLanguage: String? = null,
+        primaryReleaseDateGte: String? = null,
+        primaryReleaseDateLte: String? = null,
+        withCast: List<Int> = emptyList(),
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        page: Int = 1,
+        sortBy: String = "popularity.desc"
+    ): Result<TmdbResponse<TmdbMovie>> = withContext(Dispatchers.IO) {
+        val validGenres = buildList {
+            if (genreId != null && genreId > 0) add(genreId)
+            genreIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
+        val validCast = withCast.filter { it > 0 }.distinct()
+        val url = buildString {
+            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
+            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
+            if (watchProviderId != null && watchProviderId > 0) {
+                append("&with_watch_providers=$watchProviderId")
+            }
+            if (!watchRegion.isNullOrBlank()) {
+                append("&watch_region=${encodeQuery(watchRegion)}")
+            }
+            if (!withWatchMonetizationTypes.isNullOrBlank()) {
+                append("&with_watch_monetization_types=${encodeQuery(withWatchMonetizationTypes)}")
+            }
+            if (!withOriginalLanguage.isNullOrBlank()) {
+                append("&with_original_language=${encodeQuery(withOriginalLanguage)}")
+            }
+            if (!primaryReleaseDateGte.isNullOrBlank()) {
+                append("&primary_release_date.gte=${encodeQuery(primaryReleaseDateGte)}")
+            }
+            if (!primaryReleaseDateLte.isNullOrBlank()) {
+                append("&primary_release_date.lte=${encodeQuery(primaryReleaseDateLte)}")
+            }
+            if (validCast.isNotEmpty()) {
+                append("&with_cast=${validCast.joinToString("|")}")
+            }
+            if (voteCountGte != null && voteCountGte > 0) {
+                append("&vote_count.gte=$voteCountGte")
+            }
+            if (voteAverageGte != null && voteAverageGte > 0.0) {
+                append("&vote_average.gte=$voteAverageGte")
+            }
+        }
+        fetchData<TmdbResponse<TmdbMovie>>(url)
+    }
+
+    suspend fun discoverTvShowsPage(
+        genreId: Int? = null,
+        genreIds: List<Int> = emptyList(),
+        watchProviderId: Int? = null,
+        networkId: Int? = null,
+        watchRegion: String? = null,
+        withWatchMonetizationTypes: String? = null,
+        withOriginalLanguage: String? = null,
+        firstAirDateGte: String? = null,
+        firstAirDateLte: String? = null,
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        page: Int = 1,
+        sortBy: String = "popularity.desc"
+    ): Result<TmdbResponse<TmdbTvShow>> = withContext(Dispatchers.IO) {
+        val validGenres = buildList {
+            if (genreId != null && genreId > 0) add(genreId)
+            genreIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
+        val url = buildString {
+            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
+            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
+            if (watchProviderId != null && watchProviderId > 0) {
+                append("&with_watch_providers=$watchProviderId")
+            }
+            if (!watchRegion.isNullOrBlank()) {
+                append("&watch_region=${encodeQuery(watchRegion)}")
+            }
+            if (!withWatchMonetizationTypes.isNullOrBlank()) {
+                append("&with_watch_monetization_types=${encodeQuery(withWatchMonetizationTypes)}")
+            }
+            if (networkId != null && networkId > 0) {
+                append("&with_networks=$networkId")
+            }
+            if (!withOriginalLanguage.isNullOrBlank()) {
+                append("&with_original_language=${encodeQuery(withOriginalLanguage)}")
+            }
+            if (!firstAirDateGte.isNullOrBlank()) {
+                append("&first_air_date.gte=${encodeQuery(firstAirDateGte)}")
+            }
+            if (!firstAirDateLte.isNullOrBlank()) {
+                append("&first_air_date.lte=${encodeQuery(firstAirDateLte)}")
+            }
+            if (voteCountGte != null && voteCountGte > 0) {
+                append("&vote_count.gte=$voteCountGte")
+            }
+            if (voteAverageGte != null && voteAverageGte > 0.0) {
+                append("&vote_average.gte=$voteAverageGte")
+            }
+        }
+        fetchData<TmdbResponse<TmdbTvShow>>(url)
+    }
+
     suspend fun discoverMovies(
         genreId: Int? = null,
         genreIds: List<Int> = emptyList(),
@@ -77,20 +184,14 @@ class TmdbClient(private val apiKey: String) {
         watchRegion: String = "TR",
         page: Int = 1,
         sortBy: String = "popularity.desc"
-    ): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
-        val validGenres = buildList {
-            if (genreId != null && genreId > 0) add(genreId)
-            genreIds.filter { it > 0 }.forEach { add(it) }
-        }.distinct()
-        val url = buildString {
-            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
-            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
-            if (watchProviderId != null && watchProviderId > 0) {
-                append("&with_watch_providers=$watchProviderId&watch_region=$watchRegion")
-            }
-        }
-        fetchData<TmdbResponse<TmdbMovie>>(url).map { it.results }
-    }
+    ): Result<List<TmdbMovie>> = discoverMoviesPage(
+        genreId = genreId,
+        genreIds = genreIds,
+        watchProviderId = watchProviderId,
+        watchRegion = if (watchProviderId != null && watchProviderId > 0) watchRegion else null,
+        page = page,
+        sortBy = sortBy
+    ).map { it.results }
 
     suspend fun discoverTvShows(
         genreId: Int? = null,
@@ -100,23 +201,15 @@ class TmdbClient(private val apiKey: String) {
         watchRegion: String = "TR",
         page: Int = 1,
         sortBy: String = "popularity.desc"
-    ): Result<List<TmdbTvShow>> = withContext(Dispatchers.IO) {
-        val validGenres = buildList {
-            if (genreId != null && genreId > 0) add(genreId)
-            genreIds.filter { it > 0 }.forEach { add(it) }
-        }.distinct()
-        val url = buildString {
-            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
-            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
-            if (watchProviderId != null && watchProviderId > 0) {
-                append("&with_watch_providers=$watchProviderId&watch_region=$watchRegion")
-            }
-            if (networkId != null && networkId > 0) {
-                append("&with_networks=$networkId")
-            }
-        }
-        fetchData<TmdbResponse<TmdbTvShow>>(url).map { it.results }
-    }
+    ): Result<List<TmdbTvShow>> = discoverTvShowsPage(
+        genreId = genreId,
+        genreIds = genreIds,
+        watchProviderId = watchProviderId,
+        networkId = networkId,
+        watchRegion = if (watchProviderId != null && watchProviderId > 0) watchRegion else null,
+        page = page,
+        sortBy = sortBy
+    ).map { it.results }
 
     suspend fun getMovieRecommendations(movieId: Int, page: Int = 1): Result<List<TmdbMovie>> =
         withContext(Dispatchers.IO) {

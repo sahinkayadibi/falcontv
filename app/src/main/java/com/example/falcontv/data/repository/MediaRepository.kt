@@ -9,6 +9,7 @@ import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
+import com.example.falcontv.data.model.DismissedItem
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.LiveTvChannel
@@ -23,12 +24,9 @@ import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
-import com.example.falcontv.data.model.DismissedItem
 import com.example.falcontv.data.parser.JsonPlaylistParser
 import com.example.falcontv.data.parser.M3uParseResult
 import com.example.falcontv.data.parser.M3uPlaylistParser
-import com.example.falcontv.data.sync.SyncMerger
-import com.example.falcontv.data.sync.SyncSnapshot
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
 import com.example.falcontv.data.scraper.InatBoxScraper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
@@ -36,6 +34,8 @@ import com.example.falcontv.data.scraper.ResilientDns
 import com.example.falcontv.data.scraper.SiteDomainHelper
 import com.example.falcontv.data.scraper.SiteProviderScraper
 import com.example.falcontv.data.scraper.executeCancellable
+import com.example.falcontv.data.sync.SyncMerger
+import com.example.falcontv.data.sync.SyncSnapshot
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
@@ -653,6 +653,14 @@ class MediaRepository(
         } catch (e: Exception) {
             emptyList()
         }
+    }
+
+    fun getFavoriteAddedTimestamps(): Map<String, Long> = synchronized(syncStorageLock) {
+        getLongMap("favorites_added_ts_v1")
+    }
+
+    fun getSavedAddedTimestamps(): Map<String, Long> = synchronized(syncStorageLock) {
+        getLongMap("saved_added_ts_v1")
     }
 
     fun toggleFavorite(item: ContentItem): Boolean = synchronized(syncStorageLock) {

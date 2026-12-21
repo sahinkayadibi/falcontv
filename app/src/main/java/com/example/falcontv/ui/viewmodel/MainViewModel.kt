@@ -19,7 +19,10 @@ import com.example.falcontv.data.model.DownloadStatus
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.GenreCategory
+import com.example.falcontv.data.model.HOME_CATEGORY_MAX_PAGES
 import com.example.falcontv.data.model.HeroBannerItem
+import com.example.falcontv.data.model.HomeCategoryRowState
+import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.MyListSection
@@ -41,6 +44,7 @@ import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.M3uPlaylistParser
+import com.example.falcontv.data.recommendation.HomeCategoryLoader
 import com.example.falcontv.data.recommendation.RecommendationEngine
 import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.scraper.InatBoxScraper
@@ -383,6 +387,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isHomePlatformLoading: StateFlow<Boolean> = _isHomePlatformLoading.asStateFlow()
     private var homePlatformJob: Job? = null
 
+    // Ana Sayfa 14 Kategori Motoru & "Tümünü Gör" Izgara Durumu
+    private val homeCategoryLoader by lazy { HomeCategoryLoader(tmdbClient, repository) }
+    private val _homeCategoryRows = MutableStateFlow<Map<HomeCategoryType, HomeCategoryRowState>>(
+        HomeCategoryType.ORDERED_LIST.associateWith { HomeCategoryRowState(category = it) }
+    )
+    val homeCategoryRows: StateFlow<Map<HomeCategoryType, HomeCategoryRowState>> = _homeCategoryRows.asStateFlow()
+    private val _activeSeeAllCategory = MutableStateFlow<HomeCategoryType?>(null)
+    val activeSeeAllCategory: StateFlow<HomeCategoryType?> = _activeSeeAllCategory.asStateFlow()
+    private val homeCategoryJobs = ConcurrentHashMap<HomeCategoryType, Job>()
+
     private val _selectedCategory = MutableStateFlow("Tümü")
     val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
 
@@ -432,6 +446,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _homeFeaturedSeries.value.isEmpty()
         ) {
             loadHomeShowcaseData()
+        } else {
+            homeCategoryLoader.clearTransientRecommendationCache()
+            val forYouSeries = _homeCategoryRows.value[HomeCategoryType.FOR_YOU_SERIES]
+            val forYouMovies = _homeCategoryRows.value[HomeCategoryType.FOR_YOU_MOVIES]
+            if (forYouSeries == null || !forYouSeries.isCacheFresh()) {
+                ensureHomeCategoryLoaded(HomeCategoryType.FOR_YOU_SERIES)
+            }
+            if (forYouMovies == null || !forYouMovies.isCacheFresh()) {
+                ensureHomeCategoryLoaded(HomeCategoryType.FOR_YOU_MOVIES)
+            }
         }
     }
 
@@ -803,6 +827,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFavorite(item: ContentItem) {
         val isNowFavorite = repository.toggleFavorite(item)
         refreshFavorites()
+        invalidatePersonalizedHomeCategories()
         syncManager.scheduleDebouncedAutoSync()
 
         // If this is a Live TV / M3U channel, immediately pin it to the top (or restore its normal spot on un-favorite)
@@ -851,6 +876,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleSavedItem(item: ContentItem): Boolean {
         val isNowSaved = repository.toggleSavedItem(item)
         refreshSavedItems()
+        invalidatePersonalizedHomeCategories()
         syncManager.scheduleDebouncedAutoSync()
         return isNowSaved
     }
@@ -859,6 +885,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val item = buildSelectedContentItem() ?: return false
         val isNowSaved = repository.toggleSavedItem(item)
         refreshSavedItems()
+        invalidatePersonalizedHomeCategories()
         syncManager.scheduleDebouncedAutoSync()
         return isNowSaved
     }
@@ -866,6 +893,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleHiddenItem(item: ContentItem): Boolean {
         val isNowHidden = repository.toggleHiddenItem(item)
         refreshHiddenItems()
+        invalidatePersonalizedHomeCategories()
         return isNowHidden
     }
 
@@ -873,12 +901,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val item = buildSelectedContentItem() ?: return false
         val isNowHidden = repository.toggleHiddenItem(item)
         refreshHiddenItems()
+        invalidatePersonalizedHomeCategories()
         return isNowHidden
     }
 
     fun unhideContentItem(item: ContentItem) {
         repository.unhideItem(item)
         refreshHiddenItems()
+        invalidatePersonalizedHomeCategories()
     }
 
     fun clearAllHiddenItems() {
@@ -1513,6 +1543,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeBottomTab.value = tab
         _activeMainTab.value = "Tümü"
         _activeFolder.value = null
+        _activeSeeAllCategory.value = null
         if (_searchQuery.value.isNotEmpty() || _isRemoteSearchResult.value) {
             _searchQuery.value = ""
             restoreCatalogAfterSearch()
@@ -2483,6 +2514,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (firstPlatform != null) {
             selectHomePlatform(firstPlatform)
         }
+
+        // 5. Ana Sayfa 14 Kategori İlk Prefetch (ilk 4 satır hemen, kalanları görünür oldukça yüklenir)
+        prefetchInitialHomeCategories()
+    }
+
+    fun prefetchInitialHomeCategories() {
+        homeCategoryLoader.clearTransientRecommendationCache()
+        HomeCategoryType.ORDERED_LIST.take(4).forEach { cat ->
+            ensureHomeCategoryLoaded(cat)
+        }
+    }
+
+    fun ensureHomeCategoryLoaded(category: HomeCategoryType, forceRefresh: Boolean = false) {
+        val current = _homeCategoryRows.value[category] ?: HomeCategoryRowState(category = category)
+        if (!forceRefresh && (current.isLoadingInitial || current.isLoadingMore || current.isCacheFresh())) {
+            return
+        }
+        homeCategoryJobs[category]?.cancel()
+        _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+            put(
+                category,
+                current.copy(
+                    isLoadingInitial = true,
+                    errorMessage = null,
+                    items = if (forceRefresh) emptyList() else current.items,
+                    nextPageToLoad = if (forceRefresh) 1 else current.nextPageToLoad
+                )
+            )
+        }
+        homeCategoryJobs[category] = viewModelScope.launch {
+            val result = homeCategoryLoader.fetchCategoryPage(
+                category = category,
+                startPage = 1,
+                existingIds = emptySet()
+            )
+            val now = System.currentTimeMillis()
+            _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                val latest = this[category] ?: HomeCategoryRowState(category = category)
+                put(
+                    category,
+                    latest.copy(
+                        items = result.items,
+                        nextPageToLoad = result.nextPageToLoad,
+                        totalPages = result.totalPages,
+                        isLoadingInitial = false,
+                        isLoadingMore = false,
+                        hasLoadedInitial = true,
+                        hasMore = result.hasMore,
+                        loadedAtMs = if (result.items.isNotEmpty()) now else latest.loadedAtMs,
+                        errorMessage = result.errorMessage
+                    )
+                )
+            }
+        }
+    }
+
+    fun loadMoreHomeCategory(category: HomeCategoryType) {
+        val current = _homeCategoryRows.value[category] ?: return
+        if (current.isLoadingInitial || current.isLoadingMore || !current.hasMore) return
+        if (current.nextPageToLoad > HOME_CATEGORY_MAX_PAGES) return
+        if (!current.hasLoadedInitial) {
+            ensureHomeCategoryLoaded(category)
+            return
+        }
+
+        _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+            put(category, current.copy(isLoadingMore = true, errorMessage = null))
+        }
+        homeCategoryJobs[category] = viewModelScope.launch {
+            val existingIds = current.items.mapTo(HashSet(current.items.size)) { it.id }
+            val result = homeCategoryLoader.fetchCategoryPage(
+                category = category,
+                startPage = current.nextPageToLoad,
+                existingIds = existingIds
+            )
+            _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                val latest = this[category] ?: current
+                val merged = if (result.items.isEmpty()) {
+                    latest.items
+                } else {
+                    val seen = latest.items.mapTo(HashSet(latest.items.size + result.items.size)) { it.id }
+                    latest.items + result.items.filter { seen.add(it.id) }
+                }
+                put(
+                    category,
+                    latest.copy(
+                        items = merged,
+                        nextPageToLoad = result.nextPageToLoad,
+                        totalPages = result.totalPages,
+                        isLoadingMore = false,
+                        hasMore = result.hasMore,
+                        errorMessage = result.errorMessage
+                    )
+                )
+            }
+        }
+    }
+
+    fun openHomeCategorySeeAll(category: HomeCategoryType) {
+        _activeSeeAllCategory.value = category
+        ensureHomeCategoryLoaded(category)
+    }
+
+    fun closeHomeCategorySeeAll() {
+        _activeSeeAllCategory.value = null
+    }
+
+    fun dismissHomeContentItem(item: ContentItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.dismissRecommendation(item)
+        }
+        val targetKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+        fun matchesItem(candidate: ContentItem): Boolean {
+            if (candidate.id == item.id || candidate.detailUrl == item.detailUrl) return true
+            if (targetKey.isNotBlank() && WatchProgressHelper.extractContentKey(candidate.detailUrl) == targetKey) return true
+            return false
+        }
+
+        _homeCategoryRows.value = _homeCategoryRows.value.mapValues { (_, row) ->
+            val filtered = row.items.filterNot(::matchesItem)
+            if (filtered.size == row.items.size) row else row.copy(items = filtered)
+        }
+        val currentForYou = _forYouState.value
+        if (currentForYou is CatalogUiState.Success) {
+            _forYouState.value = CatalogUiState.Success(currentForYou.items.filterNot(::matchesItem))
+        }
+    }
+
+    fun invalidatePersonalizedHomeCategories() {
+        _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+            listOf(HomeCategoryType.FOR_YOU_SERIES, HomeCategoryType.FOR_YOU_MOVIES).forEach { cat ->
+                val prev = this[cat]
+                if (prev != null) {
+                    put(cat, prev.copy(loadedAtMs = 0L))
+                }
+            }
+        }
     }
 
     fun selectHomePlatform(platform: StreamingPlatform?) {
@@ -2567,6 +2735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return _activeBottomTab.value == BottomNavTab.HOME &&
             _activeMainTab.value == "Tümü" &&
             _activeFolder.value == null &&
+            _activeSeeAllCategory.value == null &&
             _selectedCategory.value == "Tümü" &&
             _searchQuery.value.isEmpty()
     }
@@ -2575,6 +2744,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeBottomTab.value = BottomNavTab.HOME
         _activeMainTab.value = "Tümü"
         _activeFolder.value = null
+        _activeSeeAllCategory.value = null
         _selectedCategory.value = "Tümü"
         _selectedPlatform.value = null
         if (_searchQuery.value.isNotEmpty() || _isRemoteSearchResult.value) {

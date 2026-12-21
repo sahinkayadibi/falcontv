@@ -37,6 +37,10 @@ data class TmdbMovie(
     @SerializedName("backdrop_path") val backdropPath: String?,
     @SerializedName("release_date") val releaseDate: String?,
     @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("vote_count") val voteCount: Int = 0,
+    @SerializedName("popularity") val popularity: Double = 0.0,
+    @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("origin_country") val originCountry: List<String>? = null,
     @SerializedName("genre_ids") val genreIds: List<Int>? = null
 ) {
     val fullPosterUrl: String
@@ -58,6 +62,10 @@ data class TmdbTvShow(
     @SerializedName("backdrop_path") val backdropPath: String?,
     @SerializedName("first_air_date") val firstAirDate: String?,
     @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("vote_count") val voteCount: Int = 0,
+    @SerializedName("popularity") val popularity: Double = 0.0,
+    @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("origin_country") val originCountry: List<String>? = null,
     @SerializedName("genre_ids") val genreIds: List<Int>? = null
 ) {
     val fullPosterUrl: String
@@ -130,7 +138,8 @@ data class TmdbMovieDetail(
     @SerializedName("genres") val genres: List<TmdbGenre>?,
     @SerializedName("credits") val credits: TmdbCredits?,
     @SerializedName("videos") val videos: TmdbVideos? = null,
-    @SerializedName("images") val images: TmdbImages? = null
+    @SerializedName("images") val images: TmdbImages? = null,
+    @SerializedName("original_language") val originalLanguage: String? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -169,7 +178,8 @@ data class TmdbTvDetail(
     @SerializedName("credits") val credits: TmdbCredits?,
     @SerializedName("videos") val videos: TmdbVideos? = null,
     @SerializedName("images") val images: TmdbImages? = null,
-    @SerializedName("seasons") val seasons: List<TmdbTvSeasonSummary>? = null
+    @SerializedName("seasons") val seasons: List<TmdbTvSeasonSummary>? = null,
+    @SerializedName("original_language") val originalLanguage: String? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""

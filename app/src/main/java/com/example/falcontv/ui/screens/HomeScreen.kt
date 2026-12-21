@@ -1,5 +1,6 @@
 package com.example.falcontv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +75,8 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.HiddenContentHelper
+import com.example.falcontv.data.model.HomeCategoryRowState
+import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.WatchProgress
@@ -138,8 +142,8 @@ fun HomeScreen(
     val selectedPlatform by viewModel.selectedPlatform.collectAsState()
     val platformContentState by viewModel.platformContentState.collectAsState()
     val heroBannerItems by viewModel.heroBannerItems.collectAsState()
-    val homeFeaturedMovies by viewModel.homeFeaturedMovies.collectAsState()
-    val homeFeaturedSeries by viewModel.homeFeaturedSeries.collectAsState()
+    val homeCategoryRows by viewModel.homeCategoryRows.collectAsState()
+    val activeSeeAllCategory by viewModel.activeSeeAllCategory.collectAsState()
     val homeSelectedPlatform by viewModel.homeSelectedPlatform.collectAsState()
     val homePlatformItems by viewModel.homePlatformItems.collectAsState()
     val isHomePlatformLoading by viewModel.isHomePlatformLoading.collectAsState()
@@ -164,11 +168,14 @@ fun HomeScreen(
     val visibleHeroBannerItems = remember(heroBannerItems, hiddenItems) {
         HiddenContentHelper.filterVisibleHeroes(heroBannerItems, hiddenItems)
     }
-    val visibleHomeFeaturedMovies = remember(homeFeaturedMovies, hiddenItems) {
-        HiddenContentHelper.filterVisibleItems(homeFeaturedMovies, hiddenItems)
-    }
-    val visibleHomeFeaturedSeries = remember(homeFeaturedSeries, hiddenItems) {
-        HiddenContentHelper.filterVisibleItems(homeFeaturedSeries, hiddenItems)
+    val visibleHomeCategoryRows = remember(homeCategoryRows, hiddenItems) {
+        if (hiddenItems.isEmpty()) {
+            homeCategoryRows
+        } else {
+            homeCategoryRows.mapValues { (_, row) ->
+                row.copy(items = HiddenContentHelper.filterVisibleItems(row.items, hiddenItems))
+            }
+        }
     }
     val visibleHomePlatformItems = remember(homePlatformItems, hiddenItems) {
         HiddenContentHelper.filterVisibleItems(homePlatformItems, hiddenItems)
@@ -243,6 +250,13 @@ fun HomeScreen(
     var restoreTabContentFocusTop by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var restoreTabContentFocus by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var tabSelectFocusRequestId by remember { mutableIntStateOf(0) }
+    val homeFeedListState = rememberLazyListState()
+    var returnToHomeCategory by remember { mutableStateOf<HomeCategoryType?>(null) }
+
+    BackHandler(enabled = !isMyListView && activeBottomTab == BottomNavTab.HOME && activeSeeAllCategory != null) {
+        returnToHomeCategory = activeSeeAllCategory
+        viewModel.closeHomeCategorySeeAll()
+    }
 
     val isAnySubSheetOpen = accountDialogMode != null ||
         playbackSettingsSection != null ||
@@ -788,47 +802,80 @@ fun HomeScreen(
                             }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.HOME && searchQuery.isBlank() && activeFolder == null && selectedCategory == "Tümü") {
-                        val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
-                        HomeShowcaseFeed(
-                            heroItems = visibleHeroBannerItems,
-                            continueWatchingItems = visibleContinueWatchingItems,
-                            featuredMovies = visibleHomeFeaturedMovies,
-                            featuredSeries = visibleHomeFeaturedSeries,
-                            liveTvChannels = liveTvChannels,
-                            orderedPlatforms = orderedPlatforms,
-                            selectedHomePlatform = homeSelectedPlatform,
-                            homePlatformItems = visibleHomePlatformItems,
-                            isHomePlatformLoading = isHomePlatformLoading,
-                            activeProvider = activeProvider,
-                            providerCatalogItems = providerItems,
-                            favoriteKeySet = favoriteKeySet,
-                            savedKeySet = savedKeySet,
-                            onPlayHeroNow = { viewModel.quickPlayHeroItem(it) },
-                            onOpenHeroDetails = { onContentItemSelected(it.toContentItem()) },
-                            onToggleSaveHero = { viewModel.toggleSavedItem(it.toContentItem()) },
-                            onResumeWatchProgress = onResumeWatchProgress,
-                            onRemoveContinueWatching = onRemoveContinueWatching,
-                            onOpenMoviesTab = { viewModel.selectBottomTab(BottomNavTab.MOVIES) },
-                            onOpenSeriesTab = { viewModel.selectBottomTab(BottomNavTab.SERIES) },
-                            onOpenLiveTvTab = { viewModel.selectBottomTab(BottomNavTab.LIVE_TV) },
-                            onOpenPlatformsTab = { viewModel.selectBottomTab(BottomNavTab.PLATFORMS) },
-                            onSelectHomePlatform = { viewModel.selectHomePlatform(it) },
-                            onPlayLiveTvChannel = { viewModel.playLiveTvChannel(it) },
-                            onContentItemSelected = onContentItemSelected,
-                            onToggleFavorite = onToggleFavorite,
-                            onOpenProviderManager = onOpenProviderManager,
-                            contentEntryFocusRequester = activeContentFocusRequester,
-                            onItemFocused = { lastFocusedContentRequester = it },
-                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
-                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
-                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
-                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() },
-                            onMoveLeftToSideRail = if (useSideRail) {
-                                { sideRailActiveFocusRequester.safeRequestFocus() }
-                            } else {
-                                null
-                            }
-                        )
+                        val seeAllCat = activeSeeAllCategory
+                        if (seeAllCat != null) {
+                            val seeAllRowState = visibleHomeCategoryRows[seeAllCat] ?: HomeCategoryRowState(category = seeAllCat)
+                            HomeCategorySeeAllGrid(
+                                category = seeAllCat,
+                                rowState = seeAllRowState,
+                                favoriteKeySet = favoriteKeySet,
+                                onClose = {
+                                    returnToHomeCategory = seeAllCat
+                                    viewModel.closeHomeCategorySeeAll()
+                                },
+                                onRetry = { viewModel.ensureHomeCategoryLoaded(seeAllCat, forceRefresh = true) },
+                                onLoadMore = { viewModel.loadMoreHomeCategory(seeAllCat) },
+                                onContentItemSelected = onContentItemSelected,
+                                onToggleFavorite = onToggleFavorite,
+                                onDismissHomeItem = { viewModel.dismissHomeContentItem(it) },
+                                contentEntryFocusRequester = activeContentFocusRequester,
+                                onItemFocused = { lastFocusedContentRequester = it },
+                                onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                                onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
+                                onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
+                                onMoveLeftToSideRail = if (useSideRail) {
+                                    { sideRailActiveFocusRequester.safeRequestFocus() }
+                                } else {
+                                    null
+                                }
+                            )
+                        } else {
+                            val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
+                            HomeShowcaseFeed(
+                                heroItems = visibleHeroBannerItems,
+                                continueWatchingItems = visibleContinueWatchingItems,
+                                homeCategoryRows = visibleHomeCategoryRows,
+                                liveTvChannels = liveTvChannels,
+                                orderedPlatforms = orderedPlatforms,
+                                selectedHomePlatform = homeSelectedPlatform,
+                                homePlatformItems = visibleHomePlatformItems,
+                                isHomePlatformLoading = isHomePlatformLoading,
+                                activeProvider = activeProvider,
+                                providerCatalogItems = providerItems,
+                                favoriteKeySet = favoriteKeySet,
+                                savedKeySet = savedKeySet,
+                                onPlayHeroNow = { viewModel.quickPlayHeroItem(it) },
+                                onOpenHeroDetails = { onContentItemSelected(it.toContentItem()) },
+                                onToggleSaveHero = { viewModel.toggleSavedItem(it.toContentItem()) },
+                                onResumeWatchProgress = onResumeWatchProgress,
+                                onRemoveContinueWatching = onRemoveContinueWatching,
+                                onEnsureCategoryLoaded = { viewModel.ensureHomeCategoryLoaded(it) },
+                                onLoadMoreCategory = { viewModel.loadMoreHomeCategory(it) },
+                                onOpenCategorySeeAll = { viewModel.openHomeCategorySeeAll(it) },
+                                onDismissHomeItem = { viewModel.dismissHomeContentItem(it) },
+                                onOpenLiveTvTab = { viewModel.selectBottomTab(BottomNavTab.LIVE_TV) },
+                                onOpenPlatformsTab = { viewModel.selectBottomTab(BottomNavTab.PLATFORMS) },
+                                onSelectHomePlatform = { viewModel.selectHomePlatform(it) },
+                                onPlayLiveTvChannel = { viewModel.playLiveTvChannel(it) },
+                                onContentItemSelected = onContentItemSelected,
+                                onToggleFavorite = onToggleFavorite,
+                                onOpenProviderManager = onOpenProviderManager,
+                                feedListState = homeFeedListState,
+                                returnToCategory = returnToHomeCategory,
+                                onReturnToCategoryHandled = { returnToHomeCategory = null },
+                                contentEntryFocusRequester = activeContentFocusRequester,
+                                onItemFocused = { lastFocusedContentRequester = it },
+                                onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                                onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
+                                onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
+                                onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() },
+                                onMoveLeftToSideRail = if (useSideRail) {
+                                    { sideRailActiveFocusRequester.safeRequestFocus() }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
                     } else {
                     // Catalog State Processing
                     val myListSourceItems = when (activeMyListSection) {
