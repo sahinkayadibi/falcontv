@@ -7,10 +7,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -34,8 +46,22 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,9 +101,9 @@ import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
-import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * Üst çubuk:
@@ -91,6 +117,7 @@ fun FalconTopHeaderBar(
     searchPlaceholder: String,
     isMyListActive: Boolean,
     savedCount: Int,
+    showMenuButton: Boolean = true,
     onOpenDrawer: () -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onToggleMyList: () -> Unit,
@@ -166,59 +193,64 @@ fun FalconTopHeaderBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Uygulama Logosu + Üzerinde 3 Çizgi Menü İkonu
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .scale(if (isMenuFocused) 1.08f else 1f)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(
-                        if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                    .border(
-                        width = if (isMenuFocused) 2.5.dp else 1.dp,
-                        color = if (isMenuFocused) {
-                            Color.White
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                        },
-                        shape = RoundedCornerShape(13.dp)
-                    )
-                    .focusRequester(menuButtonFocusRequester)
-                    .onFocusChanged { state ->
-                        isMenuFocused = state.isFocused
-                        onMenuFocusChanged(state.isFocused)
-                    }
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
-                            onMoveDownToContent?.invoke() ?: false
-                        } else {
-                            false
-                        }
-                    }
-                    .clickable { onOpenDrawer() },
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                    contentDescription = "Falcon TV Menü",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+            if (showMenuButton) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .size(44.dp)
+                        .scale(if (isMenuFocused) 1.08f else 1f)
+                        .clip(RoundedCornerShape(13.dp))
                         .background(
-                            if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.52f)
-                            else Color.Black.copy(alpha = 0.42f)
+                            if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                            else MaterialTheme.colorScheme.surfaceVariant
                         )
-                )
-                Icon(
-                    imageVector = Icons.Default.Menu,
-                    contentDescription = "Menüyü Aç",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
+                        .border(
+                            width = if (isMenuFocused) 2.5.dp else 1.dp,
+                            color = if (isMenuFocused) {
+                                Color.White
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            },
+                            shape = RoundedCornerShape(13.dp)
+                        )
+                        .focusRequester(menuButtonFocusRequester)
+                        .onFocusChanged { state ->
+                            isMenuFocused = state.isFocused
+                            onMenuFocusChanged(state.isFocused)
+                        }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
+                                onMoveDownToContent?.invoke() ?: false
+                            } else if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
+                                searchContainerFocusRequester.safeRequestFocus()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .clickable { onOpenDrawer() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        contentDescription = "Falcon TV Menü",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.52f)
+                                else Color.Black.copy(alpha = 0.42f)
+                            )
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Menu,
+                        contentDescription = "Menüyü Aç",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
             // Arama Kutusu (TV'de tıklayarak-yazma; odaklanınca klavyeyi otomatik açmaz ve Aşağı tuşunda orta içeriğe geçer)
@@ -556,7 +588,7 @@ fun HeroMovieCarousel(
     ) {
         HorizontalPager(
             state = pagerState,
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             pageSpacing = 12.dp,
             modifier = Modifier.fillMaxWidth()
         ) { page ->
@@ -1114,7 +1146,7 @@ fun HomeShowcaseFeed(
                         }
                     } else {
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             itemsIndexed(
@@ -1169,7 +1201,7 @@ fun HomeShowcaseFeed(
                 HomeRowLoadingPlaceholder()
             } else {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
                         if (isTv && ev.type == KeyEventType.KeyDown) {
@@ -1242,7 +1274,7 @@ fun HomeShowcaseFeed(
                 HomeRowLoadingPlaceholder()
             } else {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
                         if (isTv && ev.type == KeyEventType.KeyDown) {
@@ -1337,7 +1369,7 @@ fun HomeShowcaseFeed(
             )
             LazyRow(
                 state = liveTvRowState,
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.onPreviewKeyEvent { ev ->
                     if (isTv && ev.type == KeyEventType.KeyDown) {
@@ -1395,7 +1427,7 @@ fun HomeShowcaseFeed(
             )
             // Kullanıcının sıraladığı platform logoları
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.onPreviewKeyEvent { ev ->
                     if (isTv && ev.type == KeyEventType.KeyDown) {
@@ -1444,7 +1476,7 @@ fun HomeShowcaseFeed(
                 HomeRowLoadingPlaceholder()
             } else if (homePlatformItems.isNotEmpty()) {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
                         if (isTv && ev.type == KeyEventType.KeyDown) {
@@ -1504,7 +1536,7 @@ fun HomeShowcaseFeed(
                         .take(16)
                 }
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
                         if (isTv && ev.type == KeyEventType.KeyDown) {

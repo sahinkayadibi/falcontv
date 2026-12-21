@@ -1,13 +1,15 @@
 package com.example.falcontv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,7 +18,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,12 +31,9 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
@@ -53,7 +51,6 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
-import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
@@ -62,7 +59,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
@@ -71,8 +67,6 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import com.example.falcontv.BuildConfig
-import com.example.falcontv.data.update.AppUpdateState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -90,20 +84,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
+import com.example.falcontv.BuildConfig
 import com.example.falcontv.R
 import com.example.falcontv.data.model.AccountAuthMethod
 import com.example.falcontv.data.model.AccountSheetTab
@@ -125,13 +119,13 @@ import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.data.update.AppUpdateState
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
-import kotlin.math.roundToInt
+import com.example.falcontv.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-import com.example.falcontv.ui.viewmodel.MainViewModel
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -275,6 +269,8 @@ fun HomeScreen(
 
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val useSideRail = isTv || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -896,6 +892,7 @@ fun HomeScreen(
                     searchPlaceholder = searchPlaceholder,
                     isMyListActive = isMyListView,
                     savedCount = savedItems.size,
+                    showMenuButton = !useSideRail,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onSearchQueryChanged = onSearchQueryChanged,
                     onToggleMyList = {
@@ -912,75 +909,35 @@ fun HomeScreen(
                 )
             },
             bottomBar = {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 4.dp,
-                    modifier = Modifier
-                        .tvSafeOverscanPadding(
-                            isTv = isTv,
-                            horizontal = 16.dp,
-                            vertical = 4.dp
-                        )
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionUp) {
-                                focusActiveMiddleContent()
-                            } else {
-                                false
-                            }
-                        }
-                ) {
-                    val navItems = listOf(
-                        Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
-                        Triple(BottomNavTab.MOVIES, strings.navMovies, Icons.Default.Movie),
-                        Triple(BottomNavTab.SERIES, strings.navSeries, Icons.Default.VideoLibrary),
-                        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
-                        Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps)
+                if (!useSideRail) {
+                    FalconBottomBar(
+                        activeBottomTab = activeBottomTab,
+                        onTabSelected = { viewModel.selectBottomTab(it) },
+                        isMyListView = isMyListView,
+                        isTv = isTv,
+                        onFocusActiveMiddleContent = { focusActiveMiddleContent() }
                     )
-                    navItems.forEachIndexed { idx, (tab, label, icon) ->
-                        val isSelected = !isMyListView && activeBottomTab == tab
-                        val attachBottomRequester = isSelected || (isMyListView && idx == 0)
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = { viewModel.selectBottomTab(tab) },
-                            icon = {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = label,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            modifier = Modifier
-                                .then(
-                                    if (attachBottomRequester) Modifier.focusRequester(bottomNavFocusRequester)
-                                    else Modifier
-                                )
-                                .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
-                        )
-                    }
                 }
             },
             containerColor = MaterialTheme.colorScheme.background
         ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                if (useSideRail) {
+                    FalconSideRail(
+                        activeBottomTab = activeBottomTab,
+                        onTabSelected = { viewModel.selectBottomTab(it) },
+                        isMyListView = isMyListView,
+                        isTv = isTv,
+                        onFocusActiveContent = { focusTopContent() },
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        menuButtonFocusRequester = menuButtonFocusRequester
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Active Provider / Folder Banner (always shown when a single site source is selected, searching, or browsing a folder)
                     val isGlobalSearchTab = activeBottomTab == BottomNavTab.HOME ||
@@ -1931,6 +1888,7 @@ fun HomeScreen(
         }
     }
 }
+}
 
 @Composable
 fun FolderCard(
@@ -2175,7 +2133,7 @@ fun FalconPosterCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(175.dp)
+                .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .then(
@@ -2725,3 +2683,61 @@ private fun DownloadedItemCard(
         }
     }
 }
+
+@Composable
+fun FalconBottomBar(activeBottomTab: BottomNavTab, onTabSelected: (BottomNavTab) -> Unit, isMyListView: Boolean, isTv: Boolean, onFocusActiveMiddleContent: () -> Boolean) {
+    val strings = LocalFalconStrings.current
+    val navItems = listOf(BottomNavTab.HOME to strings.home to Icons.Default.Home, BottomNavTab.MOVIES to strings.navMovies to Icons.Default.Movie, BottomNavTab.SERIES to strings.navSeries to Icons.Default.VideoLibrary, BottomNavTab.LIVE_TV to strings.navLiveTv to Icons.Default.Tv, BottomNavTab.PLATFORMS to strings.navPlatforms to Icons.Default.Apps)
+    Row(
+        modifier = Modifier.fillMaxWidth().background(Color(0xFF121216).copy(alpha = 0.95f)).drawBehind { drawLine(Color.White.copy(alpha = 0.08f), Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }.tvSafeOverscanPadding(isTv, horizontal = 16.dp, vertical = 4.dp).onPreviewKeyEvent { ev -> if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) onFocusActiveMiddleContent() else false }.padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        navItems.forEachIndexed { idx, item ->
+            val tab = item.first.first; val label = item.first.second; val icon = item.second
+            val isSelected = !isMyListView && activeBottomTab == tab
+            Box(
+                modifier = Modifier.weight(1f).height(48.dp).tvFocusHighlight(shape = RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent).clickable { onTabSelected(tab) },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(imageVector = icon, contentDescription = label, tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(text = label, fontSize = 10.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium, color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun FalconSideRail(activeBottomTab: BottomNavTab, onTabSelected: (BottomNavTab) -> Unit, isMyListView: Boolean, isTv: Boolean, onFocusActiveContent: () -> Boolean, onOpenDrawer: () -> Unit, menuButtonFocusRequester: FocusRequester) {
+    val strings = LocalFalconStrings.current
+    var isMenuFocused by remember { mutableStateOf(false) }
+    val navItems = listOf(BottomNavTab.HOME to strings.home to Icons.Default.Home, BottomNavTab.MOVIES to strings.navMovies to Icons.Default.Movie, BottomNavTab.SERIES to strings.navSeries to Icons.Default.VideoLibrary, BottomNavTab.LIVE_TV to strings.navLiveTv to Icons.Default.Tv, BottomNavTab.PLATFORMS to strings.navPlatforms to Icons.Default.Apps)
+    Column(
+        modifier = Modifier.fillMaxHeight().width(64.dp).background(Color(0xFF121216).copy(alpha = 0.95f)).drawBehind { drawLine(Color.White.copy(alpha = 0.08f), Offset(size.width, 0f), Offset(size.width, size.height), 1.dp.toPx()) }.verticalScroll(rememberScrollState()).tvSafeOverscanPadding(isTv, horizontal = 4.dp, vertical = 16.dp).onPreviewKeyEvent { ev -> if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) onFocusActiveContent() else false }.padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(modifier = Modifier.size(44.dp).scale(if (isMenuFocused) 1.08f else 1f).clip(RoundedCornerShape(13.dp)).background(if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant).border(width = if (isMenuFocused) 2.5.dp else 1.dp, color = if (isMenuFocused) Color.White else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(13.dp)).focusRequester(menuButtonFocusRequester).onFocusChanged { isMenuFocused = it.isFocused }.clickable { onOpenDrawer() }, contentAlignment = Alignment.Center) {
+            Image(painter = painterResource(id = R.drawable.ic_launcher_foreground), contentDescription = " Falcon TV Men�\, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+ Box(modifier = Modifier.fillMaxSize().background(if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.52f) else Color.Black.copy(alpha = 0.42f)))
+ Icon(imageVector = Icons.Default.Menu, contentDescription = \Men�y� A�\, tint = Color.White, modifier = Modifier.size(22.dp))
+ }
+ Spacer(modifier = Modifier.height(16.dp))
+ navItems.forEachIndexed { idx, item ->
+ val tab = item.first.first; val label = item.first.second; val icon = item.second
+ val isSelected = !isMyListView && activeBottomTab == tab
+ Box(modifier = Modifier.size(56.dp).tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.1f).clip(RoundedCornerShape(16.dp)).background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent).clickable { onTabSelected(tab) }, contentAlignment = Alignment.Center) {
+ Column(horizontalAlignment = Alignment.CenterHorizontally) {
+ Icon(imageVector = icon, contentDescription = label, tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+ Spacer(modifier = Modifier.height(4.dp))
+ Text(text = label, fontSize = 9.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium, color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+ }
+ }
+ }
+ }
+}
+
