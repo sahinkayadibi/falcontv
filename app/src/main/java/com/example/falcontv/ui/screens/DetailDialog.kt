@@ -48,14 +48,25 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -75,10 +86,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
+import kotlin.math.abs
+import coil.Coil
 import coil.compose.AsyncImage
-import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import coil.size.Precision
+import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -162,10 +176,33 @@ fun ContentDetailScreen(
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
 
-    val detailImageUrl = remember(detail.posterUrl, detail.backdropUrl) {
-        detail.backdropUrl.ifBlank { detail.posterUrl }
+    val ambientPosterUrl = remember(detail.posterUrl, detail.backdropUrl) {
+        detail.posterUrl.ifBlank { detail.backdropUrl }
     }
-    val themeBackgroundColor = Color(0xFF0E0E10)
+    val ambientFallbackUrl = remember(detail.posterUrl, detail.backdropUrl) {
+        if (detail.posterUrl.isNotBlank() && detail.backdropUrl.isNotBlank()) detail.backdropUrl else ""
+    }
+    val ambientAtmosphere = rememberAmbientPosterAtmosphere(
+        posterUrl = ambientPosterUrl,
+        fallbackUrl = ambientFallbackUrl
+    )
+    val ambientSurfaceBase by animateColorAsState(
+        targetValue = lerp(Color(0xFF141418), ambientAtmosphere.extractedColor, 0.25f),
+        animationSpec = tween(durationMillis = 350),
+        label = "detailAmbientSurface"
+    )
+    val ambientButtonColor = ambientSurfaceBase.copy(alpha = 0.62f)
+    val ambientCardColor = ambientSurfaceBase.copy(alpha = 0.66f)
+    val ambientBorderColor = lerp(ambientSurfaceBase, Color.White, 0.18f).copy(alpha = 0.55f)
+    val ambientScrimBrush = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Black.copy(alpha = 0.35f),
+                0.5f to Color.Black.copy(alpha = 0.65f),
+                1.0f to Color.Black.copy(alpha = 0.78f)
+            )
+        )
+    }
     val themeAccentColor = Color(0xFF8B5CF6)
 
     val sectionTabs = if (isSeries) {
@@ -200,14 +237,34 @@ fun ContentDetailScreen(
         mutableIntStateOf(initialSeason)
     }
 
-    FadedPosterBackground(
-        imageUrl = detailImageUrl,
-        backgroundColor = themeBackgroundColor,
-        modifier = Modifier.fillMaxSize()
+    // 1. Taban Katmanı: Sabit çok koyu nötr zemin
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0A0C))
     ) {
+        // 2. Tüm Sayfayı Saran "Ambient Poster" Katmanı
+        ambientAtmosphere.bitmap?.let { ambientBitmap ->
+            Image(
+                bitmap = ambientBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // 3. Okunabilirlik Perdesi (Nötr Koyu Scrim)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ambientScrimBrush)
+        )
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color.Transparent)
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
@@ -223,21 +280,37 @@ fun ContentDetailScreen(
                             model = if (detail.backdropUrl.isNotBlank()) detail.backdropUrl else detail.posterUrl,
                             contentDescription = detail.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to Color.Black,
+                                                0.55f to Color.Black,
+                                                0.85f to Color.Black.copy(alpha = 0.35f),
+                                                1.0f to Color.Transparent
+                                            )
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
                         )
                     }
 
-                    // Multi-stop Vignette Gradient to pure deep dark background
+                    // Soft readability vignette over hero fading cleanly to transparent
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
-                                        0.0f to Color.Black.copy(alpha = 0.30f),
-                                        0.40f to Color.Black.copy(alpha = 0.55f),
-                                        0.72f to themeBackgroundColor.copy(alpha = 0.82f),
-                                        1.0f to themeBackgroundColor
+                                        0.0f to Color.Black.copy(alpha = 0.22f),
+                                        0.50f to Color.Black.copy(alpha = 0.38f),
+                                        0.85f to Color.Black.copy(alpha = 0.20f),
+                                        1.0f to Color.Transparent
                                     )
                                 )
                             )
@@ -366,7 +439,8 @@ fun ContentDetailScreen(
                         ) {
                             items(detail.genres) { genre ->
                                 Surface(
-                                    color = Color(0xFF1E1E2C),
+                                    color = ambientButtonColor,
+                                    border = BorderStroke(1.dp, ambientBorderColor),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Text(
@@ -453,7 +527,8 @@ fun ContentDetailScreen(
                         if (resumeProgress != null && primaryEpisode != null) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF1E1E2C),
+                                color = ambientButtonColor,
+                                border = BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(52.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
@@ -513,7 +588,8 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (isSaved) Color(0xFF8B5CF6) else Color(0xFF1E1E2C),
+                                color = if (isSaved) Color(0xFF8B5CF6) else ambientButtonColor,
+                                border = if (isSaved) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
@@ -544,7 +620,8 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (isFavorite) Color(0xFFE11D48) else Color(0xFF1E1E2C),
+                                color = if (isFavorite) Color(0xFFE11D48) else ambientButtonColor,
+                                border = if (isFavorite) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
@@ -575,7 +652,8 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF1E1E2C),
+                                color = ambientButtonColor,
+                                border = BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
@@ -598,7 +676,8 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (isDownloaded) Color(0xFF10B981) else Color(0xFF1E1E2C),
+                                color = if (isDownloaded) Color(0xFF10B981) else ambientButtonColor,
+                                border = if (isDownloaded) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
@@ -633,7 +712,8 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF1E1E2C),
+                                color = ambientButtonColor,
+                                border = BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
@@ -671,7 +751,8 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (isHidden) Color(0xFF7C3AED) else Color(0xFF1E1E2C),
+                                color = if (isHidden) Color(0xFF7C3AED) else ambientButtonColor,
+                                border = if (isHidden) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
@@ -735,7 +816,8 @@ fun ContentDetailScreen(
                         val isSelected = activeTab == tab
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = if (isSelected) Color(0xFF8B5CF6) else Color(0xFF1E1E2C),
+                            color = if (isSelected) Color(0xFF8B5CF6) else ambientButtonColor,
+                            border = if (isSelected) null else BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier
                                 .tvFocusHighlight(shape = RoundedCornerShape(20.dp), scaleOnFocus = 1.05f)
                                 .clickable { activeTab = tab }
@@ -787,10 +869,10 @@ fun ContentDetailScreen(
                                             .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
                                             .clickable { selectedSeason = season },
                                         shape = RoundedCornerShape(14.dp),
-                                        color = if (isSelected) Color(0xFF39352B) else Color.Transparent,
-                                        border = androidx.compose.foundation.BorderStroke(
+                                        color = if (isSelected) Color(0xFF39352B) else ambientSurfaceBase.copy(alpha = 0.55f),
+                                        border = BorderStroke(
                                             1.dp,
-                                            if (isSelected) Color(0xFF8B8068) else Color(0xFF2E2E3E)
+                                            if (isSelected) Color(0xFF8B8068) else ambientBorderColor
                                         )
                                     ) {
                                         Column(
@@ -847,7 +929,8 @@ fun ContentDetailScreen(
                                         .width(260.dp)
                                         .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.03f)
                                         .clickable(enabled = ep.url.isNotBlank()) { onPlayEpisode(ep) },
-                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14141E)),
+                                    colors = CardDefaults.cardColors(containerColor = ambientCardColor),
+                                    border = BorderStroke(1.dp, ambientBorderColor),
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
                                     Column {
@@ -855,7 +938,7 @@ fun ContentDetailScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(140.dp)
-                                                .background(Color(0xFF1E1E2C))
+                                                .background(ambientSurfaceBase.copy(alpha = 0.60f))
                                         ) {
                                             if (ep.thumbnailUrl.isNotBlank() || detail.posterUrl.isNotBlank()) {
                                                 AsyncImage(
@@ -987,7 +1070,9 @@ fun ContentDetailScreen(
                         onSeasonSelected = { selectedSeason = it },
                         allSeasons = episodesBySeason.keys.toList(),
                         onPlayEpisode = onPlayEpisode,
-                        accentColor = themeAccentColor
+                        accentColor = themeAccentColor,
+                        cardColor = ambientCardColor,
+                        cardBorderColor = ambientBorderColor
                     )
                 }
             }
@@ -1030,8 +1115,8 @@ fun ContentDetailScreen(
                                 ) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = Color(0xFF1E1E2C),
-                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                        color = ambientButtonColor,
+                                        border = BorderStroke(1.dp, ambientBorderColor),
                                         modifier = Modifier.size(72.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1094,7 +1179,8 @@ fun ContentDetailScreen(
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
                                 .clickable { isTrailerDialogOpen = true },
                             shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF14141E))
+                            colors = CardDefaults.cardColors(containerColor = ambientCardColor),
+                            border = BorderStroke(1.dp, ambientBorderColor)
                         ) {
                             Column {
                                 Box(
@@ -1180,7 +1266,8 @@ fun ContentDetailScreen(
                                         .clickable {
                                             onSelectSimilarContent?.invoke(similar)
                                         },
-                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14141E)),
+                                    colors = CardDefaults.cardColors(containerColor = ambientCardColor),
+                                    border = BorderStroke(1.dp, ambientBorderColor),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Column {
@@ -1188,7 +1275,7 @@ fun ContentDetailScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(180.dp)
-                                                .background(Color(0xFF1E1E2C))
+                                                .background(ambientSurfaceBase.copy(alpha = 0.60f))
                                         ) {
                                             if (similar.posterUrl.isNotBlank()) {
                                                 AsyncImage(
@@ -1242,17 +1329,26 @@ fun ContentDetailScreen(
                         )
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        DetailTableRow(label = "Yayın Durumu", value = detail.status)
-                        HorizontalDivider(color = Color(0xFF1E1E2C))
-                        DetailTableRow(label = "Yayın Yılı", value = detail.year)
-                        HorizontalDivider(color = Color(0xFF1E1E2C))
-                        DetailTableRow(label = "Süre", value = detail.duration)
-                        HorizontalDivider(color = Color(0xFF1E1E2C))
-                        DetailTableRow(label = "Yönetmen", value = detail.director)
-                        HorizontalDivider(color = Color(0xFF1E1E2C))
-                        DetailTableRow(label = "Menşe Ülke", value = detail.country)
-                        HorizontalDivider(color = Color(0xFF1E1E2C))
-                        DetailTableRow(label = "Platform", value = "Falcon TV VIP")
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = ambientCardColor,
+                            border = BorderStroke(1.dp, ambientBorderColor),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                DetailTableRow(label = "Yayın Durumu", value = detail.status)
+                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
+                                DetailTableRow(label = "Yayın Yılı", value = detail.year)
+                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
+                                DetailTableRow(label = "Süre", value = detail.duration)
+                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
+                                DetailTableRow(label = "Yönetmen", value = detail.director)
+                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
+                                DetailTableRow(label = "Menşe Ülke", value = detail.country)
+                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
+                                DetailTableRow(label = "Platform", value = "Falcon TV VIP")
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(40.dp))
                     }
@@ -1267,7 +1363,8 @@ fun ContentDetailScreen(
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
                 .padding(16.dp)
                 .statusBarsPadding()
-                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                .background(ambientButtonColor, CircleShape)
+                .border(1.dp, ambientBorderColor, CircleShape)
                 .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
         ) {
             Icon(
@@ -1963,7 +2060,9 @@ private fun EpisodeRatingMap(
     onSeasonSelected: (Int) -> Unit,
     allSeasons: List<Int>,
     onPlayEpisode: (Episode) -> Unit,
-    accentColor: Color
+    accentColor: Color,
+    cardColor: Color = Color(0xFF14141E).copy(alpha = 0.85f),
+    cardBorderColor: Color = Color.White.copy(alpha = 0.08f)
 ) {
     val ratedEpisodes = remember(episodes) { episodes.filter { it.voteAverage > 0.0 } }
     if (ratedEpisodes.isEmpty()) return
@@ -1984,8 +2083,8 @@ private fun EpisodeRatingMap(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 12.dp)
-            .background(Color(0xFF14141E).copy(alpha = 0.85f), shape = RoundedCornerShape(16.dp))
-            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)), shape = RoundedCornerShape(16.dp))
+            .background(cardColor, shape = RoundedCornerShape(16.dp))
+            .border(BorderStroke(1.dp, cardBorderColor), shape = RoundedCornerShape(16.dp))
             .padding(16.dp)
     ) {
         // Header Row: Title & Avg Summary
@@ -2038,7 +2137,8 @@ private fun EpisodeRatingMap(
                     val isSelected = season == selectedSeason
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) accentColor else Color(0xFF232334),
+                        color = if (isSelected) accentColor else cardColor,
+                        border = if (isSelected) null else BorderStroke(1.dp, cardBorderColor),
                         modifier = Modifier
                             .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.05f)
                             .clickable { onSeasonSelected(season) }
@@ -2104,7 +2204,7 @@ private fun EpisodeRatingMap(
         selectedPreviewEpisode?.let { ep ->
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = Color(0xFF1E1E2C),
+                color = cardColor,
                 border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2215,4 +2315,154 @@ private fun RatingLegendItem(label: String, color: Color) {
         )
     }
 }
+
+private data class AmbientPosterAtmosphere(
+    val bitmap: ImageBitmap? = null,
+    val extractedColor: Color = Color(0xFF1A1A1F)
+)
+
+@Composable
+private fun rememberAmbientPosterAtmosphere(
+    posterUrl: String,
+    fallbackUrl: String = ""
+): AmbientPosterAtmosphere {
+    val context = LocalContext.current
+    var atmosphere by remember(posterUrl) { mutableStateOf(AmbientPosterAtmosphere()) }
+
+    LaunchedEffect(posterUrl, fallbackUrl) {
+        val candidateUrls = listOf(posterUrl, fallbackUrl).filter { it.isNotBlank() }.distinct()
+        if (candidateUrls.isEmpty()) {
+            atmosphere = AmbientPosterAtmosphere()
+            return@LaunchedEffect
+        }
+        atmosphere = withContext(Dispatchers.Default) {
+            val loader = Coil.imageLoader(context)
+            var loadedBitmap: Bitmap? = null
+            for (url in candidateUrls) {
+                val decoded = runCatching {
+                    val request = ImageRequest.Builder(context)
+                        .data(url)
+                        .size(48, 72)
+                        .precision(Precision.INEXACT)
+                        .allowHardware(false)
+                        .bitmapConfig(Bitmap.Config.ARGB_8888)
+                        .build()
+                    val drawable = (loader.execute(request) as? SuccessResult)?.drawable
+                    (drawable as? BitmapDrawable)?.bitmap
+                }.getOrNull()
+                if (decoded != null && !decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
+                    loadedBitmap = decoded
+                    break
+                }
+            }
+
+            val sourceBitmap = loadedBitmap ?: return@withContext AmbientPosterAtmosphere()
+            val (targetW, targetH) = if (sourceBitmap.width >= sourceBitmap.height) {
+                72 to maxOf(1, (72f * sourceBitmap.height / sourceBitmap.width).toInt())
+            } else {
+                maxOf(1, (72f * sourceBitmap.width / sourceBitmap.height).toInt()) to 72
+            }
+            val tinyBitmap = runCatching {
+                if (sourceBitmap.width == targetW && sourceBitmap.height == targetH) {
+                    sourceBitmap
+                } else {
+                    Bitmap.createScaledBitmap(sourceBitmap, targetW, targetH, true)
+                }
+            }.getOrElse { sourceBitmap }
+
+            val extractedColor = extractMutedPosterColor(tinyBitmap)
+            val blurredBitmap = applyFastSoftwareBlur(tinyBitmap, radius = 3)
+            if (tinyBitmap !== sourceBitmap && tinyBitmap !== blurredBitmap && !tinyBitmap.isRecycled) {
+                tinyBitmap.recycle()
+            }
+            AmbientPosterAtmosphere(
+                bitmap = blurredBitmap.asImageBitmap(),
+                extractedColor = extractedColor
+            )
+        }
+    }
+
+    return atmosphere
+}
+
+private fun extractMutedPosterColor(bitmap: Bitmap): Color {
+    val fallback = Color(0xFF1A1A1F)
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return fallback
+    val readable = if (bitmap.config == Bitmap.Config.ARGB_8888) {
+        bitmap
+    } else {
+        runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return fallback
+    }
+    return try {
+        val pixels = IntArray(readable.width * readable.height)
+        readable.getPixels(pixels, 0, readable.width, 0, 0, readable.width, readable.height)
+        val hsv = FloatArray(3)
+
+        var mutedR = 0f
+        var mutedG = 0f
+        var mutedB = 0f
+        var mutedWeightSum = 0f
+
+        var avgR = 0L
+        var avgG = 0L
+        var avgB = 0L
+        var avgCount = 0
+
+        for (pixel in pixels) {
+            val alpha = (pixel ushr 24) and 0xFF
+            if (alpha < 128) continue
+            val r = (pixel ushr 16) and 0xFF
+            val g = (pixel ushr 8) and 0xFF
+            val b = pixel and 0xFF
+            android.graphics.Color.RGBToHSV(r, g, b, hsv)
+            val sat = hsv[1]
+            val value = hsv[2]
+
+            if (value in 0.06f..0.90f) {
+                avgR += r
+                avgG += g
+                avgB += b
+                avgCount++
+            }
+            if (sat >= 0.12f && value in 0.12f..0.78f) {
+                val satScore = 1f - abs(sat - 0.42f).coerceAtMost(0.42f) / 0.42f
+                val valScore = 1f - abs(value - 0.40f).coerceAtMost(0.40f) / 0.40f
+                val weight = 0.25f + satScore * 0.45f + valScore * 0.30f
+                mutedR += r * weight
+                mutedG += g * weight
+                mutedB += b * weight
+                mutedWeightSum += weight
+            }
+        }
+
+        val finalR: Int
+        val finalG: Int
+        val finalB: Int
+        when {
+            mutedWeightSum > 0f -> {
+                finalR = (mutedR / mutedWeightSum).toInt().coerceIn(0, 255)
+                finalG = (mutedG / mutedWeightSum).toInt().coerceIn(0, 255)
+                finalB = (mutedB / mutedWeightSum).toInt().coerceIn(0, 255)
+            }
+            avgCount > 0 -> {
+                finalR = (avgR / avgCount).toInt().coerceIn(0, 255)
+                finalG = (avgG / avgCount).toInt().coerceIn(0, 255)
+                finalB = (avgB / avgCount).toInt().coerceIn(0, 255)
+            }
+            else -> return fallback
+        }
+
+        android.graphics.Color.RGBToHSV(finalR, finalG, finalB, hsv)
+        hsv[1] = hsv[1].coerceAtMost(0.60f)
+        hsv[2] = hsv[2].coerceIn(0.18f, 0.58f)
+        Color(android.graphics.Color.HSVToColor(hsv))
+    } catch (_: Throwable) {
+        fallback
+    } finally {
+        if (readable !== bitmap && !readable.isRecycled) {
+            readable.recycle()
+        }
+    }
+}
+
 
