@@ -41,7 +41,6 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
@@ -61,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,8 +107,7 @@ import java.util.Locale
 
 /**
  * Üst çubuk:
- * - Solda: Uygulama logosunun üstünde 3 çizgi (menü ikonu)
- * - Ortada: Arama kutusu
+ * - Solda/Ortada: Arama kutusu
  * - Sağda: Kaydettiklerim kısayolu
  */
 @Composable
@@ -117,14 +116,12 @@ fun FalconTopHeaderBar(
     searchPlaceholder: String,
     isMyListActive: Boolean,
     savedCount: Int,
-    showMenuButton: Boolean = true,
-    onOpenDrawer: () -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onToggleMyList: () -> Unit,
-    menuButtonFocusRequester: FocusRequester = remember { FocusRequester() },
-    onMenuFocusChanged: (Boolean) -> Unit = {},
+    topBarFocusRequester: FocusRequester = remember { FocusRequester() },
     onSearchFocusChanged: (Boolean) -> Unit = {},
-    onMoveDownToContent: (() -> Boolean)? = null
+    onMoveDownToContent: (() -> Boolean)? = null,
+    onMoveLeftToSideRail: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -132,9 +129,8 @@ fun FalconTopHeaderBar(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val searchContainerFocusRequester = remember { FocusRequester() }
+    val searchContainerFocusRequester = topBarFocusRequester
     val searchInputFocusRequester = remember { FocusRequester() }
-    var isMenuFocused by remember { mutableStateOf(false) }
     var isSearchFocused by remember { mutableStateOf(false) }
     var isSearchEditingOnTv by remember { mutableStateOf(false) }
     var isMyListFocused by remember { mutableStateOf(false) }
@@ -192,67 +188,6 @@ fun FalconTopHeaderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Uygulama Logosu + Üzerinde 3 Çizgi Menü İkonu
-            if (showMenuButton) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .scale(if (isMenuFocused) 1.08f else 1f)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(
-                            if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                            else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                        .border(
-                            width = if (isMenuFocused) 2.5.dp else 1.dp,
-                            color = if (isMenuFocused) {
-                                Color.White
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                            },
-                            shape = RoundedCornerShape(13.dp)
-                        )
-                        .focusRequester(menuButtonFocusRequester)
-                        .onFocusChanged { state ->
-                            isMenuFocused = state.isFocused
-                            onMenuFocusChanged(state.isFocused)
-                        }
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
-                                onMoveDownToContent?.invoke() ?: false
-                            } else if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
-                                searchContainerFocusRequester.safeRequestFocus()
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .clickable { onOpenDrawer() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                        contentDescription = "Falcon TV Menü",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.52f)
-                                else Color.Black.copy(alpha = 0.42f)
-                            )
-                    )
-                    Icon(
-                        imageVector = Icons.Default.Menu,
-                        contentDescription = "Menüyü Aç",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
             // Arama Kutusu (TV'de tıklayarak-yazma; odaklanınca klavyeyi otomatik açmaz ve Aşağı tuşunda orta içeriğe geçer)
             Surface(
                 modifier = Modifier
@@ -302,8 +237,7 @@ fun FalconTopHeaderBar(
                                                     onMoveDownToContent?.invoke() ?: focusManager.moveFocus(FocusDirection.Down)
                                                 }
                                                 Key.DirectionLeft -> {
-                                                    menuButtonFocusRequester.safeRequestFocus()
-                                                    true
+                                                    onMoveLeftToSideRail?.invoke() ?: false
                                                 }
                                                 else -> false
                                             }
@@ -392,13 +326,12 @@ fun FalconTopHeaderBar(
                                                     }
                                                 }
                                                 Key.DirectionLeft -> {
-                                                    if (searchQuery.isEmpty()) {
+                                                    if (searchQuery.isEmpty() && onMoveLeftToSideRail != null) {
                                                         if (isTv) {
                                                             isSearchEditingOnTv = false
                                                             hideSoftKeyboardForcefully(context, view)
                                                         }
-                                                        menuButtonFocusRequester.safeRequestFocus()
-                                                        true
+                                                        onMoveLeftToSideRail.invoke()
                                                     } else {
                                                         false
                                                     }
@@ -410,7 +343,6 @@ fun FalconTopHeaderBar(
                                                             hideSoftKeyboardForcefully(context, view)
                                                         }
                                                         focusManager.moveFocus(FocusDirection.Right)
-                                                        true
                                                     } else {
                                                         false
                                                     }
@@ -526,7 +458,8 @@ fun HeroMovieCarousel(
     modifier: Modifier = Modifier,
     playButtonFocusRequester: FocusRequester? = null,
     onMoveUpFromActions: (() -> Boolean)? = null,
-    onMoveDownFromActions: (() -> Boolean)? = null
+    onMoveDownFromActions: (() -> Boolean)? = null,
+    onMoveLeftToSideRail: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
@@ -553,6 +486,7 @@ fun HeroMovieCarousel(
                         when (ev.key) {
                             Key.DirectionUp -> onMoveUpFromActions?.invoke() ?: false
                             Key.DirectionDown -> onMoveDownFromActions?.invoke() ?: false
+                            Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
                             else -> false
                         }
                     } else {
@@ -786,6 +720,19 @@ fun HeroMovieCarousel(
                                         Modifier
                                     }
                                 )
+                                .then(
+                                    if (onMoveLeftToSideRail != null) {
+                                        Modifier.onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                onMoveLeftToSideRail()
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .tvFocusHighlight(
                                     shape = actionButtonShape,
                                     borderColor = Color.White,
@@ -966,7 +913,8 @@ fun HomeShowcaseFeed(
     onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
     onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
-    onMoveDownToBottomBar: (() -> Boolean)? = null
+    onMoveDownToBottomBar: (() -> Boolean)? = null,
+    onMoveLeftToSideRail: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
@@ -1031,9 +979,12 @@ fun HomeShowcaseFeed(
         }
     }
 
+    val focusFromTopAction by rememberUpdatedState(newValue = { focusContentFromTop() })
+    val restoreFocusAction by rememberUpdatedState(newValue = { restoreFocusToBottomOrContent() })
+
     LaunchedEffect(Unit) {
-        onRegisterRestoreFocusTop?.invoke { focusContentFromTop() }
-        onRegisterRestoreFocus?.invoke { restoreFocusToBottomOrContent() }
+        onRegisterRestoreFocusTop?.invoke { focusFromTopAction() }
+        onRegisterRestoreFocus?.invoke { restoreFocusAction() }
     }
 
     fun scrollAndFocusSection(
@@ -1086,7 +1037,8 @@ fun HomeShowcaseFeed(
                                 moviesSeeAllFocusRequester
                             )
                         }
-                    }
+                    },
+                    onMoveLeftToSideRail = onMoveLeftToSideRail
                 )
                 Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
             }
@@ -1158,7 +1110,21 @@ fun HomeShowcaseFeed(
                                     onClick = { onResumeWatchProgress(progress) },
                                     onRemove = { onRemoveContinueWatching(progress) },
                                     modifier = if (idx == 0) {
-                                        Modifier.focusRequester(continueFocusRequester)
+                                        Modifier
+                                            .focusRequester(continueFocusRequester)
+                                            .then(
+                                                if (onMoveLeftToSideRail != null) {
+                                                    Modifier.onPreviewKeyEvent { ev ->
+                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                            onMoveLeftToSideRail()
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                     } else {
                                         Modifier
                                     }
@@ -1238,8 +1204,25 @@ fun HomeShowcaseFeed(
                             modifier = Modifier
                                 .width(115.dp)
                                 .then(
-                                    if (idx == 0) Modifier.focusRequester(moviesFirstFocusRequester)
-                                    else Modifier
+                                    if (idx == 0) {
+                                        Modifier
+                                            .focusRequester(moviesFirstFocusRequester)
+                                            .then(
+                                                if (onMoveLeftToSideRail != null) {
+                                                    Modifier.onPreviewKeyEvent { ev ->
+                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                            onMoveLeftToSideRail()
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                         )
                     }
@@ -1309,8 +1292,25 @@ fun HomeShowcaseFeed(
                             modifier = Modifier
                                 .width(115.dp)
                                 .then(
-                                    if (idx == 0) Modifier.focusRequester(seriesFirstFocusRequester)
-                                    else Modifier
+                                    if (idx == 0) {
+                                        Modifier
+                                            .focusRequester(seriesFirstFocusRequester)
+                                            .then(
+                                                if (onMoveLeftToSideRail != null) {
+                                                    Modifier.onPreviewKeyEvent { ev ->
+                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                            onMoveLeftToSideRail()
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                         )
                     }
@@ -1401,7 +1401,21 @@ fun HomeShowcaseFeed(
                         isFavorite = isFav,
                         onClick = { onPlayLiveTvChannel(channel) },
                         modifier = if (idx == 0) {
-                            Modifier.focusRequester(liveTvFirstFocusRequester)
+                            Modifier
+                                .focusRequester(liveTvFirstFocusRequester)
+                                .then(
+                                    if (onMoveLeftToSideRail != null) {
+                                        Modifier.onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                onMoveLeftToSideRail()
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         } else {
                             Modifier
                         }
@@ -1463,7 +1477,21 @@ fun HomeShowcaseFeed(
                         isSelected = isSelected,
                         onClick = { onSelectHomePlatform(platform) },
                         modifier = if (idx == 0) {
-                            Modifier.focusRequester(platformsChipFocusRequester)
+                            Modifier
+                                .focusRequester(platformsChipFocusRequester)
+                                .then(
+                                    if (onMoveLeftToSideRail != null) {
+                                        Modifier.onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                onMoveLeftToSideRail()
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         } else {
                             Modifier
                         }
@@ -1512,8 +1540,25 @@ fun HomeShowcaseFeed(
                             modifier = Modifier
                                 .width(115.dp)
                                 .then(
-                                    if (idx == 0) Modifier.focusRequester(platformsPosterFocusRequester)
-                                    else Modifier
+                                    if (idx == 0) {
+                                        Modifier
+                                            .focusRequester(platformsPosterFocusRequester)
+                                            .then(
+                                                if (onMoveLeftToSideRail != null) {
+                                                    Modifier.onPreviewKeyEvent { ev ->
+                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                            onMoveLeftToSideRail()
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                         )
                     }
@@ -1571,8 +1616,25 @@ fun HomeShowcaseFeed(
                             modifier = Modifier
                                 .width(115.dp)
                                 .then(
-                                    if (idx == 0) Modifier.focusRequester(providerFirstFocusRequester)
-                                    else Modifier
+                                    if (idx == 0) {
+                                        Modifier
+                                            .focusRequester(providerFirstFocusRequester)
+                                            .then(
+                                                if (onMoveLeftToSideRail != null) {
+                                                    Modifier.onPreviewKeyEvent { ev ->
+                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                            onMoveLeftToSideRail()
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                         )
                     }

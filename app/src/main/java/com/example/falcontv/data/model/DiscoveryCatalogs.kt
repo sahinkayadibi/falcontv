@@ -5,7 +5,8 @@ enum class BottomNavTab {
     MOVIES,
     SERIES,
     LIVE_TV,
-    PLATFORMS
+    PLATFORMS,
+    SETTINGS
 }
 
 data class GenreCategory(

@@ -1,12 +1,9 @@
 package com.example.falcontv.ui.screens
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -25,44 +21,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Audiotrack
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
@@ -72,15 +43,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -90,21 +62,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.falcontv.BuildConfig
-import com.example.falcontv.R
-import com.example.falcontv.data.model.AccountAuthMethod
-import com.example.falcontv.data.model.AccountSheetTab
-import com.example.falcontv.data.model.AppLanguage
-import com.example.falcontv.data.model.AppOrientationMode
-import com.example.falcontv.data.model.AppThemeMode
-import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
@@ -112,20 +75,13 @@ import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.SiteProvider
-import com.example.falcontv.data.model.SourceSelectionMode
-import com.example.falcontv.data.model.SubtitleLanguagePreference
-import com.example.falcontv.data.model.SubtitleStyleDefaults
-import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
-import com.example.falcontv.data.update.AppUpdateState
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import com.example.falcontv.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -147,8 +103,7 @@ fun HomeScreen(
     onToggleFavorite: (ContentItem) -> Unit,
     onResumeWatchProgress: (WatchProgress) -> Unit = {},
     onRemoveContinueWatching: (WatchProgress) -> Unit = {},
-    onClearError: () -> Unit,
-    menuKeyToggleCount: Int = 0
+    onClearError: () -> Unit
 ) {
     val strings = LocalFalconStrings.current
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -188,6 +143,14 @@ fun HomeScreen(
     val homeSelectedPlatform by viewModel.homeSelectedPlatform.collectAsState()
     val homePlatformItems by viewModel.homePlatformItems.collectAsState()
     val isHomePlatformLoading by viewModel.isHomePlatformLoading.collectAsState()
+    val appUpdateState by viewModel.appUpdateState.collectAsState()
+    val accountDialogMode by viewModel.accountDialogMode.collectAsState()
+    val playbackSettingsSection by viewModel.playbackSettingsSection.collectAsState()
+    val appSettingsSection by viewModel.appSettingsSection.collectAsState()
+    val isProviderManagerVisible by viewModel.isProviderManagerVisible.collectAsState()
+    val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
+    val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
+    val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
 
     val visibleSavedItems = remember(savedItems, hiddenItems) {
         HiddenContentHelper.filterVisibleItems(savedItems, hiddenItems)
@@ -265,17 +228,13 @@ fun HomeScreen(
         savedItems.map { WatchProgressHelper.extractContentKey(it.detailUrl) }.toSet()
     }
 
-    var expandedDrawerSection by remember { mutableStateOf<String?>(null) }
-
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val useSideRail = isTv || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val drawerFirstItemFocusRequester = remember { FocusRequester() }
-    val menuButtonFocusRequester = remember { FocusRequester() }
+    val topBarFocusRequester = remember { FocusRequester() }
+    val sideRailActiveFocusRequester = remember { FocusRequester() }
     val activeContentFocusRequester = remember { FocusRequester() }
     val myListCategoryFocusRequester = remember { FocusRequester() }
     val myListPosterFocusRequester = remember { FocusRequester() }
@@ -283,9 +242,16 @@ fun HomeScreen(
     var lastFocusedContentRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var restoreTabContentFocusTop by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var restoreTabContentFocus by remember { mutableStateOf<(() -> Boolean)?>(null) }
-    var isMenuButtonFocused by remember { mutableStateOf(false) }
-    var isSearchFieldFocused by remember { mutableStateOf(false) }
-    var wasDrawerOpen by remember { mutableStateOf(false) }
+    var tabSelectFocusRequestId by remember { mutableIntStateOf(0) }
+
+    val isAnySubSheetOpen = accountDialogMode != null ||
+        playbackSettingsSection != null ||
+        appSettingsSection != null ||
+        isProviderManagerVisible ||
+        isSourceDialogVisible ||
+        showM3uManagerSheet ||
+        isUpdateDialogVisible
+    var wasSubSheetOpen by remember { mutableStateOf(false) }
 
     fun focusTopContent(): Boolean {
         if (isMyListView) {
@@ -295,7 +261,8 @@ fun HomeScreen(
         }
         if (restoreTabContentFocusTop?.invoke() == true) return true
         if (activeContentFocusRequester.safeRequestFocus()) return true
-        return focusManager.moveFocus(FocusDirection.Down)
+        if (restoreTabContentFocus?.invoke() == true) return true
+        return false
     }
 
     fun focusActiveMiddleContent(): Boolean {
@@ -305,639 +272,132 @@ fun HomeScreen(
             if (myListCategoryFocusRequester.safeRequestFocus()) return true
         }
         if (restoreTabContentFocus?.invoke() == true) return true
+        if (restoreTabContentFocusTop?.invoke() == true) return true
         if (activeContentFocusRequester.safeRequestFocus()) return true
         return focusManager.moveFocus(FocusDirection.Up)
     }
 
+    fun moveRightFromSideRailToContent(): Boolean {
+        if (focusManager.moveFocus(FocusDirection.Right)) return true
+        if (isMyListView) {
+            if (activeContentFocusRequester.safeRequestFocus()) return true
+            if (myListCategoryFocusRequester.safeRequestFocus()) return true
+            if (myListPosterFocusRequester.safeRequestFocus()) return true
+        }
+        if (restoreTabContentFocusTop?.invoke() == true) return true
+        if (activeContentFocusRequester.safeRequestFocus()) return true
+        if (restoreTabContentFocus?.invoke() == true) return true
+        return topBarFocusRequester.safeRequestFocus()
+    }
+
     LaunchedEffect(activeBottomTab, isMyListView, searchQuery) {
         lastFocusedContentRequester = null
+        if (isMyListView || (activeBottomTab != BottomNavTab.HOME && activeBottomTab != BottomNavTab.SETTINGS)) {
+            restoreTabContentFocusTop = null
+        }
     }
 
-    // TV'de ilk açılışta veya alt sekme değiştiğinde odağı otomatik olarak orta içeriğe ver
-    LaunchedEffect(activeBottomTab, isMyListView, isTv) {
-        if (isTv && !drawerState.isOpen) {
+    // TV'de ilk açılışta veya sekme seçildiğinde odağı doğrudan aktif ekranın ilk odaklanabilir öğesine ver
+    LaunchedEffect(activeBottomTab, isMyListView, tabSelectFocusRequestId, isTv) {
+        if (isTv && !isAnySubSheetOpen) {
             repeat(6) { attempt ->
                 delay(if (attempt == 0) 90L else 60L)
-                if (activeContentFocusRequester.safeRequestFocus()) return@LaunchedEffect
+                if (focusTopContent()) return@LaunchedEffect
             }
         }
     }
 
-    // Kumandanın Menü tuşuna (KEYCODE_MENU) basıldığında sol menüyü aç / kapat
-    LaunchedEffect(menuKeyToggleCount) {
-        if (menuKeyToggleCount > 0) {
-            if (drawerState.isOpen) {
-                drawerState.close()
-            } else {
-                drawerState.open()
-            }
-        }
-    }
-
-    // Sol menü açılınca kumanda odağını menü içine al, kapanınca orta içeriğe (veya menü tuşuna) döndür
-    LaunchedEffect(drawerState.currentValue, drawerState.isAnimationRunning) {
-        if (drawerState.isOpen && !drawerState.isAnimationRunning) {
-            wasDrawerOpen = true
-            delay(80)
-            runCatching { drawerFirstItemFocusRequester.requestFocus() }
-        } else if (!drawerState.isOpen && !drawerState.isAnimationRunning && wasDrawerOpen) {
-            wasDrawerOpen = false
-            delay(100)
-            if (!activeContentFocusRequester.safeRequestFocus()) {
-                runCatching { menuButtonFocusRequester.requestFocus() }
-            }
-        }
-    }
-
-    BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = MaterialTheme.colorScheme.background,
-                modifier = Modifier
-                    .width(304.dp)
-                    .focusProperties { canFocus = drawerState.isOpen }
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (drawerState.isOpen && keyEvent.type == KeyEventType.KeyDown) {
-                            when (keyEvent.key) {
-                                Key.DirectionRight -> {
-                                    scope.launch { drawerState.close() }
-                                    true
-                                }
-                                else -> false
-                            }
-                        } else {
-                            false
-                        }
-                    }
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 20.dp, horizontal = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // App Logo / Brand Header Box
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                                contentDescription = "Falcon TV Logo",
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.primary
-                                    ) {
-                                        Text(
-                                            text = "FALCON",
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            fontWeight = FontWeight.Black,
-                                            color = Color.White,
-                                            fontSize = 10.sp,
-                                            letterSpacing = 1.sp
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "TV",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        fontSize = 16.sp
-                                    )
-                                }
-                                Text(
-                                    text = if (userAccount.isSignedIn) userAccount.displayName else strings.signedOut,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    // Ana Sayfa Kutucuğu
-                    val isHomeSelected = activeMainTab == "Tümü" && activeBottomTab == BottomNavTab.HOME
-                    var isHomeItemFocused by remember { mutableStateOf(false) }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = when {
-                            isHomeItemFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                            isHomeSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                        },
-                        border = BorderStroke(
-                            width = if (isHomeItemFocused) 2.5.dp else 1.dp,
-                            color = when {
-                                isHomeItemFocused -> Color.White
-                                isHomeSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .scale(if (isHomeItemFocused) 1.02f else 1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .focusRequester(drawerFirstItemFocusRequester)
-                            .onFocusChanged { isHomeItemFocused = it.isFocused }
-                            .clickable {
-                                viewModel.selectBottomTab(BottomNavTab.HOME)
-                                scope.launch { drawerState.close() }
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Home,
-                                    contentDescription = strings.home,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = strings.home,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isHomeSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-
-                    // 1. HESAP KUTUCUĞU
-                    DrawerSectionCard(
-                        icon = Icons.Default.AccountCircle,
-                        title = strings.account,
-                        trailingText = if (userAccount.isSignedIn) userAccount.displayName.take(12) else strings.signedOut,
-                        expanded = expandedDrawerSection == "account",
-                        onToggle = {
-                            expandedDrawerSection = if (expandedDrawerSection == "account") null else "account"
-                        }
-                    ) {
-                        DrawerSubItem(
-                            icon = Icons.Default.Mail,
-                            title = strings.signInWithEmail,
-                            trailingText = if (userAccount.authMethod == AccountAuthMethod.EMAIL && userAccount.isSignedIn) "Bağlı" else null,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAccountDialog(AccountSheetTab.EMAIL)
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.QrCode2,
-                            title = strings.signInWithPairingCode,
-                            trailingText = if (userAccount.authMethod == AccountAuthMethod.PAIRING_CODE && userAccount.isSignedIn) userAccount.pairingCode else null,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAccountDialog(AccountSheetTab.PAIRING_CODE)
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.Devices,
-                            title = strings.pairedDevices,
-                            trailingText = "${pairedDevices.size}",
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAccountDialog(AccountSheetTab.PAIRED_DEVICES)
-                            }
-                        )
-                        if (pairedDevices.isNotEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                pairedDevices.forEach { device ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                scope.launch { drawerState.close() }
-                                                viewModel.showAccountDialog(AccountSheetTab.PAIRED_DEVICES)
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = if (device.deviceType.contains("TV", ignoreCase = true)) {
-                                                    Icons.Default.Tv
-                                                } else {
-                                                    Icons.Default.PhoneAndroid
-                                                },
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = device.name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (device.isCurrentDevice) {
-                                                Text(
-                                                    text = "Bu Cihaz",
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (userAccount.isSignedIn) {
-                            DrawerSubItem(
-                                icon = Icons.AutoMirrored.Filled.Logout,
-                                title = strings.signOut,
-                                trailingText = userAccount.displayName.take(12).ifBlank { null },
-                                onClick = {
-                                    viewModel.signOutAccount()
-                                    scope.launch { drawerState.close() }
-                                }
-                            )
-                        }
-                    }
-
-                    // 2. LİSTEM KUTUCUĞU
-                    DrawerSectionCard(
-                        icon = Icons.Default.Bookmark,
-                        title = strings.myList,
-                        trailingText = "${visibleSavedItems.size + visibleFavoriteItems.size + downloadedItems.size}",
-                        expanded = expandedDrawerSection == "my_list",
-                        onToggle = {
-                            expandedDrawerSection = if (expandedDrawerSection == "my_list") null else "my_list"
-                        }
-                    ) {
-                        DrawerSubItem(
-                            icon = Icons.Default.BookmarkBorder,
-                            title = strings.savedItems,
-                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.SAVED,
-                            trailingText = if (visibleSavedItems.isNotEmpty()) "${visibleSavedItems.size}" else null,
-                            onClick = {
-                                viewModel.openMyListSection(MyListSection.SAVED)
-                                scope.launch { drawerState.close() }
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.FavoriteBorder,
-                            title = strings.favorites,
-                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.FAVORITES,
-                            trailingText = if (visibleFavoriteItems.isNotEmpty()) "${visibleFavoriteItems.size}" else null,
-                            onClick = {
-                                viewModel.openMyListSection(MyListSection.FAVORITES)
-                                scope.launch { drawerState.close() }
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.FileDownload,
-                            title = strings.downloads,
-                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.DOWNLOADS,
-                            trailingText = if (downloadedItems.isNotEmpty()) "${downloadedItems.size}" else null,
-                            onClick = {
-                                viewModel.openMyListSection(MyListSection.DOWNLOADS)
-                                scope.launch { drawerState.close() }
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.VisibilityOff,
-                            title = strings.hiddenItems,
-                            selected = activeMainTab == "Listem" && activeMyListSection == MyListSection.HIDDEN,
-                            trailingText = if (hiddenItems.isNotEmpty()) "${hiddenItems.size}" else null,
-                            onClick = {
-                                viewModel.openMyListSection(MyListSection.HIDDEN)
-                                scope.launch { drawerState.close() }
-                            }
-                        )
-                    }
-
-                    // 3. OYNATMA KUTUCUĞU
-                    DrawerSectionCard(
-                        icon = Icons.Default.PlayCircle,
-                        title = strings.playback,
-                        expanded = expandedDrawerSection == "playback",
-                        onToggle = {
-                            expandedDrawerSection = if (expandedDrawerSection == "playback") null else "playback"
-                        }
-                    ) {
-                        DrawerSubItem(
-                            icon = Icons.Default.Link,
-                            title = strings.sourceSelection,
-                            trailingText = if (playbackSettings.sourceSelectionMode == SourceSelectionMode.AUTOMATIC) {
-                                strings.automatic
-                            } else {
-                                "Son bağlantı"
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showPlaybackSettingsDialog("source")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.SkipNext,
-                            title = strings.upNext,
-                            trailingText = if (playbackSettings.autoPlayNextEpisode) "Açık" else "Kapalı",
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showPlaybackSettingsDialog("next")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.FastForward,
-                            title = strings.skipIntrosCredits,
-                            trailingText = if (playbackSettings.skipIntrosAndCredits) "Açık" else "Kapalı",
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showPlaybackSettingsDialog("skip")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.HighQuality,
-                            title = strings.video,
-                            trailingText = when (playbackSettings.videoQuality) {
-                                VideoQualityPreference.AUTO -> strings.automatic
-                                VideoQualityPreference.HIGHEST -> "Yüksek"
-                                VideoQualityPreference.LOW -> strings.lowQuality
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showPlaybackSettingsDialog("video")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.Audiotrack,
-                            title = strings.audio,
-                            trailingText = if (playbackSettings.preferredAudioLanguage == AudioLanguagePreference.TURKISH) {
-                                strings.turkish
-                            } else {
-                                strings.original
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showPlaybackSettingsDialog("audio")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.Subtitles,
-                            title = strings.subtitle,
-                            trailingText = if (playbackSettings.preferredSubtitleLanguage == SubtitleLanguagePreference.TURKISH) {
-                                strings.turkish
-                            } else {
-                                strings.original
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showPlaybackSettingsDialog("subtitle")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.ClosedCaption,
-                            title = strings.externalSubtitle,
-                            trailingText = "%${(playbackSettings.subtitleTextSizeScale * 100f).roundToInt()} • ${SubtitleStyleDefaults.colorNameTr(playbackSettings.subtitleTextColorHex)}",
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showPlaybackSettingsDialog("external_subtitle")
-                            }
-                        )
-                    }
-
-                    // 4. KAYNAK KUTUCUĞU
-                    DrawerSectionCard(
-                        icon = Icons.Default.Extension,
-                        title = strings.source,
-                        expanded = expandedDrawerSection == "source",
-                        onToggle = {
-                            expandedDrawerSection = if (expandedDrawerSection == "source") null else "source"
-                        }
-                    ) {
-                        DrawerSubItem(
-                            icon = Icons.AutoMirrored.Filled.PlaylistAdd,
-                            title = strings.contentEntry,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                onOpenSourceDialog()
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.Extension,
-                            title = strings.siteSources,
-                            trailingText = activeProvider?.name ?: "Tümü",
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                onOpenProviderManager()
-                            }
-                        )
-                    }
-
-                    // 5. AYARLAR KUTUCUĞU
-                    DrawerSectionCard(
-                        icon = Icons.Default.Settings,
-                        title = strings.settings,
-                        expanded = expandedDrawerSection == "settings",
-                        onToggle = {
-                            expandedDrawerSection = if (expandedDrawerSection == "settings") null else "settings"
-                        }
-                    ) {
-                        DrawerSubItem(
-                            icon = Icons.Default.Palette,
-                            title = strings.theme,
-                            trailingText = when (appSettings.themeMode) {
-                                AppThemeMode.DARK -> "Koyu"
-                                AppThemeMode.AMOLED -> "AMOLED"
-                                AppThemeMode.LIGHT -> "Açık"
-                                AppThemeMode.SYSTEM -> "Sistem"
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAppSettingsDialog("theme")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.Language,
-                            title = strings.appLanguage,
-                            trailingText = when (appSettings.language) {
-                                AppLanguage.TURKISH -> "TR"
-                                AppLanguage.ENGLISH -> "EN"
-                                AppLanguage.SYSTEM -> "Sistem"
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAppSettingsDialog("language")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.ScreenRotation,
-                            title = strings.screenOrientation,
-                            trailingText = when (appSettings.orientationMode) {
-                                AppOrientationMode.PORTRAIT -> strings.orientationPortrait
-                                AppOrientationMode.LANDSCAPE -> strings.orientationLandscape
-                                AppOrientationMode.AUTO -> strings.orientationAuto
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAppSettingsDialog("orientation")
-                            }
-                        )
-                        DrawerSubItem(
-                            icon = Icons.Default.AutoAwesome,
-                            title = strings.splashAnimation,
-                            trailingText = if (appSettings.showSplashAnimation) {
-                                strings.enabledLabel
-                            } else {
-                                strings.disabledLabel
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAppSettingsDialog("splash")
-                            }
-                        )
-                        val drawerUpdateState by viewModel.appUpdateState.collectAsState()
-                        DrawerSubItem(
-                            icon = Icons.Default.SystemUpdate,
-                            title = strings.appUpdate,
-                            trailingText = when (drawerUpdateState) {
-                                is AppUpdateState.Available,
-                                is AppUpdateState.ReadyToInstall -> "Yeni!"
-                                is AppUpdateState.Downloading -> "İniyor..."
-                                else -> "v${BuildConfig.VERSION_NAME}"
-                            },
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                viewModel.showAppSettingsDialog("update")
-                            }
-                        )
-                    }
+    // Ayarlar (veya diğer ekranlar) alt diyalog/sheet'i BACK ile kapanınca odağı güvenli şekilde geri döndür
+    LaunchedEffect(isAnySubSheetOpen) {
+        if (isAnySubSheetOpen) {
+            wasSubSheetOpen = true
+        } else if (wasSubSheetOpen) {
+            wasSubSheetOpen = false
+            if (isTv) {
+                repeat(4) { attempt ->
+                    delay(if (attempt == 0) 90L else 60L)
+                    if (lastFocusedContentRequester?.safeRequestFocus() == true) return@LaunchedEffect
+                    if (restoreTabContentFocus?.invoke() == true) return@LaunchedEffect
+                    if (focusTopContent()) return@LaunchedEffect
                 }
             }
         }
-    ) {
-        // Main Content Area
-        Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .focusProperties { canFocus = !drawerState.isOpen }
-                .onPreviewKeyEvent { keyEvent ->
-                    if (!drawerState.isOpen && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionLeft) {
-                        when {
-                            isMenuButtonFocused -> {
-                                scope.launch { drawerState.open() }
-                                true
-                            }
-                            isSearchFieldFocused && searchQuery.isNotEmpty() -> false
-                            else -> {
-                                val movedLeft = focusManager.moveFocus(FocusDirection.Left)
-                                if (!movedLeft) {
-                                    scope.launch { drawerState.open() }
-                                }
-                                true
-                            }
-                        }
+    }
+
+    // Main Content Area (single-layer lightweight Scaffold without ModalNavigationDrawer)
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        topBar = {
+            val searchPlaceholder = when {
+                isMyListView -> strings.searchInListPlaceholder
+                activeBottomTab == BottomNavTab.MOVIES -> "Film ara..."
+                activeBottomTab == BottomNavTab.SERIES -> "Dizi ara..."
+                activeBottomTab == BottomNavTab.LIVE_TV -> "Canlı TV kanalı ara..."
+                activeBottomTab == BottomNavTab.PLATFORMS -> {
+                    selectedPlatform?.let { "${it.name} içinde ara..." } ?: "Platform ara..."
+                }
+                activeBottomTab == BottomNavTab.SETTINGS -> "Ayarlarda ara..."
+                else -> strings.searchPlaceholder
+            }
+            FalconTopHeaderBar(
+                searchQuery = searchQuery,
+                searchPlaceholder = searchPlaceholder,
+                isMyListActive = isMyListView,
+                savedCount = savedItems.size,
+                onSearchQueryChanged = onSearchQueryChanged,
+                onToggleMyList = {
+                    if (isMyListView) {
+                        viewModel.selectBottomTab(BottomNavTab.HOME)
+                        tabSelectFocusRequestId++
                     } else {
-                        false
+                        viewModel.openMyListSection(MyListSection.SAVED)
+                        tabSelectFocusRequestId++
                     }
                 },
-            topBar = {
-                val searchPlaceholder = when {
-                    isMyListView -> strings.searchInListPlaceholder
-                    activeBottomTab == BottomNavTab.MOVIES -> "Film ara..."
-                    activeBottomTab == BottomNavTab.SERIES -> "Dizi ara..."
-                    activeBottomTab == BottomNavTab.LIVE_TV -> "Canlı TV kanalı ara..."
-                    activeBottomTab == BottomNavTab.PLATFORMS -> {
-                        selectedPlatform?.let { "${it.name} içinde ara..." } ?: "Platform ara..."
-                    }
-                    else -> strings.searchPlaceholder
+                topBarFocusRequester = topBarFocusRequester,
+                onMoveDownToContent = { focusTopContent() },
+                onMoveLeftToSideRail = if (useSideRail) {
+                    { sideRailActiveFocusRequester.safeRequestFocus() }
+                } else {
+                    null
                 }
-                FalconTopHeaderBar(
-                    searchQuery = searchQuery,
-                    searchPlaceholder = searchPlaceholder,
-                    isMyListActive = isMyListView,
-                    savedCount = savedItems.size,
-                    showMenuButton = !useSideRail,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onSearchQueryChanged = onSearchQueryChanged,
-                    onToggleMyList = {
-                        if (isMyListView) {
-                            viewModel.selectBottomTab(BottomNavTab.HOME)
-                        } else {
-                            viewModel.openMyListSection(MyListSection.SAVED)
-                        }
+            )
+        },
+        bottomBar = {
+            if (!useSideRail) {
+                FalconBottomBar(
+                    activeBottomTab = activeBottomTab,
+                    onTabSelected = { tab ->
+                        viewModel.selectBottomTab(tab)
+                        tabSelectFocusRequestId++
                     },
-                    menuButtonFocusRequester = menuButtonFocusRequester,
-                    onMenuFocusChanged = { isMenuButtonFocused = it },
-                    onSearchFocusChanged = { isSearchFieldFocused = it },
-                    onMoveDownToContent = { focusTopContent() }
+                    isMyListView = isMyListView,
+                    isTv = isTv,
+                    onFocusActiveMiddleContent = { focusActiveMiddleContent() }
                 )
-            },
-            bottomBar = {
-                if (!useSideRail) {
-                    FalconBottomBar(
-                        activeBottomTab = activeBottomTab,
-                        onTabSelected = { viewModel.selectBottomTab(it) },
-                        isMyListView = isMyListView,
-                        isTv = isTv,
-                        onFocusActiveMiddleContent = { focusActiveMiddleContent() }
-                    )
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.background
-        ) { innerPadding ->
-            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                if (useSideRail) {
-                    FalconSideRail(
-                        activeBottomTab = activeBottomTab,
-                        onTabSelected = { viewModel.selectBottomTab(it) },
-                        isMyListView = isMyListView,
-                        isTv = isTv,
-                        onFocusActiveContent = { focusTopContent() },
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
-                        menuButtonFocusRequester = menuButtonFocusRequester
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                ) {
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { innerPadding ->
+        Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (useSideRail) {
+                FalconSideRail(
+                    activeBottomTab = activeBottomTab,
+                    onTabSelected = { tab ->
+                        viewModel.selectBottomTab(tab)
+                        tabSelectFocusRequestId++
+                    },
+                    isMyListView = isMyListView,
+                    isTv = isTv,
+                    activeTabFocusRequester = sideRailActiveFocusRequester,
+                    onMoveRightToContent = { moveRightFromSideRailToContent() }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Active Provider / Folder Banner (always shown when a single site source is selected, searching, or browsing a folder)
                     val isGlobalSearchTab = activeBottomTab == BottomNavTab.HOME ||
@@ -1039,8 +499,7 @@ fun HomeScreen(
                                     if (isTv && ev.type == KeyEventType.KeyDown) {
                                         when (ev.key) {
                                             Key.DirectionUp -> {
-                                                menuButtonFocusRequester.safeRequestFocus()
-                                                true
+                                                topBarFocusRequester.safeRequestFocus()
                                             }
                                             Key.DirectionDown -> {
                                                 if (activeMyListSection == MyListSection.DOWNLOADS) {
@@ -1221,7 +680,7 @@ fun HomeScreen(
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
-                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.SERIES && searchQuery.isBlank()) {
@@ -1242,7 +701,7 @@ fun HomeScreen(
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
-                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.LIVE_TV) {
@@ -1271,7 +730,7 @@ fun HomeScreen(
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
-                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
@@ -1292,8 +751,41 @@ fun HomeScreen(
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
-                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
+                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.SETTINGS) {
+                        SettingsTabContent(
+                            userAccount = userAccount,
+                            pairedDevices = pairedDevices,
+                            playbackSettings = playbackSettings,
+                            appSettings = appSettings,
+                            appUpdateState = appUpdateState,
+                            activeProvider = activeProvider,
+                            userM3uPlaylistsCount = userM3uPlaylists.size,
+                            savedCount = visibleSavedItems.size,
+                            favoritesCount = visibleFavoriteItems.size,
+                            downloadsCount = downloadedItems.size,
+                            hiddenCount = hiddenItems.size,
+                            searchQuery = searchQuery,
+                            onOpenAccountDialog = { viewModel.showAccountDialog(it) },
+                            onSignOutAccount = { viewModel.signOutAccount() },
+                            onOpenPlaybackSettings = { viewModel.showPlaybackSettingsDialog(it) },
+                            onOpenProviderManager = onOpenProviderManager,
+                            onOpenSourceDialog = onOpenSourceDialog,
+                            onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
+                            onOpenMyListSection = { viewModel.openMyListSection(it) },
+                            onOpenAppSettings = { viewModel.showAppSettingsDialog(it) },
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
+                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
+                            onMoveLeftToSideRail = if (useSideRail) {
+                                { sideRailActiveFocusRequester.safeRequestFocus() }
+                            } else {
+                                null
+                            }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.HOME && searchQuery.isBlank() && activeFolder == null && selectedCategory == "Tümü") {
                         val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
@@ -1329,8 +821,13 @@ fun HomeScreen(
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
                             onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
-                            onMoveUpToTopBar = { menuButtonFocusRequester.safeRequestFocus() },
-                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
+                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() },
+                            onMoveLeftToSideRail = if (useSideRail) {
+                                { sideRailActiveFocusRequester.safeRequestFocus() }
+                            } else {
+                                null
+                            }
                         )
                     } else {
                     // Catalog State Processing
@@ -1888,7 +1385,6 @@ fun HomeScreen(
         }
     }
 }
-}
 
 @Composable
 fun FolderCard(
@@ -2406,173 +1902,6 @@ fun ContinueWatchingCard(
 }
 
 @Composable
-private fun DrawerSectionCard(
-    icon: ImageVector,
-    title: String,
-    trailingText: String? = null,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    var isFocused by remember { mutableStateOf(false) }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = when {
-            isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-            expanded -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
-        },
-        border = BorderStroke(
-            width = if (isFocused) 2.5.dp else 1.dp,
-            color = when {
-                isFocused -> Color.White
-                expanded -> MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
-                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
-            }
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .scale(if (isFocused) 1.02f else 1f)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .onFocusChanged { isFocused = it.isFocused }
-                    .clickable { onToggle() }
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (expanded || isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!trailingText.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                        modifier = Modifier.padding(end = 6.dp)
-                    ) {
-                        Text(
-                            text = trailingText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    tint = if (expanded || isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    content = content
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DrawerSubItem(
-    icon: ImageVector,
-    title: String,
-    selected: Boolean = false,
-    trailingText: String? = null,
-    onClick: () -> Unit
-) {
-    var isFocused by remember { mutableStateOf(false) }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = when {
-            isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-            selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-        },
-        border = if (isFocused) BorderStroke(2.dp, Color.White) else null,
-        modifier = Modifier
-            .fillMaxWidth()
-            .scale(if (isFocused) 1.02f else 1f)
-            .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .onFocusChanged { isFocused = it.isFocused }
-            .clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(17.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (!trailingText.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                ) {
-                    Text(
-                        text = trailingText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun DownloadedItemCard(
     item: DownloadedItem,
     onClick: () -> Unit,
@@ -2685,59 +2014,225 @@ private fun DownloadedItemCard(
 }
 
 @Composable
-fun FalconBottomBar(activeBottomTab: BottomNavTab, onTabSelected: (BottomNavTab) -> Unit, isMyListView: Boolean, isTv: Boolean, onFocusActiveMiddleContent: () -> Boolean) {
+fun FalconBottomBar(
+    activeBottomTab: BottomNavTab,
+    onTabSelected: (BottomNavTab) -> Unit,
+    isMyListView: Boolean,
+    isTv: Boolean,
+    onFocusActiveMiddleContent: () -> Boolean
+) {
     val strings = LocalFalconStrings.current
-    val navItems = listOf(BottomNavTab.HOME to strings.home to Icons.Default.Home, BottomNavTab.MOVIES to strings.navMovies to Icons.Default.Movie, BottomNavTab.SERIES to strings.navSeries to Icons.Default.VideoLibrary, BottomNavTab.LIVE_TV to strings.navLiveTv to Icons.Default.Tv, BottomNavTab.PLATFORMS to strings.navPlatforms to Icons.Default.Apps)
+    val navItems = listOf(
+        Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
+        Triple(BottomNavTab.MOVIES, strings.navMovies, Icons.Default.Movie),
+        Triple(BottomNavTab.SERIES, strings.navSeries, Icons.Default.VideoLibrary),
+        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
+        Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps),
+        Triple(BottomNavTab.SETTINGS, strings.settings, Icons.Default.Settings)
+    )
     Row(
-        modifier = Modifier.fillMaxWidth().background(Color(0xFF121216).copy(alpha = 0.95f)).drawBehind { drawLine(Color.White.copy(alpha = 0.08f), Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }.tvSafeOverscanPadding(isTv, horizontal = 16.dp, vertical = 4.dp).onPreviewKeyEvent { ev -> if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) onFocusActiveMiddleContent() else false }.padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF121216).copy(alpha = 0.95f))
+            .drawBehind {
+                drawLine(
+                    color = Color.White.copy(alpha = 0.08f),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .navigationBarsPadding()
+            .tvSafeOverscanPadding(isTv, horizontal = 16.dp, vertical = 4.dp)
+            .onPreviewKeyEvent { ev ->
+                if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
+                    onFocusActiveMiddleContent()
+                } else {
+                    false
+                }
+            }
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        navItems.forEachIndexed { idx, item ->
-            val tab = item.first.first; val label = item.first.second; val icon = item.second
+        navItems.forEach { (tab, label, icon) ->
             val isSelected = !isMyListView && activeBottomTab == tab
             Box(
-                modifier = Modifier.weight(1f).height(48.dp).tvFocusHighlight(shape = RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent).clickable { onTabSelected(tab) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .tvFocusHighlight(shape = RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                        else Color.Transparent
+                    )
+                    .clickable { onTabSelected(tab) },
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(imageVector = icon, contentDescription = label, tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text(text = label, fontSize = 10.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium, color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = label,
+                        fontSize = 9.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
     }
 }
 
-
 @Composable
-fun FalconSideRail(activeBottomTab: BottomNavTab, onTabSelected: (BottomNavTab) -> Unit, isMyListView: Boolean, isTv: Boolean, onFocusActiveContent: () -> Boolean, onOpenDrawer: () -> Unit, menuButtonFocusRequester: FocusRequester) {
+fun FalconSideRail(
+    activeBottomTab: BottomNavTab,
+    onTabSelected: (BottomNavTab) -> Unit,
+    isMyListView: Boolean,
+    isTv: Boolean,
+    activeTabFocusRequester: FocusRequester,
+    onMoveRightToContent: () -> Boolean
+) {
     val strings = LocalFalconStrings.current
-    var isMenuFocused by remember { mutableStateOf(false) }
-    val navItems = listOf(BottomNavTab.HOME to strings.home to Icons.Default.Home, BottomNavTab.MOVIES to strings.navMovies to Icons.Default.Movie, BottomNavTab.SERIES to strings.navSeries to Icons.Default.VideoLibrary, BottomNavTab.LIVE_TV to strings.navLiveTv to Icons.Default.Tv, BottomNavTab.PLATFORMS to strings.navPlatforms to Icons.Default.Apps)
+    val primaryNavItems = listOf(
+        Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
+        Triple(BottomNavTab.MOVIES, strings.navMovies, Icons.Default.Movie),
+        Triple(BottomNavTab.SERIES, strings.navSeries, Icons.Default.VideoLibrary),
+        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
+        Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps)
+    )
+    val isSettingsSelected = !isMyListView && activeBottomTab == BottomNavTab.SETTINGS
+
     Column(
-        modifier = Modifier.fillMaxHeight().width(64.dp).background(Color(0xFF121216).copy(alpha = 0.95f)).drawBehind { drawLine(Color.White.copy(alpha = 0.08f), Offset(size.width, 0f), Offset(size.width, size.height), 1.dp.toPx()) }.verticalScroll(rememberScrollState()).tvSafeOverscanPadding(isTv, horizontal = 4.dp, vertical = 16.dp).onPreviewKeyEvent { ev -> if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) onFocusActiveContent() else false }.padding(horizontal = 4.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(68.dp)
+            .background(Color(0xFF121216).copy(alpha = 0.95f))
+            .drawBehind {
+                drawLine(
+                    color = Color.White.copy(alpha = 0.08f),
+                    start = Offset(size.width, 0f),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .tvSafeOverscanPadding(isTv, horizontal = 4.dp, vertical = 12.dp)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                    onMoveRightToContent()
+                } else {
+                    false
+                }
+            }
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(modifier = Modifier.size(44.dp).scale(if (isMenuFocused) 1.08f else 1f).clip(RoundedCornerShape(13.dp)).background(if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant).border(width = if (isMenuFocused) 2.5.dp else 1.dp, color = if (isMenuFocused) Color.White else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(13.dp)).focusRequester(menuButtonFocusRequester).onFocusChanged { isMenuFocused = it.isFocused }.clickable { onOpenDrawer() }, contentAlignment = Alignment.Center) {
-            Image(painter = painterResource(id = R.drawable.ic_launcher_foreground), contentDescription = " Falcon TV Men�\, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
- Box(modifier = Modifier.fillMaxSize().background(if (isMenuFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.52f) else Color.Black.copy(alpha = 0.42f)))
- Icon(imageVector = Icons.Default.Menu, contentDescription = \Men�y� A�\, tint = Color.White, modifier = Modifier.size(22.dp))
- }
- Spacer(modifier = Modifier.height(16.dp))
- navItems.forEachIndexed { idx, item ->
- val tab = item.first.first; val label = item.first.second; val icon = item.second
- val isSelected = !isMyListView && activeBottomTab == tab
- Box(modifier = Modifier.size(56.dp).tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.1f).clip(RoundedCornerShape(16.dp)).background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent).clickable { onTabSelected(tab) }, contentAlignment = Alignment.Center) {
- Column(horizontalAlignment = Alignment.CenterHorizontally) {
- Icon(imageVector = icon, contentDescription = label, tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
- Spacer(modifier = Modifier.height(4.dp))
- Text(text = label, fontSize = 9.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium, color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
- }
- }
- }
- }
+        // Üst ana sekmeler (küçük yatay ekranlarda taşmayı önlemek için bağımsız kaydırılabilir)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            primaryNavItems.forEach { (tab, label, icon) ->
+                val isSelected = !isMyListView && activeBottomTab == tab
+                val attachActiveRequester = isSelected || (isMyListView && tab == BottomNavTab.HOME)
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .then(
+                            if (attachActiveRequester) Modifier.focusRequester(activeTabFocusRequester)
+                            else Modifier
+                        )
+                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.08f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            else Color.Transparent
+                        )
+                        .clickable { onTabSelected(tab) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = label,
+                            fontSize = 9.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Alt sabit Ayarlar (Çark) sekmesi
+        HorizontalDivider(
+            color = Color.White.copy(alpha = 0.08f),
+            modifier = Modifier
+                .fillMaxWidth(0.65f)
+                .padding(vertical = 8.dp)
+        )
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .then(
+                    if (isSettingsSelected) Modifier.focusRequester(activeTabFocusRequester)
+                    else Modifier
+                )
+                .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.08f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(
+                    if (isSettingsSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    else Color.Transparent
+                )
+                .clickable { onTabSelected(BottomNavTab.SETTINGS) },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = strings.settings,
+                    tint = if (isSettingsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = strings.settings,
+                    fontSize = 9.sp,
+                    fontWeight = if (isSettingsSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isSettingsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
 }
 

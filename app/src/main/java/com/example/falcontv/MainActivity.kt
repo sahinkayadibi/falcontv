@@ -1,7 +1,6 @@
 package com.example.falcontv
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -9,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -34,27 +32,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.delay
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.HiddenContentHelper
+import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.player.WebPlayerScreen
-import com.example.falcontv.ui.screens.AttachedSnifferWebView
-import com.example.falcontv.ui.screens.CloudflareDialog
-import com.example.falcontv.ui.screens.ContentDetailScreen
-import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.ui.screens.AccountSheet
 import com.example.falcontv.ui.screens.AppSettingsSheet
 import com.example.falcontv.ui.screens.AppUpdateDialog
+import com.example.falcontv.ui.screens.AttachedSnifferWebView
+import com.example.falcontv.ui.screens.CloudflareDialog
+import com.example.falcontv.ui.screens.ContentDetailScreen
+import com.example.falcontv.ui.screens.ForceHideImeOnPauseEffect
 import com.example.falcontv.ui.screens.HomeScreen
 import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
 import com.example.falcontv.ui.screens.SplashAnimationOverlay
-import com.example.falcontv.ui.screens.ForceHideImeOnPauseEffect
 import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
 import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
@@ -62,11 +59,10 @@ import com.example.falcontv.ui.screens.tvFocusHighlight
 import com.example.falcontv.ui.theme.FalcontvTheme
 import com.example.falcontv.ui.theme.ProvideFalconStrings
 import com.example.falcontv.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var notificationUpdateTapCount by mutableIntStateOf(0)
-    private var menuKeyToggleCount by mutableIntStateOf(0)
-    private var isHomeMenuShortcutEnabled: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,11 +71,7 @@ class MainActivity : ComponentActivity() {
         handleUpdateLaunchIntent(intent)
         setContent {
             FalconTvApp(
-                notificationUpdateTapCount = notificationUpdateTapCount,
-                menuKeyToggleCount = menuKeyToggleCount,
-                onHomeMenuShortcutEnabledChanged = { enabled ->
-                    isHomeMenuShortcutEnabled = enabled
-                }
+                notificationUpdateTapCount = notificationUpdateTapCount
             )
         }
     }
@@ -101,19 +93,6 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    @SuppressLint("RestrictedApi")
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN &&
-            event.repeatCount == 0 &&
-            event.keyCode == KeyEvent.KEYCODE_MENU &&
-            isHomeMenuShortcutEnabled
-        ) {
-            menuKeyToggleCount++
-            return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -131,8 +110,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FalconTvApp(
     notificationUpdateTapCount: Int = 0,
-    menuKeyToggleCount: Int = 0,
-    onHomeMenuShortcutEnabledChanged: (Boolean) -> Unit = {},
     viewModel: MainViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -273,12 +250,8 @@ fun FalconTvApp(
             showM3uManagerSheet ||
             playbackSettingsSection != null ||
             appSettingsSection != null ||
+            isUpdateDialogVisible ||
             isExtracting
-
-    val isMenuKeyShortcutEnabled = !isOverlayActive && !showSplashOverlay && !isUpdateDialogVisible && !showExitDialog
-    SideEffect {
-        onHomeMenuShortcutEnabledChanged(isMenuKeyShortcutEnabled)
-    }
 
     FalcontvTheme(themeMode = appSettings.themeMode) {
         ProvideFalconStrings(language = appSettings.language) {
@@ -435,7 +408,6 @@ fun FalconTvApp(
             onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
             onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
             onClearError = { viewModel.clearStreamError() },
-            menuKeyToggleCount = menuKeyToggleCount,
             viewModel = viewModel
         )
     }

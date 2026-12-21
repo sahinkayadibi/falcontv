@@ -1,11 +1,9 @@
 package com.example.falcontv.ui.viewmodel
 
 import android.app.Application
-import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.falcontv.data.model.AccountAuthMethod
-import com.example.falcontv.data.model.AccountHelper
+import com.example.falcontv.BuildConfig
 import com.example.falcontv.data.model.AccountSheetTab
 import com.example.falcontv.data.model.AppLanguage
 import com.example.falcontv.data.model.AppOrientationMode
@@ -22,7 +20,6 @@ import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.HeroBannerItem
-import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.MyListSection
@@ -40,15 +37,14 @@ import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
-import com.example.falcontv.data.recommendation.RecommendationEngine
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.M3uPlaylistParser
-import com.example.falcontv.BuildConfig
+import com.example.falcontv.data.recommendation.RecommendationEngine
 import com.example.falcontv.data.repository.MediaRepository
-import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.scraper.InatBoxScraper
+import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.scraper.SiteDomainHelper
 import com.example.falcontv.data.subtitle.ExternalSubtitleClient
 import com.example.falcontv.data.subtitle.ExternalSubtitleResult
@@ -67,29 +63,29 @@ import com.example.falcontv.ui.player.AdjacentEpisodes
 import com.example.falcontv.ui.player.PlayerNetworkPool
 import com.example.falcontv.ui.player.PlayerPausedContentInfo
 import com.example.falcontv.ui.player.PlayerPlaybackHelper
-import java.io.File
-import java.net.URLEncoder
-import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface CatalogUiState {
     object Loading : CatalogUiState
@@ -1549,6 +1545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadContentForPlatform(current)
                 }
             }
+            BottomNavTab.SETTINGS -> Unit
         }
     }
 
@@ -2874,7 +2871,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        if (_activeBottomTab.value == BottomNavTab.LIVE_TV || _activeBottomTab.value == BottomNavTab.PLATFORMS) {
+        if (_activeBottomTab.value == BottomNavTab.LIVE_TV ||
+            _activeBottomTab.value == BottomNavTab.PLATFORMS ||
+            _activeBottomTab.value == BottomNavTab.SETTINGS
+        ) {
             _isRemoteSearchResult.value = false
             return
         }
