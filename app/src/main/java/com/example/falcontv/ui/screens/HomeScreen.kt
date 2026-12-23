@@ -194,6 +194,7 @@ fun HomeScreen(
     val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
     val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
+    val searchHistory by viewModel.searchHistory.collectAsState()
 
     val visibleSavedItems = remember(savedItems, hiddenItems) {
         HiddenContentHelper.filterVisibleItems(savedItems, hiddenItems)
@@ -285,12 +286,28 @@ fun HomeScreen(
     val myListCategoryFocusRequester = remember { FocusRequester() }
     val myListPosterFocusRequester = remember { FocusRequester() }
     val bottomNavFocusRequester = remember { FocusRequester() }
+    val searchHistoryFirstFocusRequester = remember { FocusRequester() }
+    var isSearchBarFocused by remember { mutableStateOf(false) }
+    var isHistoryBarFocused by remember { mutableStateOf(false) }
+    var searchHistoryPinnedOnTouch by remember { mutableStateOf(false) }
     var lastFocusedContentRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var restoreTabContentFocusTop by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var restoreTabContentFocus by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var tabSelectFocusRequestId by remember { mutableIntStateOf(0) }
     val homeFeedListState = rememberLazyListState()
     var returnToHomeCategory by remember { mutableStateOf<HomeCategoryType?>(null) }
+
+    val showSearchHistoryStrip = searchQuery.isBlank() &&
+        searchHistory.isNotEmpty() &&
+        !isMyListView &&
+        activeBottomTab != BottomNavTab.SETTINGS &&
+        (isSearchBarFocused || isHistoryBarFocused || (!isTv && searchHistoryPinnedOnTouch))
+
+    LaunchedEffect(activeBottomTab, isMyListView, searchQuery) {
+        if (searchQuery.isNotBlank() || activeBottomTab == BottomNavTab.SETTINGS || isMyListView) {
+            searchHistoryPinnedOnTouch = false
+        }
+    }
 
     BackHandler(enabled = !isMyListView && activeBottomTab == BottomNavTab.HOME && activeSeeAllCategory != null) {
         returnToHomeCategory = activeSeeAllCategory
@@ -399,6 +416,7 @@ fun HomeScreen(
                 savedCount = savedItems.size,
                 onSearchQueryChanged = onSearchQueryChanged,
                 onToggleMyList = {
+                    searchHistoryPinnedOnTouch = false
                     if (isMyListView) {
                         viewModel.selectBottomTab(BottomNavTab.HOME)
                         tabSelectFocusRequestId++
@@ -408,7 +426,23 @@ fun HomeScreen(
                     }
                 },
                 topBarFocusRequester = topBarFocusRequester,
-                onMoveDownToContent = { focusTopContent() },
+                onSearchBarFocusChanged = { focused ->
+                    isSearchBarFocused = focused
+                    if (!isTv && focused) {
+                        searchHistoryPinnedOnTouch = true
+                    }
+                },
+                onSearchSubmitted = { submitted ->
+                    viewModel.commitSearchToHistory(submitted)
+                    searchHistoryPinnedOnTouch = false
+                },
+                onMoveDownToContent = {
+                    if (showSearchHistoryStrip && searchHistoryFirstFocusRequester.safeRequestFocus()) {
+                        true
+                    } else {
+                        focusTopContent()
+                    }
+                },
                 onMoveLeftToSideRail = if (useSideRail) {
                     { sideRailActiveFocusRequester.safeRequestFocus() }
                 } else {
@@ -421,6 +455,7 @@ fun HomeScreen(
                 FalconBottomBar(
                     activeBottomTab = activeBottomTab,
                     onTabSelected = { tab ->
+                        searchHistoryPinnedOnTouch = false
                         viewModel.selectBottomTab(tab)
                         tabSelectFocusRequestId++
                     },
@@ -437,6 +472,7 @@ fun HomeScreen(
                 FalconSideRail(
                     activeBottomTab = activeBottomTab,
                     onTabSelected = { tab ->
+                        searchHistoryPinnedOnTouch = false
                         viewModel.selectBottomTab(tab)
                         tabSelectFocusRequestId++
                     },
@@ -452,6 +488,54 @@ fun HomeScreen(
                     .fillMaxHeight()
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    if (showSearchHistoryStrip) {
+                        FalconSearchHistoryStrip(
+                            history = searchHistory,
+                            firstItemFocusRequester = searchHistoryFirstFocusRequester,
+                            isTv = isTv,
+                            onSelectQuery = { selectedTerm ->
+                                searchHistoryPinnedOnTouch = false
+                                isHistoryBarFocused = false
+                                viewModel.commitSearchToHistory(selectedTerm)
+                                onSearchQueryChanged(selectedTerm)
+                            },
+                            onRemoveQuery = { removedTerm ->
+                                val willBeEmpty = searchHistory.size <= 1
+                                viewModel.removeSearchHistoryItem(removedTerm)
+                                if (willBeEmpty) {
+                                    searchHistoryPinnedOnTouch = false
+                                    isHistoryBarFocused = false
+                                    topBarFocusRequester.safeRequestFocus()
+                                }
+                            },
+                            onClearAll = {
+                                viewModel.clearSearchHistory()
+                                searchHistoryPinnedOnTouch = false
+                                isHistoryBarFocused = false
+                                topBarFocusRequester.safeRequestFocus()
+                            },
+                            onFocusStateChanged = { focused ->
+                                isHistoryBarFocused = focused
+                            },
+                            onMoveUpToSearchBar = {
+                                topBarFocusRequester.safeRequestFocus()
+                            },
+                            onMoveDownToContent = {
+                                isHistoryBarFocused = false
+                                searchHistoryPinnedOnTouch = false
+                                focusTopContent()
+                            },
+                            onMoveLeftToSideRail = if (useSideRail) {
+                                {
+                                    isHistoryBarFocused = false
+                                    sideRailActiveFocusRequester.safeRequestFocus()
+                                }
+                            } else {
+                                null
+                            }
+                        )
+                    }
+
                     // Active Provider / Folder Banner (always shown when a single site source is selected, searching, or browsing a folder)
                     val isGlobalSearchTab = activeBottomTab == BottomNavTab.HOME ||
                         activeBottomTab == BottomNavTab.MOVIES ||
@@ -769,7 +853,12 @@ fun HomeScreen(
                             isLoadingM3u = isLoadingM3uPlaylist,
                             excludedM3uCount = excludedM3uCount,
                             onSelectCategory = { viewModel.selectLiveTvCategory(it) },
-                            onPlayChannel = { viewModel.playLiveTvChannel(it) },
+                            onPlayChannel = { channel ->
+                                if (searchQuery.trim().length >= 2) {
+                                    viewModel.commitSearchToHistory(searchQuery)
+                                }
+                                viewModel.playLiveTvChannel(channel)
+                            },
                             onToggleFavorite = onToggleFavorite,
                             onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
                             onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() },
@@ -829,6 +918,7 @@ fun HomeScreen(
                             onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
                             onOpenMyListSection = { viewModel.openMyListSection(it) },
                             onOpenAppSettings = { viewModel.showAppSettingsDialog(it) },
+                            isAnyModalOpen = isAnySubSheetOpen || isLoadingDetail || isExtractingStream,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },

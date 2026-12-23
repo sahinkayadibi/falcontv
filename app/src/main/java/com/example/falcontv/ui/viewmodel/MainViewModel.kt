@@ -209,6 +209,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
     private val _isRemoteSearchResult = MutableStateFlow(false)
     val isRemoteSearchResult: StateFlow<Boolean> = _isRemoteSearchResult.asStateFlow()
 
@@ -430,6 +433,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshPairedDevices()
         refreshPlaybackSettings()
         refreshAppSettings()
+        refreshSearchHistory()
         refreshPlatformOrder()
         refreshWatchProgress()
         applyInitialDefaultLiveTvOrder()
@@ -485,6 +489,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshSavedItems()
         refreshUserAccount()
         refreshPairedDevices()
+        refreshPlaybackSettings()
+        refreshAppSettings()
         refreshWatchProgress()
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = true)
         clearProviderMatchCaches()
@@ -543,6 +549,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAppSettings() {
         _appSettings.value = repository.getAppSettings()
+    }
+
+    fun refreshSearchHistory() {
+        _searchHistory.value = repository.getSearchHistory()
+    }
+
+    fun commitSearchToHistory(query: String = _searchQuery.value) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        _searchHistory.value = repository.addSearchHistory(trimmed)
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        _searchHistory.value = repository.removeSearchHistoryItem(query)
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = repository.clearSearchHistory()
     }
 
     fun refreshWatchProgress() {
@@ -1073,6 +1097,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removePairedDevice(deviceId: String) {
         repository.removePairedDevice(deviceId)
         _pairedDevices.value = repository.getPairedDevices()
+        syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
     }
 
     fun signOutAccount() {
@@ -1086,10 +1111,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playbackSettingsSection.value = focusSection
     }
 
-    fun updatePlaybackSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
-        val updated = transform(_playbackSettings.value)
-        repository.savePlaybackSettings(updated)
+    fun updatePlaybackSettings(
+        syncToCloud: Boolean = true,
+        transform: (PlaybackSettings) -> PlaybackSettings
+    ) {
+        val updated = transform(_playbackSettings.value).normalized()
+        repository.savePlaybackSettings(updated, updateTimestamp = syncToCloud)
         _playbackSettings.value = updated
+        if (syncToCloud) {
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
     }
 
     fun setSourceSelectionMode(mode: SourceSelectionMode) =
@@ -4282,7 +4313,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _sniffingPageUrl.value = null
             _playingWebPage.value = null
             if (providerName.isNotBlank()) {
-                updatePlaybackSettings { it.copy(lastUsedProviderName = providerName) }
+                updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = providerName) }
             }
             val taggedOptions = media.sourceOptions.map { opt ->
                 if (opt.providerName.isBlank()) opt.copy(providerName = providerName) else opt
@@ -5230,7 +5261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 result.onSuccess { newMedia ->
                     val providerLabel = option.providerName.ifBlank { current.category.substringBefore(" • ") }
                     if (providerLabel.isNotBlank()) {
-                        updatePlaybackSettings { it.copy(lastUsedProviderName = providerLabel) }
+                        updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = providerLabel) }
                     }
                     _playingMedia.value = newMedia.copy(
                         id = current.id,
@@ -5355,7 +5386,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (newMedia != null && newMedia.streamUrl.isNotBlank()) {
                 val providerLabel = option.providerName.ifBlank { failedProviderName }
                 if (providerLabel.isNotBlank()) {
-                    updatePlaybackSettings { it.copy(lastUsedProviderName = providerLabel) }
+                    updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = providerLabel) }
                 }
                 _playingMedia.value = newMedia.copy(
                     id = current.id,
@@ -5467,7 +5498,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val latestPlaying = _playingMedia.value ?: current
                 val mergedOptions = (latestPlaying.sourceOptions + taggedOptions).distinctBy { it.id }
-                updatePlaybackSettings { it.copy(lastUsedProviderName = provider.name) }
+                updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = provider.name) }
                 _playingMedia.value = newMedia.copy(
                     id = current.id,
                     title = current.title,

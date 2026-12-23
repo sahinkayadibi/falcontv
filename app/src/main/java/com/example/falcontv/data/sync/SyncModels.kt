@@ -36,6 +36,8 @@ data class SyncSnapshot(
     val m3uExclusions: Map<String, M3uPlaylistExclusions> = emptyMap(),
     val appSettings: AppSettings? = null,
     val playbackSettings: PlaybackSettings? = null,
+    val playbackSettingsUpdatedAt: Long = 0L,
+    val pairedDevicesDeletedAt: Map<String, Long> = emptyMap(),
     val savedRepositories: List<SavedRepo> = emptyList(),
     val savedRepositoriesAddedAt: Map<String, Long> = emptyMap(),
     val savedRepositoriesDeletedAt: Map<String, Long> = emptyMap(),

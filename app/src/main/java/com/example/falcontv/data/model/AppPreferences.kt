@@ -213,6 +213,24 @@ data class PlaybackSettings(
         )
     }
 
+    fun hasCustomSubtitleSettings(): Boolean {
+        val defaults = PlaybackSettings()
+        val norm = normalized()
+        return norm.preferredSubtitleLanguage != defaults.preferredSubtitleLanguage ||
+            norm.subtitleTextSizeScale != defaults.subtitleTextSizeScale ||
+            norm.subtitleFontFamily != defaults.subtitleFontFamily ||
+            norm.subtitleBold != defaults.subtitleBold ||
+            norm.subtitleTextColorHex != defaults.subtitleTextColorHex ||
+            norm.subtitleBackgroundStyle != defaults.subtitleBackgroundStyle ||
+            norm.subtitleEdgeStyle != defaults.subtitleEdgeStyle
+    }
+
+    fun isDifferentFromDefaults(): Boolean {
+        val defaults = PlaybackSettings()
+        val norm = normalized()
+        return norm.copy(lastUsedProviderName = "") != defaults.copy(lastUsedProviderName = "")
+    }
+
     companion object {
         /**
          * Alan alan (field-by-field) tolerant ayrıştırma.

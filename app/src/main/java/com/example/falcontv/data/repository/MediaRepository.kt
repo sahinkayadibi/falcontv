@@ -1,6 +1,8 @@
 package com.example.falcontv.data.repository
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import com.example.falcontv.data.model.AccountAuthMethod
@@ -54,6 +56,7 @@ import java.io.OutputStreamWriter
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -62,7 +65,14 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 private const val PLAYBACK_SETTINGS_KEY = "playback_settings_v1"
+private const val PLAYBACK_SETTINGS_UPDATED_AT_KEY = "playback_settings_updated_at_v1"
 private const val PLAYBACK_BACKUP_FILE_NAME = "playback_settings_backup.json"
+private const val SEARCH_HISTORY_KEY = "search_history_v1"
+private const val MAX_SEARCH_HISTORY_ITEMS = 18
+private const val LOCAL_DEVICE_ID_KEY = "local_device_uuid_v1"
+private const val RETIRED_LOCAL_DEVICE_IDS_KEY = "retired_local_device_ids_v1"
+private const val PAIRED_DEVICES_KEY = "paired_devices_list_v1"
+private const val PAIRED_DEVICES_DELETED_TS_KEY = "paired_devices_deleted_ts_v1"
 
 private data class CfCredentials(
     val cookie: String,
@@ -833,12 +843,65 @@ class MediaRepository(
 
     // --- ACCOUNT (HESAP) & DEVICE IDENTITY ---
 
-    fun getOrCreateLocalDeviceId(): String {
-        val existing = prefs.getString("local_device_uuid_v1", null)?.trim().orEmpty()
-        if (existing.isNotBlank()) return existing
-        val created = "dev_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        prefs.edit().putString("local_device_uuid_v1", created).apply()
-        return created
+    @SuppressLint("HardwareIds")
+    fun getOrCreateLocalDeviceId(): String = synchronized(syncStorageLock) {
+        val androidId = runCatching {
+            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)?.trim().orEmpty()
+        }.getOrDefault("")
+
+        val isStableAndroidId = androidId.length >= 6 &&
+            !androidId.equals("9774d56d682e549c", ignoreCase = true) &&
+            !androidId.all { it == '0' }
+
+        val storedPrimary = prefs.getString(LOCAL_DEVICE_ID_KEY, null)?.trim().orEmpty()
+        val storedBackup = playbackBackupPrefs.getString(LOCAL_DEVICE_ID_KEY, null)?.trim().orEmpty()
+
+        val resolvedId = if (isStableAndroidId) {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("falcontv_device_v2:$androidId".toByteArray(Charsets.UTF_8))
+            val hex = digest.joinToString("") { "%02x".format(it) }.take(16)
+            "dev_$hex"
+        } else {
+            storedPrimary.ifBlank { storedBackup }.ifBlank {
+                "dev_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            }
+        }
+
+        // If migrating from an old random UUID to the stable deterministic ID, record the old UUID so
+        // it gets cleaned up from both local and cloud paired device lists.
+        val legacyIdsToRetire = buildList {
+            if (storedPrimary.isNotBlank() && storedPrimary != resolvedId) add(storedPrimary)
+            if (storedBackup.isNotBlank() && storedBackup != resolvedId) add(storedBackup)
+        }
+        if (legacyIdsToRetire.isNotEmpty()) {
+            val retired = getRetiredLocalDeviceIdsInternal().toMutableSet()
+            retired.addAll(legacyIdsToRetire)
+            prefs.edit().putStringSet(RETIRED_LOCAL_DEVICE_IDS_KEY, retired).apply()
+            playbackBackupPrefs.edit().putStringSet(RETIRED_LOCAL_DEVICE_IDS_KEY, retired).apply()
+
+            val deletedMap = getLongMap(PAIRED_DEVICES_DELETED_TS_KEY).toMutableMap()
+            val now = System.currentTimeMillis()
+            legacyIdsToRetire.forEach { oldId -> deletedMap[oldId] = now }
+            prefs.edit().putString(PAIRED_DEVICES_DELETED_TS_KEY, gson.toJson(deletedMap)).apply()
+        }
+
+        if (storedPrimary != resolvedId) {
+            prefs.edit().putString(LOCAL_DEVICE_ID_KEY, resolvedId).apply()
+        }
+        if (storedBackup != resolvedId) {
+            playbackBackupPrefs.edit().putString(LOCAL_DEVICE_ID_KEY, resolvedId).apply()
+        }
+        resolvedId
+    }
+
+    fun getRetiredLocalDeviceIds(): Set<String> = synchronized(syncStorageLock) {
+        getRetiredLocalDeviceIdsInternal()
+    }
+
+    private fun getRetiredLocalDeviceIdsInternal(): Set<String> {
+        val primary = prefs.getStringSet(RETIRED_LOCAL_DEVICE_IDS_KEY, emptySet()).orEmpty()
+        val backup = playbackBackupPrefs.getStringSet(RETIRED_LOCAL_DEVICE_IDS_KEY, emptySet()).orEmpty()
+        return (primary + backup).filter { it.isNotBlank() }.toSet()
     }
 
     fun getOrCreateLocalPairingCode(): String {
@@ -885,13 +948,15 @@ class MediaRepository(
 
     // --- PAIRED DEVICES (EŞLEŞTİRİLMİŞ CİHAZLAR) ---
 
-    fun getPairedDevices(): List<PairedDevice> {
-        val json = prefs.getString("paired_devices_list_v1", null) ?: return emptyList()
-        return try {
+    fun getPairedDevices(): List<PairedDevice> = synchronized(syncStorageLock) {
+        val json = prefs.getString(PAIRED_DEVICES_KEY, null) ?: return@synchronized emptyList()
+        return@synchronized try {
             val type = object : TypeToken<List<PairedDevice>>() {}.type
-            val list = gson.fromJson<List<PairedDevice>>(json, type) ?: emptyList()
+            val rawList = gson.fromJson<List<PairedDevice>>(json, type) ?: emptyList()
             val localId = getOrCreateLocalDeviceId()
-            list.map { dev ->
+            val retiredIds = getRetiredLocalDeviceIdsInternal()
+            val deletedMap = getLongMap(PAIRED_DEVICES_DELETED_TS_KEY)
+            val sanitized = rawList.map { dev ->
                 @Suppress("USELESS_ELVIS")
                 dev.copy(
                     id = if (dev.id == "current_device") localId else (dev.id ?: ""),
@@ -901,46 +966,94 @@ class MediaRepository(
                     lastHost = dev.lastHost ?: "",
                     isCurrentDevice = dev.id == localId || dev.id == "current_device"
                 )
-            }.distinctBy { it.id }
+            }
+            val deduped = SyncMerger.deduplicatePairedDevices(
+                devices = sanitized,
+                localDeviceId = localId,
+                retiredDeviceIds = retiredIds,
+                deletedAtById = deletedMap
+            )
+            if (deduped.size != rawList.size || deduped != sanitized) {
+                prefs.edit().putString(PAIRED_DEVICES_KEY, gson.toJson(deduped)).apply()
+            }
+            deduped
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    fun savePairedDevices(devices: List<PairedDevice>) {
-        prefs.edit().putString("paired_devices_list_v1", gson.toJson(devices)).apply()
+    fun savePairedDevices(devices: List<PairedDevice>) = synchronized(syncStorageLock) {
+        val localId = getOrCreateLocalDeviceId()
+        val deduped = SyncMerger.deduplicatePairedDevices(
+            devices = devices,
+            localDeviceId = localId,
+            retiredDeviceIds = getRetiredLocalDeviceIdsInternal(),
+            deletedAtById = getLongMap(PAIRED_DEVICES_DELETED_TS_KEY)
+        )
+        prefs.edit().putString(PAIRED_DEVICES_KEY, gson.toJson(deduped)).apply()
     }
 
     fun addOrUpdatePairedDevice(device: PairedDevice) = synchronized(syncStorageLock) {
+        val localId = getOrCreateLocalDeviceId()
+        val normalizedIncoming = device.copy(
+            id = if (device.id == "current_device" || device.isCurrentDevice) localId else device.id.trim(),
+            isCurrentDevice = device.isCurrentDevice || device.id == localId || device.id == "current_device"
+        )
         val current = getPairedDevices().toMutableList()
-        val idx = current.indexOfFirst {
-            it.id == device.id ||
-                (device.pairingCode.isNotBlank() && !device.isCurrentDevice &&
-                    !it.isCurrentDevice && it.pairingCode.equals(device.pairingCode, ignoreCase = true))
+        val incomingSig = SyncMerger.normalizeDeviceSignature(normalizedIncoming.name, normalizedIncoming.deviceType)
+        val idx = current.indexOfFirst { existing ->
+            existing.id == normalizedIncoming.id ||
+                (incomingSig.isNotBlank() &&
+                    SyncMerger.normalizeDeviceSignature(existing.name, existing.deviceType) == incomingSig) ||
+                (normalizedIncoming.pairingCode.isNotBlank() && !normalizedIncoming.isCurrentDevice &&
+                    !existing.isCurrentDevice &&
+                    existing.pairingCode.equals(normalizedIncoming.pairingCode, ignoreCase = true))
         }
         if (idx >= 0) {
             val existing = current[idx]
-            current[idx] = device.copy(
-                lastHost = device.lastHost.ifBlank { existing.lastHost },
-                lastPort = if (device.lastPort > 0) device.lastPort else existing.lastPort,
-                lastSyncedAt = maxOf(device.lastSyncedAt, existing.lastSyncedAt)
+            current[idx] = normalizedIncoming.copy(
+                id = if (normalizedIncoming.isCurrentDevice) localId else normalizedIncoming.id.ifBlank { existing.id },
+                name = normalizedIncoming.name.ifBlank { existing.name },
+                deviceType = normalizedIncoming.deviceType.ifBlank { existing.deviceType },
+                pairingCode = normalizedIncoming.pairingCode.ifBlank { existing.pairingCode },
+                lastHost = normalizedIncoming.lastHost.ifBlank { existing.lastHost },
+                lastPort = if (normalizedIncoming.lastPort > 0) normalizedIncoming.lastPort else existing.lastPort,
+                pairedAt = maxOf(normalizedIncoming.pairedAt, existing.pairedAt),
+                lastSyncedAt = maxOf(normalizedIncoming.lastSyncedAt, existing.lastSyncedAt)
             )
         } else {
-            current.add(0, device)
+            current.add(0, normalizedIncoming)
         }
-        prefs.edit().putString("paired_devices_list_v1", gson.toJson(current)).apply()
+        val deduped = SyncMerger.deduplicatePairedDevices(
+            devices = current,
+            localDeviceId = localId,
+            retiredDeviceIds = getRetiredLocalDeviceIdsInternal(),
+            deletedAtById = getLongMap(PAIRED_DEVICES_DELETED_TS_KEY)
+        )
+        prefs.edit().putString(PAIRED_DEVICES_KEY, gson.toJson(deduped)).apply()
     }
 
     fun removePairedDevice(deviceId: String) = synchronized(syncStorageLock) {
-        val updated = getPairedDevices().filterNot { it.id == deviceId }
-        prefs.edit().putString("paired_devices_list_v1", gson.toJson(updated)).apply()
+        val cleanId = deviceId.trim()
+        val updated = getPairedDevices().filterNot { it.id == cleanId }
+        val deletedMap = getLongMap(PAIRED_DEVICES_DELETED_TS_KEY).toMutableMap()
+        val now = System.currentTimeMillis()
+        if (cleanId.isNotBlank()) {
+            deletedMap[cleanId] = now
+        }
+        prefs.edit()
+            .putString(PAIRED_DEVICES_KEY, gson.toJson(updated))
+            .putString(PAIRED_DEVICES_DELETED_TS_KEY, gson.toJson(deletedMap))
+            .putLong("sync_local_updated_at_v1", now)
+            .apply()
     }
 
     // --- CROSS-DEVICE SYNC SNAPSHOT EXPORT / APPLY ---
 
     fun exportSyncSnapshot(deviceName: String, deviceType: String): SyncSnapshot = synchronized(syncStorageLock) {
         val localId = getOrCreateLocalDeviceId()
-        val updatedAt = prefs.getLong("sync_local_updated_at_v1", System.currentTimeMillis())
+        // Never fabricate System.currentTimeMillis() on untouched installs; leave 0L so cloud data wins.
+        val updatedAt = prefs.getLong("sync_local_updated_at_v1", 0L)
         val syncableRepos = getSavedRepositories().filter { SyncMerger.isSyncableSavedRepoUrl(it.url) }
         val activeUrl = getSavedJsonUrl().takeIf { SyncMerger.isSyncableSavedRepoUrl(it) }.orEmpty()
         SyncSnapshot(
@@ -961,6 +1074,7 @@ class MediaRepository(
             domainOverrides = getDomainOverrides(),
             nameOverrides = getNameOverrides(),
             pairedDevices = getPairedDevices(),
+            pairedDevicesDeletedAt = getLongMap(PAIRED_DEVICES_DELETED_TS_KEY),
             userM3uPlaylists = getUserM3uPlaylistsForSync(),
             userM3uPlaylistsDeletedAt = getLongMap("user_m3u_deleted_ts_v1"),
             savedRepositories = syncableRepos,
@@ -969,7 +1083,8 @@ class MediaRepository(
             activeRepositoryUrl = activeUrl,
             m3uExclusions = getM3uExclusionsMapInternal(),
             appSettings = getAppSettings(),
-            playbackSettings = getPlaybackSettings()
+            playbackSettings = getPlaybackSettings(),
+            playbackSettingsUpdatedAt = getPlaybackSettingsUpdatedAt()
         )
     }
 
@@ -1032,6 +1147,14 @@ class MediaRepository(
             incoming.copy(rawContent = prefsRaw)
         }
 
+        val localId = getOrCreateLocalDeviceId()
+        val dedupedDevices = SyncMerger.deduplicatePairedDevices(
+            devices = merged.pairedDevices,
+            localDeviceId = localId,
+            retiredDeviceIds = getRetiredLocalDeviceIdsInternal(),
+            deletedAtById = merged.pairedDevicesDeletedAt.orEmpty()
+        )
+
         val editor = prefs.edit()
             .putString("favorites_items_list", gson.toJson(merged.favorites))
             .putString("favorites_added_ts_v1", gson.toJson(merged.favoriteAddedAt))
@@ -1041,7 +1164,8 @@ class MediaRepository(
             .putString("saved_deleted_ts_v1", gson.toJson(merged.savedDeletedAt))
             .putString("watch_progress_list_v1", gson.toJson(merged.watchProgress))
             .putString("watch_progress_deleted_ts_v1", gson.toJson(merged.watchProgressDeletedAt))
-            .putString("paired_devices_list_v1", gson.toJson(merged.pairedDevices))
+            .putString(PAIRED_DEVICES_KEY, gson.toJson(dedupedDevices))
+            .putString(PAIRED_DEVICES_DELETED_TS_KEY, gson.toJson(merged.pairedDevicesDeletedAt.orEmpty()))
             .putString("user_m3u_playlists_v1", gson.toJson(restoredPlaylists))
             .putString("user_m3u_deleted_ts_v1", gson.toJson(deletedM3uMap))
             .putLong("sync_local_updated_at_v1", merged.updatedAt)
@@ -1060,18 +1184,22 @@ class MediaRepository(
                 editor.putString("active_json_url", activeRepo)
             }
         }
-        
+
         if (merged.m3uExclusions.isNotEmpty()) {
             editor.putString("user_m3u_exclusions_v1", gson.toJson(merged.m3uExclusions))
         }
         merged.appSettings?.let {
             editor.putString("app_settings_v1", gson.toJson(it))
         }
-        merged.playbackSettings?.let {
-            editor.putString(PLAYBACK_SETTINGS_KEY, gson.toJson(it))
-        }
 
         editor.apply()
+
+        merged.playbackSettings?.let { incomingPlayback ->
+            val normalizedPlayback = incomingPlayback.normalized()
+            val resolvedTs = merged.playbackSettingsUpdatedAt.takeIf { it > 0L }
+                ?: getPlaybackSettingsUpdatedAt()
+            persistPlaybackSettings(normalizedPlayback, resolvedTs, markSyncUpdated = false)
+        }
 
         // Ensure local/inline M3U playlists synced from another device immediately populate cached channels
         payloadsToCache.forEach { (playlist, rawText) ->
@@ -1514,6 +1642,12 @@ class MediaRepository(
 
     // --- PLAYBACK SETTINGS (OYNATMA AYARLARI) ---
 
+    fun getPlaybackSettingsUpdatedAt(): Long {
+        val primary = prefs.getLong(PLAYBACK_SETTINGS_UPDATED_AT_KEY, 0L)
+        if (primary > 0L) return primary
+        return playbackBackupPrefs.getLong(PLAYBACK_SETTINGS_UPDATED_AT_KEY, 0L)
+    }
+
     fun getPlaybackSettings(): PlaybackSettings {
         val primaryJson = prefs.getString(PLAYBACK_SETTINGS_KEY, null)
         val backupPrefsJson = playbackBackupPrefs.getString(PLAYBACK_SETTINGS_KEY, null)
@@ -1523,28 +1657,106 @@ class MediaRepository(
         for ((index, candidate) in listOf(primaryJson, backupPrefsJson, backupFileJson).withIndex()) {
             val parsed = PlaybackSettings.fromJsonLenient(candidate) ?: continue
             if (index > 0) {
-                // Ana kayıt eksik/bozuksa yedekten geri yükle
-                persistPlaybackSettings(parsed)
+                // Ana kayıt eksik/bozuksa yedekten geri yükle (zaman damgasını bozmadan)
+                persistPlaybackSettings(
+                    settings = parsed,
+                    updatedAt = getPlaybackSettingsUpdatedAt(),
+                    markSyncUpdated = false
+                )
             }
             return parsed
         }
         return PlaybackSettings()
     }
 
-    fun savePlaybackSettings(settings: PlaybackSettings) {
-        persistPlaybackSettings(settings)
+    fun savePlaybackSettings(
+        settings: PlaybackSettings,
+        updateTimestamp: Boolean = true
+    ) {
+        val now = if (updateTimestamp) System.currentTimeMillis() else getPlaybackSettingsUpdatedAt()
+        persistPlaybackSettings(
+            settings = settings.normalized(),
+            updatedAt = now,
+            markSyncUpdated = updateTimestamp
+        )
     }
 
-    private fun persistPlaybackSettings(settings: PlaybackSettings) {
-        val json = gson.toJson(settings)
-        prefs.edit().putString(PLAYBACK_SETTINGS_KEY, json).apply()
-        playbackBackupPrefs.edit().putString(PLAYBACK_SETTINGS_KEY, json).apply()
+    private fun persistPlaybackSettings(
+        settings: PlaybackSettings,
+        updatedAt: Long = getPlaybackSettingsUpdatedAt(),
+        markSyncUpdated: Boolean = false
+    ) {
+        val normalized = settings.normalized()
+        val json = gson.toJson(normalized)
+        val primaryEditor = prefs.edit().putString(PLAYBACK_SETTINGS_KEY, json)
+        val backupEditor = playbackBackupPrefs.edit().putString(PLAYBACK_SETTINGS_KEY, json)
+        if (updatedAt > 0L) {
+            primaryEditor.putLong(PLAYBACK_SETTINGS_UPDATED_AT_KEY, updatedAt)
+            backupEditor.putLong(PLAYBACK_SETTINGS_UPDATED_AT_KEY, updatedAt)
+        }
+        if (markSyncUpdated && updatedAt > 0L) {
+            val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+            primaryEditor.putLong("sync_local_updated_at_v1", maxOf(prevSync, updatedAt))
+        }
+        primaryEditor.apply()
+        backupEditor.apply()
         runCatching { File(appContext.filesDir, PLAYBACK_BACKUP_FILE_NAME).writeText(json) }
     }
 
     private fun readPlaybackBackupFile(): String? = runCatching {
         File(appContext.filesDir, PLAYBACK_BACKUP_FILE_NAME).takeIf { it.isFile }?.readText()
     }.getOrNull()
+
+    // --- SEARCH HISTORY (ARAMA GEÇMİŞİ) ---
+
+    fun getSearchHistory(): List<String> {
+        val json = prefs.getString(SEARCH_HISTORY_KEY, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            val raw = gson.fromJson<List<String>>(json, type) ?: emptyList()
+            val seen = LinkedHashSet<String>()
+            val result = ArrayList<String>(raw.size)
+            for (entry in raw) {
+                val clean = entry.trim()
+                val key = clean.lowercase(Locale.ROOT)
+                if (clean.length >= 2 && seen.add(key)) {
+                    result.add(clean)
+                    if (result.size >= MAX_SEARCH_HISTORY_ITEMS) break
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addSearchHistory(query: String): List<String> {
+        val clean = query.trim()
+        if (clean.length < 2) return getSearchHistory()
+        val key = clean.lowercase(Locale.ROOT)
+        val updated = ArrayList<String>(MAX_SEARCH_HISTORY_ITEMS)
+        updated.add(clean)
+        for (existing in getSearchHistory()) {
+            if (!existing.trim().lowercase(Locale.ROOT).equals(key, ignoreCase = false)) {
+                updated.add(existing)
+                if (updated.size >= MAX_SEARCH_HISTORY_ITEMS) break
+            }
+        }
+        prefs.edit().putString(SEARCH_HISTORY_KEY, gson.toJson(updated)).apply()
+        return updated
+    }
+
+    fun removeSearchHistoryItem(query: String): List<String> {
+        val key = query.trim().lowercase(Locale.ROOT)
+        val updated = getSearchHistory().filterNot { it.trim().lowercase(Locale.ROOT) == key }
+        prefs.edit().putString(SEARCH_HISTORY_KEY, gson.toJson(updated)).apply()
+        return updated
+    }
+
+    fun clearSearchHistory(): List<String> {
+        prefs.edit().remove(SEARCH_HISTORY_KEY).apply()
+        return emptyList()
+    }
 
     // --- APP SETTINGS (TEMA & UYGULAMA DİLİ) ---
 

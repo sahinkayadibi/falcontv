@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -154,6 +155,7 @@ fun AccountSheet(
     val isTv = remember(context) { isTelevisionDevice(context) }
     val scope = rememberCoroutineScope()
     val primaryFocusRequester = remember { FocusRequester() }
+    val emailEditToggleFocusRequester = remember { FocusRequester() }
     val emailFieldFocusRequester = remember { FocusRequester() }
     val passwordFieldFocusRequester = remember { FocusRequester() }
     val displayNameFieldFocusRequester = remember { FocusRequester() }
@@ -163,6 +165,10 @@ fun AccountSheet(
     val pairingSubmitFocusRequester = remember { FocusRequester() }
     var passwordEditTrigger by remember { mutableIntStateOf(0) }
     var activeTab by remember(initialMode) { mutableStateOf(initialMode) }
+    val isEmailSignedIn = account.isSignedIn &&
+        account.authMethod == AccountAuthMethod.EMAIL &&
+        account.email.isNotBlank()
+    var isEditingEmailForm by remember(isEmailSignedIn) { mutableStateOf(!isEmailSignedIn) }
     var emailInput by remember(account.email) { mutableStateOf(account.email) }
     var passwordInput by remember { mutableStateOf("") }
     var displayNameInput by remember(account.displayName) {
@@ -191,7 +197,13 @@ fun AccountSheet(
             }
             if (!focused) {
                 when (activeTab) {
-                    AccountSheetTab.EMAIL -> emailFieldFocusRequester.safeRequestFocus()
+                    AccountSheetTab.EMAIL -> {
+                        if (isEmailSignedIn && !isEditingEmailForm) {
+                            emailEditToggleFocusRequester.safeRequestFocus()
+                        } else {
+                            emailFieldFocusRequester.safeRequestFocus()
+                        }
+                    }
                     AccountSheetTab.PAIRING_CODE -> pairingCodeFieldFocusRequester.safeRequestFocus()
                     AccountSheetTab.PAIRED_DEVICES -> primaryFocusRequester.safeRequestFocus()
                 }
@@ -504,199 +516,319 @@ fun AccountSheet(
 
             when (activeTab) {
                 AccountSheetTab.EMAIL -> {
-                    if (isTv) {
+                    if (isEmailSignedIn && !isEditingEmailForm) {
+                        // Oturum zaten açıkken giriş kutularını gizle; sadece özet + Düzenle / Değiştir çubuğu göster
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.QrCode2,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Fire TV İpucu: E-posta yazmak yerine 'Kod' sekmesinden telefondaki 6 haneli kodla hızlıca giriş yapabilirsiniz.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                TextButton(
-                                    onClick = {
-                                        activeTab = AccountSheetTab.PAIRING_CODE
-                                        feedbackError = null
-                                    },
-                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Kod", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Icon(
+                                        imageVector = Icons.Default.Mail,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Aktif E-posta Oturumu",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = account.email,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = "Bağlı",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        emailInput = account.email
+                                        displayNameInput = account.displayName
+                                        passwordInput = ""
+                                        feedbackError = null
+                                        feedbackSuccess = null
+                                        isEditingEmailForm = true
+                                        scope.launch {
+                                            delay(90L)
+                                            emailFieldFocusRequester.safeRequestFocus()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(emailEditToggleFocusRequester)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Düzenle / Değiştir", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
-                    Text(
-                        text = "Telefon ve Firestick'te aynı e-posta ve şifre ile giriş yapın; izleme geçmişi, favoriler, kaydedilenler ve özel siteleriniz Falcon Bulut (AES-256 şifreli) ve Wi-Fi üzerinden otomatik eşitlenir.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    TvFriendlyOutlinedTextField(
-                        value = emailInput,
-                        onValueChange = {
-                            emailInput = it
-                            feedbackError = null
-                        },
-                        labelText = "E-posta adresi",
-                        placeholderText = "ornek@mail.com",
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Next
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        containerFocusRequester = emailFieldFocusRequester,
-                        onNextOrDone = {
-                            if (isTv) {
-                                // E-posta yazıp Next'e basınca doğrudan Şifre alanını yazma modunda aç
-                                passwordEditTrigger++
-                            } else {
-                                passwordFieldFocusRequester.safeRequestFocus()
-                            }
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    TvFriendlyOutlinedTextField(
-                        value = passwordInput,
-                        onValueChange = {
-                            passwordInput = it
-                            feedbackError = null
-                        },
-                        labelText = "Şifre",
-                        placeholderText = "Şifrenizi girin",
-                        isPassword = true,
-                        passwordVisible = passwordVisible,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false,
-                            imeAction = if (isTv) ImeAction.Done else ImeAction.Next
-                        ),
-                        trailingIcon = if (!isTv) {
-                            {
-                                IconButton(
-                                    onClick = { passwordVisible = !passwordVisible },
-                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                    } else {
+                        if (isTv && !isEmailSignedIn) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = null
+                                        imageVector = Icons.Default.QrCode2,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Fire TV İpucu: E-posta yazmak yerine 'Kod' sekmesinden telefondaki 6 haneli kodla hızlıca giriş yapabilirsiniz.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = {
+                                            activeTab = AccountSheetTab.PAIRING_CODE
+                                            feedbackError = null
+                                        },
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                                    ) {
+                                        Text("Kod", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                        Text(
+                            text = "Telefon ve Firestick'te aynı e-posta ve şifre ile giriş yapın; izleme geçmişi, favoriler, kaydedilenler, altyazı ayarları ve özel siteleriniz Falcon Bulut (AES-256 şifreli) ve Wi-Fi üzerinden otomatik eşitlenir.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        TvFriendlyOutlinedTextField(
+                            value = emailInput,
+                            onValueChange = {
+                                emailInput = it
+                                feedbackError = null
+                            },
+                            labelText = "E-posta adresi",
+                            placeholderText = "ornek@mail.com",
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Next
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            containerFocusRequester = emailFieldFocusRequester,
+                            onNextOrDone = {
+                                if (isTv) {
+                                    // E-posta yazıp Next'e basınca doğrudan Şifre alanını yazma modunda aç
+                                    passwordEditTrigger++
+                                } else {
+                                    passwordFieldFocusRequester.safeRequestFocus()
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        TvFriendlyOutlinedTextField(
+                            value = passwordInput,
+                            onValueChange = {
+                                passwordInput = it
+                                feedbackError = null
+                            },
+                            labelText = "Şifre",
+                            placeholderText = "Şifrenizi girin",
+                            isPassword = true,
+                            passwordVisible = passwordVisible,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = if (isTv) ImeAction.Done else ImeAction.Next
+                            ),
+                            trailingIcon = if (!isTv) {
+                                {
+                                    IconButton(
+                                        onClick = { passwordVisible = !passwordVisible },
+                                        modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = null
+                                        )
+                                    }
+                                }
+                            } else null,
+                            shape = RoundedCornerShape(14.dp),
+                            containerFocusRequester = passwordFieldFocusRequester,
+                            externalEditTrigger = passwordEditTrigger,
+                            onNextOrDone = {
+                                scope.launch {
+                                    delay(60L)
+                                    if (isTv) {
+                                        // Şifre tamamlanınca klavyeyi kapat ve doğrudan Giriş Yap butonuna odaklan
+                                        emailSubmitFocusRequester.safeRequestFocus()
+                                    } else {
+                                        displayNameFieldFocusRequester.safeRequestFocus()
+                                    }
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        TvFriendlyOutlinedTextField(
+                            value = displayNameInput,
+                            onValueChange = { displayNameInput = it },
+                            labelText = "Görünen ad (isteğe bağlı)",
+                            placeholderText = "Örn: Salon TV",
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            shape = RoundedCornerShape(14.dp),
+                            containerFocusRequester = displayNameFieldFocusRequester,
+                            onNextOrDone = {
+                                scope.launch {
+                                    delay(60L)
+                                    emailSubmitFocusRequester.safeRequestFocus()
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        AdvancedSyncOptionsSection(
+                            expanded = showAdvancedSyncOptions,
+                            onToggle = { showAdvancedSyncOptions = !showAdvancedSyncOptions },
+                            cloudUrlInput = cloudUrlInput,
+                            onCloudUrlChange = { cloudUrlInput = it },
+                            manualPeerInput = manualPeerInput,
+                            onManualPeerChange = { manualPeerInput = it },
+                            localSyncAddress = localSyncAddress,
+                            onSaveCloudUrl = {
+                                isBusy = true
+                                onSaveCloudSyncUrl(cloudUrlInput) {
+                                    isBusy = false
+                                    feedbackError = null
+                                    feedbackSuccess = if (cloudUrlInput.isBlank()) {
+                                        "Varsayılan Falcon Bulut sunucusu aktif edildi."
+                                    } else {
+                                        "Özel bulut eşitleme adresi kaydedildi."
+                                    }
+                                }
+                            }
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isEmailSignedIn) {
+                                OutlinedButton(
+                                    onClick = {
+                                        emailInput = account.email
+                                        displayNameInput = account.displayName
+                                        passwordInput = ""
+                                        feedbackError = null
+                                        isEditingEmailForm = false
+                                        scope.launch {
+                                            delay(90L)
+                                            if (!emailEditToggleFocusRequester.safeRequestFocus()) {
+                                                primaryFocusRequester.safeRequestFocus()
+                                            }
+                                        }
+                                    },
+                                    enabled = !isSyncingNow,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(0.4f)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                                ) {
+                                    Text("İptal", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    isBusy = true
+                                    feedbackError = null
+                                    feedbackSuccess = null
+                                    onSignInWithEmail(
+                                        emailInput,
+                                        passwordInput,
+                                        displayNameInput,
+                                        cloudUrlInput,
+                                        manualPeerInput
+                                    ) { res ->
+                                        isBusy = false
+                                        res.onSuccess { outcome ->
+                                            feedbackError = null
+                                            feedbackSuccess = outcome.summaryMessage
+                                            passwordInput = ""
+                                            isEditingEmailForm = false
+                                            scope.launch {
+                                                delay(100L)
+                                                if (!emailEditToggleFocusRequester.safeRequestFocus()) {
+                                                    primaryFocusRequester.safeRequestFocus()
+                                                }
+                                            }
+                                        }.onFailure { err ->
+                                            feedbackSuccess = null
+                                            feedbackError = err.message
+                                        }
+                                    }
+                                },
+                                enabled = !isSyncingNow,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(if (isEmailSignedIn) 0.6f else 1f)
+                                    .focusRequester(emailSubmitFocusRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                            ) {
+                                if (isSyncingNow) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Kaydediliyor...", fontWeight = FontWeight.Bold)
+                                } else {
+                                    Text(
+                                        if (isEmailSignedIn) "Kaydet & Eşitle" else strings.signInWithEmail,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
-                        } else null,
-                        shape = RoundedCornerShape(14.dp),
-                        containerFocusRequester = passwordFieldFocusRequester,
-                        externalEditTrigger = passwordEditTrigger,
-                        onNextOrDone = {
-                            scope.launch {
-                                delay(60L)
-                                if (isTv) {
-                                    // Şifre tamamlanınca klavyeyi kapat ve doğrudan Giriş Yap butonuna odaklan
-                                    emailSubmitFocusRequester.safeRequestFocus()
-                                } else {
-                                    displayNameFieldFocusRequester.safeRequestFocus()
-                                }
-                            }
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    TvFriendlyOutlinedTextField(
-                        value = displayNameInput,
-                        onValueChange = { displayNameInput = it },
-                        labelText = "Görünen ad (isteğe bağlı)",
-                        placeholderText = "Örn: Salon TV",
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        shape = RoundedCornerShape(14.dp),
-                        containerFocusRequester = displayNameFieldFocusRequester,
-                        onNextOrDone = {
-                            scope.launch {
-                                delay(60L)
-                                emailSubmitFocusRequester.safeRequestFocus()
-                            }
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    AdvancedSyncOptionsSection(
-                        expanded = showAdvancedSyncOptions,
-                        onToggle = { showAdvancedSyncOptions = !showAdvancedSyncOptions },
-                        cloudUrlInput = cloudUrlInput,
-                        onCloudUrlChange = { cloudUrlInput = it },
-                        manualPeerInput = manualPeerInput,
-                        onManualPeerChange = { manualPeerInput = it },
-                        localSyncAddress = localSyncAddress,
-                        onSaveCloudUrl = {
-                            isBusy = true
-                            onSaveCloudSyncUrl(cloudUrlInput) {
-                                isBusy = false
-                                feedbackError = null
-                                feedbackSuccess = if (cloudUrlInput.isBlank()) {
-                                    "Varsayılan Falcon Bulut sunucusu aktif edildi."
-                                } else {
-                                    "Özel bulut eşitleme adresi kaydedildi."
-                                }
-                            }
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = {
-                            isBusy = true
-                            feedbackError = null
-                            feedbackSuccess = null
-                            onSignInWithEmail(
-                                emailInput,
-                                passwordInput,
-                                displayNameInput,
-                                cloudUrlInput,
-                                manualPeerInput
-                            ) { res ->
-                                isBusy = false
-                                res.onSuccess { outcome ->
-                                    feedbackError = null
-                                    feedbackSuccess = outcome.summaryMessage
-                                    passwordInput = ""
-                                }.onFailure { err ->
-                                    feedbackSuccess = null
-                                    feedbackError = err.message
-                                }
-                            }
-                        },
-                        enabled = !isSyncingNow,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(emailSubmitFocusRequester)
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
-                    ) {
-                        if (isSyncingNow) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Giriş ve Eşitleme Yapılıyor...", fontWeight = FontWeight.Bold)
-                        } else {
-                            Text(strings.signInWithEmail, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1867,10 +1999,16 @@ fun AppSettingsSheet(
 
             // e. AI Kaynak Onarma (Gemini)
             val context = androidx.compose.ui.platform.LocalContext.current
+            val aiScope = rememberCoroutineScope()
             val aiSettingsRepo = remember { com.example.falcontv.data.repository.AiSettingsRepository(context) }
-            var aiKeyInput by remember { mutableStateOf(aiSettingsRepo.getApiKey() ?: "") }
+            val aiEditToggleFocusRequester = remember { FocusRequester() }
+            val aiKeyFieldFocusRequester = remember { FocusRequester() }
+            val aiSaveFocusRequester = remember { FocusRequester() }
+            var savedAiKey by remember { mutableStateOf(aiSettingsRepo.getApiKey().orEmpty()) }
+            var aiKeyInput by remember { mutableStateOf("") }
             var showAiEditor by remember { mutableStateOf(false) }
             var aiSavedMessage by remember { mutableStateOf<String?>(null) }
+            val hasSavedAiKey = savedAiKey.isNotBlank()
 
             SettingSectionCard(
                 icon = Icons.Default.SmartToy,
@@ -1884,55 +2022,169 @@ fun AppSettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { 
-                                showAiEditor = !showAiEditor
-                                aiSavedMessage = null
-                            },
-                            modifier = Modifier.weight(1f)
+                    if (!showAiEditor) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasSavedAiKey) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (showAiEditor) "Gizle" else "API Anahtarı Gir", maxLines = 1)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VpnKey,
+                                    contentDescription = null,
+                                    tint = if (hasSavedAiKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (hasSavedAiKey) "API Anahtarı Kayıtlı" else "API Anahtarı Kayıtlı Değil",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (hasSavedAiKey) {
+                                        Text(
+                                            text = com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedAiKey),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        aiKeyInput = ""
+                                        aiSavedMessage = null
+                                        showAiEditor = true
+                                        aiScope.launch {
+                                            delay(90L)
+                                            aiKeyFieldFocusRequester.safeRequestFocus()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .focusRequester(aiEditToggleFocusRequester)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (hasSavedAiKey) "Düzenle" else "Anahtar Ekle",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
-                    }
-                    if (showAiEditor) {
+                    } else {
                         TvFriendlyOutlinedTextField(
                             value = aiKeyInput,
                             onValueChange = {
                                 aiKeyInput = it
                                 aiSavedMessage = null
                             },
-                            labelText = "Gemini API Key",
+                            labelText = if (hasSavedAiKey) "Yeni Gemini API Key" else "Gemini API Key",
                             placeholderText = "AIzaSy...",
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                            shape = RoundedCornerShape(12.dp)
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            containerFocusRequester = aiKeyFieldFocusRequester,
+                            onNextOrDone = {
+                                aiScope.launch {
+                                    delay(60L)
+                                    aiSaveFocusRequester.safeRequestFocus()
+                                }
+                            }
                         )
+                        if (hasSavedAiKey) {
+                            Text(
+                                text = "Mevcut anahtar (${com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedAiKey)}) korunur; boş bırakıp kapatırsanız silinmez.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            OutlinedButton(
+                                onClick = {
+                                    aiKeyInput = ""
+                                    showAiEditor = false
+                                    aiSavedMessage = if (hasSavedAiKey) "Mevcut API anahtarı korundu." else null
+                                    aiScope.launch {
+                                        delay(90L)
+                                        aiEditToggleFocusRequester.safeRequestFocus()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(0.45f)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                            ) {
+                                Text("İptal", fontWeight = FontWeight.SemiBold)
+                            }
                             Button(
                                 onClick = {
-                                    aiSettingsRepo.saveApiKey(aiKeyInput)
-                                    aiSavedMessage = "API Anahtarı güvenli şekilde kaydedildi."
+                                    val trimmed = aiKeyInput.trim()
+                                    if (trimmed.isNotBlank()) {
+                                        if (aiSettingsRepo.saveApiKey(trimmed)) {
+                                            savedAiKey = trimmed
+                                            aiSavedMessage = "API Anahtarı güvenli şekilde kaydedildi."
+                                        }
+                                        aiKeyInput = ""
+                                        showAiEditor = false
+                                        aiScope.launch {
+                                            delay(90L)
+                                            aiEditToggleFocusRequester.safeRequestFocus()
+                                        }
+                                    } else if (hasSavedAiKey) {
+                                        // Boş bırakıldığında kayıtlı mevcut anahtar KESİNLİKLE silinmez
+                                        aiKeyInput = ""
+                                        showAiEditor = false
+                                        aiSavedMessage = "Boş bırakıldığı için mevcut API anahtarı korundu."
+                                        aiScope.launch {
+                                            delay(90L)
+                                            aiEditToggleFocusRequester.safeRequestFocus()
+                                        }
+                                    } else {
+                                        aiSavedMessage = "Lütfen geçerli bir Gemini API anahtarı girin."
+                                    }
                                 },
-                                modifier = Modifier.weight(1f)
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(0.55f)
+                                    .focusRequester(aiSaveFocusRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                             ) {
-                                Text(strings.save)
+                                Text(strings.save, fontWeight = FontWeight.Bold)
                             }
                         }
-                        aiSavedMessage?.let { msg ->
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
+                    }
+                    aiSavedMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
                     }
                 }
             }

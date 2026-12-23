@@ -1,5 +1,6 @@
 package com.example.falcontv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -62,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -101,9 +105,12 @@ import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.VideoQualityPreference
+import com.example.falcontv.data.repository.AiSettingsRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.update.AppUpdateState
 import com.example.falcontv.ui.theme.LocalFalconStrings
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private data class SettingsRowModel(
@@ -148,6 +155,7 @@ fun SettingsTabContent(
     onOpenM3uManager: () -> Unit,
     onOpenMyListSection: (MyListSection) -> Unit,
     onOpenAppSettings: (String) -> Unit,
+    isAnyModalOpen: Boolean = false,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
     onItemFocused: (FocusRequester) -> Unit = {},
     onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
@@ -158,8 +166,15 @@ fun SettingsTabContent(
     val strings = LocalFalconStrings.current
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var lastFocusedRowRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var expandedCategoryId by remember { mutableStateOf<String?>(null) }
+    val categoryHeaderRequesters = remember { mutableMapOf<String, FocusRequester>() }
+
+    val savedGeminiApiKey = remember(context, isAnyModalOpen) {
+        runCatching { AiSettingsRepository(context).getApiKey().orEmpty() }.getOrDefault("")
+    }
 
     val categories = remember(
         strings,
@@ -173,20 +188,24 @@ fun SettingsTabContent(
         savedCount,
         favoritesCount,
         downloadsCount,
-        hiddenCount
+        hiddenCount,
+        savedGeminiApiKey
     ) {
+        val isEmailSignedIn = userAccount.isSignedIn &&
+            userAccount.authMethod == AccountAuthMethod.EMAIL &&
+            userAccount.email.isNotBlank()
         val accountRows = buildList {
             add(
                 SettingsRowModel(
                     id = "account_email",
                     icon = Icons.Default.Mail,
-                    title = strings.signInWithEmail,
-                    subtitle = if (userAccount.authMethod == AccountAuthMethod.EMAIL && userAccount.isSignedIn) {
-                        userAccount.email.ifBlank { userAccount.displayName }
+                    title = if (isEmailSignedIn) "E-posta Oturumu" else strings.signInWithEmail,
+                    subtitle = if (isEmailSignedIn) {
+                        userAccount.email
                     } else {
                         "Hesabınızı cihazlar arasında eşitleyin"
                     },
-                    badgeText = if (userAccount.authMethod == AccountAuthMethod.EMAIL && userAccount.isSignedIn) "Bağlı" else null,
+                    badgeText = if (isEmailSignedIn) "Düzenle / Değiştir" else null,
                     onClick = { onOpenAccountDialog(AccountSheetTab.EMAIL) }
                 )
             )
@@ -414,7 +433,12 @@ fun SettingsTabContent(
                 id = "app_ai_healing",
                 icon = Icons.Default.SmartToy,
                 title = "AI Kaynak Onarma (Gemini)",
-                subtitle = "Bozulan site kurallarını Gemini API anahtarınızla onarın",
+                subtitle = if (savedGeminiApiKey.isNotBlank()) {
+                    "Kayıtlı: ${AiSettingsRepository.maskApiKey(savedGeminiApiKey)}"
+                } else {
+                    "Bozulan site kurallarını Gemini API anahtarınızla onarın"
+                },
+                badgeText = if (savedGeminiApiKey.isNotBlank()) "Düzenle" else null,
                 onClick = { onOpenAppSettings("ai_healing") }
             ),
             SettingsRowModel(
@@ -492,7 +516,20 @@ fun SettingsTabContent(
         }
     }
 
-    val firstRowId = filteredCategories.firstOrNull()?.rows?.firstOrNull()?.id
+    val firstCategoryId = filteredCategories.firstOrNull()?.id
+
+    // Alt diyalog/sheet kapalıyken ve açık bir kategori varken BACK tuşu uygulamadan çıkmadan kategoriyi kapatıp odağı başlığa döndürür
+    BackHandler(enabled = !isAnyModalOpen && normSearch.isBlank() && expandedCategoryId != null) {
+        val closingCategoryId = expandedCategoryId
+        expandedCategoryId = null
+        scope.launch {
+            delay(60L)
+            val headerReq = closingCategoryId?.let { categoryHeaderRequesters[it] } ?: contentEntryFocusRequester
+            if (!headerReq.safeRequestFocus()) {
+                contentEntryFocusRequester.safeRequestFocus()
+            }
+        }
+    }
 
     val focusTopAction by rememberUpdatedState(newValue = {
         contentEntryFocusRequester.safeRequestFocus()
@@ -516,7 +553,7 @@ fun SettingsTabContent(
             top = 12.dp,
             bottom = 28.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Marka & Profil Üst Başlık Kartı
         item(key = "settings_header_banner") {
@@ -596,11 +633,25 @@ fun SettingsTabContent(
         } else {
             filteredCategories.forEach { category ->
                 item(key = category.id) {
+                    val isFirstCategory = category.id == firstCategoryId
+                    val headerRequester = if (isFirstCategory) {
+                        contentEntryFocusRequester
+                    } else {
+                        remember(category.id) { FocusRequester() }
+                    }
+                    categoryHeaderRequesters[category.id] = headerRequester
+
+                    val isExpanded = normSearch.isNotBlank() || expandedCategoryId == category.id
+
                     SettingsCategoryCard(
                         category = category,
-                        firstRowId = firstRowId,
-                        contentEntryFocusRequester = contentEntryFocusRequester,
+                        isExpanded = isExpanded,
+                        isFirstCategory = isFirstCategory,
+                        headerFocusRequester = headerRequester,
                         isTv = isTv,
+                        onToggleExpand = {
+                            expandedCategoryId = if (expandedCategoryId == category.id) null else category.id
+                        },
                         onRowFocused = { requester ->
                             lastFocusedRowRequester = requester
                             onItemFocused(requester)
@@ -617,9 +668,11 @@ fun SettingsTabContent(
 @Composable
 private fun SettingsCategoryCard(
     category: SettingsCategoryModel,
-    firstRowId: String?,
-    contentEntryFocusRequester: FocusRequester,
+    isExpanded: Boolean,
+    isFirstCategory: Boolean,
+    headerFocusRequester: FocusRequester,
     isTv: Boolean,
+    onToggleExpand: () -> Unit,
     onRowFocused: (FocusRequester) -> Unit,
     onMoveUpToTopBar: (() -> Boolean)?,
     onMoveLeftToSideRail: (() -> Boolean)?
@@ -627,136 +680,181 @@ private fun SettingsCategoryCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Color(0xFF16161C),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.08f)
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Kategori Başlığı
-            Row(
+            // Odaklanılabilir / OK ile Açılıp Kapanabilen Kategori Başlığı
+            Surface(
+                shape = RoundedCornerShape(13.dp),
+                color = if (isExpanded) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                } else {
+                    Color.Transparent
+                },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = category.icon,
-                        contentDescription = category.title,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                    .focusRequester(headerFocusRequester)
+                    .tvFocusHighlight(
+                        shape = RoundedCornerShape(13.dp),
+                        borderColor = Color.White,
+                        borderWidth = 2.dp,
+                        scaleOnFocus = 1.015f
                     )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = category.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!category.badgeText.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    .onFocusChanged { if (it.isFocused) onRowFocused(headerFocusRequester) }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> if (isTv && isFirstCategory) onMoveUpToTopBar?.invoke() ?: false else false
+                                Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    .clip(RoundedCornerShape(13.dp))
+                    .clickable { onToggleExpand() }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = category.badgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        Icon(
+                            imageVector = category.icon,
+                            contentDescription = category.title,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
+                    Spacer(modifier = Modifier.width(11.dp))
+                    Text(
+                        text = category.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!category.badgeText.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = category.badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (isExpanded) "Kapat" else "Aç",
+                        tint = if (isExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+            if (isExpanded) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
-            // Kategori Satırları
-            category.rows.forEach { row ->
-                val isFirstRow = row.id == firstRowId
-                val rowRequester = if (isFirstRow) {
-                    contentEntryFocusRequester
-                } else {
-                    remember(row.id) { FocusRequester() }
-                }
+                // Kategori Satırları (yalnızca kategori açıkken görünür ve odaklanır)
+                category.rows.forEach { row ->
+                    val rowRequester = remember(row.id) { FocusRequester() }
 
-                SettingsActionRow(
-                    row = row,
-                    focusRequester = rowRequester,
-                    isFirstRow = isFirstRow,
-                    isTv = isTv,
-                    onFocused = { onRowFocused(rowRequester) },
-                    onMoveUpToTopBar = onMoveUpToTopBar,
-                    onMoveLeftToSideRail = onMoveLeftToSideRail
-                )
+                    SettingsActionRow(
+                        row = row,
+                        focusRequester = rowRequester,
+                        onFocused = { onRowFocused(rowRequester) },
+                        onMoveLeftToSideRail = onMoveLeftToSideRail
+                    )
 
-                // Eşleşmiş cihazlar önizlemesi (Account kategorisi)
-                if (row.id == "account_devices" && category.pairedDevicesPreview.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        category.pairedDevicesPreview.forEach { device ->
-                            val deviceRequester = remember(device.id) { FocusRequester() }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(deviceRequester)
-                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f)
-                                    .onFocusChanged { if (it.isFocused) onRowFocused(deviceRequester) }
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { category.onPairedDeviceClick?.invoke() }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                    // Eşleşmiş cihazlar önizlemesi (Account kategorisi)
+                    if (row.id == "account_devices" && category.pairedDevicesPreview.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            category.pairedDevicesPreview.forEach { device ->
+                                val deviceRequester = remember(device.id) { FocusRequester() }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(deviceRequester)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f)
+                                        .onFocusChanged { if (it.isFocused) onRowFocused(deviceRequester) }
+                                        .onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                onMoveLeftToSideRail?.invoke() ?: false
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { category.onPairedDeviceClick?.invoke() }
                                 ) {
-                                    Icon(
-                                        imageVector = if (device.deviceType.contains("TV", ignoreCase = true)) {
-                                            Icons.Default.Tv
-                                        } else {
-                                            Icons.Default.PhoneAndroid
-                                        },
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = device.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (device.isCurrentDevice) {
-                                        Text(
-                                            text = "Bu Cihaz",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (device.deviceType.contains("TV", ignoreCase = true) ||
+                                                device.deviceType.contains("Fire", ignoreCase = true)
+                                            ) {
+                                                Icons.Default.Tv
+                                            } else {
+                                                Icons.Default.PhoneAndroid
+                                            },
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = device.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (device.isCurrentDevice) {
+                                            Text(
+                                                text = "Bu Cihaz",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -772,10 +870,7 @@ private fun SettingsCategoryCard(
 private fun SettingsActionRow(
     row: SettingsRowModel,
     focusRequester: FocusRequester,
-    isFirstRow: Boolean,
-    isTv: Boolean,
     onFocused: () -> Unit,
-    onMoveUpToTopBar: (() -> Boolean)?,
     onMoveLeftToSideRail: (() -> Boolean)?
 ) {
     Surface(
@@ -793,12 +888,8 @@ private fun SettingsActionRow(
             )
             .onFocusChanged { if (it.isFocused) onFocused() }
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown) {
-                    when (ev.key) {
-                        Key.DirectionUp -> if (isTv && isFirstRow) onMoveUpToTopBar?.invoke() ?: false else false
-                        Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
-                        else -> false
-                    }
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                    onMoveLeftToSideRail?.invoke() ?: false
                 } else {
                     false
                 }

@@ -18,15 +18,30 @@ class AiSettingsRepository(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
-    fun saveApiKey(apiKey: String) {
-        sharedPreferences.edit().putString(KEY_API_KEY, apiKey).apply()
+    fun saveApiKey(apiKey: String): Boolean {
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) return false
+        sharedPreferences.edit().putString(KEY_API_KEY, trimmed).apply()
+        return true
     }
 
     fun getApiKey(): String? {
-        return sharedPreferences.getString(KEY_API_KEY, null)
+        return sharedPreferences.getString(KEY_API_KEY, null)?.trim()?.takeIf { it.isNotBlank() }
     }
+
+    fun hasSavedApiKey(): Boolean = !getApiKey().isNullOrBlank()
 
     companion object {
         private const val KEY_API_KEY = "gemini_api_key"
+
+        fun maskApiKey(rawKey: String?): String {
+            val trimmed = rawKey?.trim().orEmpty()
+            if (trimmed.isBlank()) return ""
+            return when {
+                trimmed.length <= 6 -> "••••••"
+                trimmed.length <= 10 -> "${trimmed.take(2)}••••${trimmed.takeLast(2)}"
+                else -> "${trimmed.take(4)}••••••${trimmed.takeLast(4)}"
+            }
+        }
     }
 }

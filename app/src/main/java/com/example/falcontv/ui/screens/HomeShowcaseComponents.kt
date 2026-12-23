@@ -46,7 +46,9 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -132,6 +134,8 @@ fun FalconTopHeaderBar(
     onToggleMyList: () -> Unit,
     topBarFocusRequester: FocusRequester = remember { FocusRequester() },
     onSearchFocusChanged: (Boolean) -> Unit = {},
+    onSearchBarFocusChanged: (Boolean) -> Unit = {},
+    onSearchSubmitted: (String) -> Unit = {},
     onMoveDownToContent: (() -> Boolean)? = null,
     onMoveLeftToSideRail: (() -> Boolean)? = null
 ) {
@@ -146,6 +150,10 @@ fun FalconTopHeaderBar(
     var isSearchFocused by remember { mutableStateOf(false) }
     var isSearchEditingOnTv by remember { mutableStateOf(false) }
     var isMyListFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSearchFocused, isSearchEditingOnTv) {
+        onSearchBarFocusChanged(isSearchFocused || isSearchEditingOnTv)
+    }
 
     fun exitTvSearchEditing(moveDown: Boolean = false) {
         isSearchEditingOnTv = false
@@ -306,10 +314,12 @@ fun FalconTopHeaderBar(
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(
                                     onSearch = {
+                                        onSearchSubmitted(searchQuery)
                                         if (isTv) exitTvSearchEditing(moveDown = true)
                                         else keyboardController?.hide()
                                     },
                                     onDone = {
+                                        onSearchSubmitted(searchQuery)
                                         if (isTv) exitTvSearchEditing(moveDown = true)
                                         else keyboardController?.hide()
                                     }
@@ -329,6 +339,12 @@ fun FalconTopHeaderBar(
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type == KeyEventType.KeyDown) {
                                             when (keyEvent.key) {
+                                                Key.Enter, Key.NumPadEnter -> {
+                                                    onSearchSubmitted(searchQuery)
+                                                    if (isTv) exitTvSearchEditing(moveDown = true)
+                                                    else keyboardController?.hide()
+                                                    true
+                                                }
                                                 Key.Back, Key.Escape -> {
                                                     if (isTv) {
                                                         exitTvSearchEditing(moveDown = false)
@@ -451,6 +467,242 @@ fun FalconTopHeaderBar(
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FalconSearchHistoryStrip(
+    history: List<String>,
+    firstItemFocusRequester: FocusRequester,
+    isTv: Boolean,
+    onSelectQuery: (String) -> Unit,
+    onRemoveQuery: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onFocusStateChanged: (Boolean) -> Unit = {},
+    onMoveUpToSearchBar: () -> Boolean,
+    onMoveDownToContent: () -> Boolean,
+    onMoveLeftToSideRail: (() -> Boolean)? = null
+) {
+    if (history.isEmpty()) return
+
+    val listState = rememberLazyListState()
+    var focusedItemCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(focusedItemCount) {
+        onFocusStateChanged(focusedItemCount > 0)
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = if (isTv) 16.dp else 14.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.History,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Son Aramalar",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isTv) {
+                    Text(
+                        text = "Geçmişi Temizle",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onClearAll() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            LazyRow(
+                state = listState,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(
+                    items = history,
+                    key = { _, term -> "hist_${term.lowercase()}" }
+                ) { index, term ->
+                    val isFirst = index == 0
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        var queryFocused by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .then(if (isFirst) Modifier.focusRequester(firstItemFocusRequester) else Modifier)
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+                                    scaleOnFocus = 1.04f
+                                )
+                                .onFocusChanged { state ->
+                                    if (state.isFocused != queryFocused) {
+                                        queryFocused = state.isFocused
+                                        focusedItemCount = (focusedItemCount + if (state.isFocused) 1 else -1).coerceAtLeast(0)
+                                    }
+                                }
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown) {
+                                        when (ev.key) {
+                                            Key.DirectionUp -> onMoveUpToSearchBar()
+                                            Key.DirectionDown -> onMoveDownToContent()
+                                            Key.DirectionLeft -> if (isFirst) onMoveLeftToSideRail?.invoke() ?: false else false
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp))
+                                .clickable { onSelectQuery(term) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = term,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 180.dp)
+                                )
+                            }
+                        }
+
+                        var removeFocused by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
+                                    scaleOnFocus = 1.06f
+                                )
+                                .onFocusChanged { state ->
+                                    if (state.isFocused != removeFocused) {
+                                        removeFocused = state.isFocused
+                                        focusedItemCount = (focusedItemCount + if (state.isFocused) 1 else -1).coerceAtLeast(0)
+                                    }
+                                }
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown) {
+                                        when (ev.key) {
+                                            Key.DirectionUp -> onMoveUpToSearchBar()
+                                            Key.DirectionDown -> onMoveDownToContent()
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp))
+                                .clickable { onRemoveQuery(term) }
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Geçmişten sil",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // TV'de tek yatay satırda ulaşılabilir "Geçmişi Temizle" butonu
+                item(key = "hist_clear_all") {
+                    var clearFocused by remember { mutableStateOf(false) }
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.04f)
+                            .onFocusChanged { state ->
+                                if (state.isFocused != clearFocused) {
+                                    clearFocused = state.isFocused
+                                    focusedItemCount = (focusedItemCount + if (state.isFocused) 1 else -1).coerceAtLeast(0)
+                                }
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown) {
+                                    when (ev.key) {
+                                        Key.DirectionUp -> onMoveUpToSearchBar()
+                                        Key.DirectionDown -> onMoveDownToContent()
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onClearAll() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Geçmişi Temizle",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -412,7 +412,12 @@ fun FalconTvApp(
             onOpenSourceDialog = { viewModel.showSourceDialog(true) },
             onRefresh = { viewModel.fetchCatalogForActiveProvider() },
             onSearchQueryChanged = { query -> viewModel.searchActiveProvider(query) },
-            onContentItemSelected = { item -> viewModel.openContentDetail(item) },
+            onContentItemSelected = { item ->
+                if (searchQuery.trim().length >= 2) {
+                    viewModel.commitSearchToHistory(searchQuery)
+                }
+                viewModel.openContentDetail(item)
+            },
             onToggleFavorite = { item -> viewModel.toggleFavorite(item) },
             onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
             onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },

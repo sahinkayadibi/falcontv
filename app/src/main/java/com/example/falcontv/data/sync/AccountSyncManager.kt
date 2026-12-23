@@ -223,33 +223,28 @@ class AccountSyncManager(
                 return
             }
             syncMutex.withLock {
+                val retiredIds = repository.getRetiredLocalDeviceIds()
                 val localBefore = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
                 val decrypted = decryptEnvelope(remoteEnvelope, keyBytes) ?: return
                 var merged = SyncMerger.merge(
                     local = localBefore,
                     remote = decrypted,
-                    localDeviceId = localDeviceId
+                    localDeviceId = localDeviceId,
+                    retiredLocalDeviceIds = retiredIds
                 )
                 val peerId = remoteEnvelope.senderDeviceId.ifBlank { decrypted.deviceId }
                 val peerName = remoteEnvelope.senderDeviceName.ifBlank { decrypted.deviceName }.ifBlank { "Falcon TV" }
                 val peerType = remoteEnvelope.senderDeviceType.ifBlank { decrypted.deviceType }.ifBlank { "Android" }
                 val now = System.currentTimeMillis()
-                if (peerId.isNotBlank() && peerId != localDeviceId) {
-                    val devices = merged.pairedDevices.toMutableList()
-                    devices.removeAll { it.id == peerId }
-                    devices.add(
-                        PairedDevice(
-                            id = peerId,
-                            name = peerName,
-                            deviceType = peerType,
-                            pairingCode = account.pairingCode,
-                            pairedAt = now,
-                            isCurrentDevice = false,
-                            lastSyncedAt = now
-                        )
-                    )
-                    merged = merged.copy(pairedDevices = devices)
-                }
+                merged = upsertPeerInSnapshot(
+                    snapshot = merged,
+                    peerId = peerId,
+                    peerName = peerName,
+                    peerType = peerType,
+                    pairingCode = account.pairingCode,
+                    now = now,
+                    retiredIds = retiredIds
+                )
                 repository.applyMergedSyncSnapshot(merged)
 
                 // Self-healing channel adoption: if this device was paired via a 6-digit code and an Email or
@@ -339,32 +334,27 @@ class AccountSyncManager(
             if (remoteEnvelope.senderDeviceId.isBlank() || remoteEnvelope.senderDeviceId == localDeviceId) return
 
             syncMutex.withLock {
+                val retiredIds = repository.getRetiredLocalDeviceIds()
                 val decrypted = decryptEnvelope(remoteEnvelope, pairKey) ?: return
                 var merged = SyncMerger.merge(
                     local = repository.exportSyncSnapshot(localDeviceName, localDeviceType),
                     remote = decrypted,
-                    localDeviceId = localDeviceId
+                    localDeviceId = localDeviceId,
+                    retiredLocalDeviceIds = retiredIds
                 )
                 val peerId = remoteEnvelope.senderDeviceId.ifBlank { decrypted.deviceId }
                 val peerName = remoteEnvelope.senderDeviceName.ifBlank { decrypted.deviceName }.ifBlank { "Falcon TV" }
                 val peerType = remoteEnvelope.senderDeviceType.ifBlank { decrypted.deviceType }.ifBlank { "Android" }
                 val now = System.currentTimeMillis()
-                if (peerId.isNotBlank() && peerId != localDeviceId) {
-                    val devices = merged.pairedDevices.toMutableList()
-                    devices.removeAll { it.id == peerId }
-                    devices.add(
-                        PairedDevice(
-                            id = peerId,
-                            name = peerName,
-                            deviceType = peerType,
-                            pairingCode = formattedCode,
-                            pairedAt = now,
-                            isCurrentDevice = false,
-                            lastSyncedAt = now
-                        )
-                    )
-                    merged = merged.copy(pairedDevices = devices)
-                }
+                merged = upsertPeerInSnapshot(
+                    snapshot = merged,
+                    peerId = peerId,
+                    peerName = peerName,
+                    peerType = peerType,
+                    pairingCode = formattedCode,
+                    now = now,
+                    retiredIds = retiredIds
+                )
                 repository.applyMergedSyncSnapshot(merged)
 
                 val sharedKeyBytes = if (decrypted.sharedChannelId.isNotBlank()) {
@@ -450,13 +440,62 @@ class AccountSyncManager(
         }
     }
 
+    private fun upsertPeerInSnapshot(
+        snapshot: SyncSnapshot,
+        peerId: String,
+        peerName: String,
+        peerType: String,
+        pairingCode: String,
+        now: Long,
+        retiredIds: Set<String>,
+        host: String = "",
+        port: Int = 0
+    ): SyncSnapshot {
+        val localSig = SyncMerger.normalizeDeviceSignature(localDeviceName, localDeviceType)
+        val peerSig = SyncMerger.normalizeDeviceSignature(peerName, peerType)
+        val isSamePhysicalLocalDevice = peerId == localDeviceId ||
+            peerId in retiredIds ||
+            (localSig.isNotBlank() && peerSig == localSig)
+
+        val candidates = snapshot.pairedDevices.toMutableList()
+        if (peerId.isNotBlank() && !isSamePhysicalLocalDevice) {
+            candidates.add(
+                PairedDevice(
+                    id = peerId,
+                    name = peerName,
+                    deviceType = peerType,
+                    pairingCode = pairingCode,
+                    pairedAt = now,
+                    isCurrentDevice = false,
+                    lastHost = host,
+                    lastPort = port,
+                    lastSyncedAt = now
+                )
+            )
+        }
+        val deduped = SyncMerger.deduplicatePairedDevices(
+            devices = candidates,
+            localDeviceId = localDeviceId,
+            retiredDeviceIds = retiredIds,
+            deletedAtById = snapshot.pairedDevicesDeletedAt
+        )
+        return snapshot.copy(pairedDevices = deduped)
+    }
+
     private fun snapshotHasAdditionalLocalItems(merged: SyncSnapshot, remote: SyncSnapshot): Boolean {
+        val playbackChanged = merged.playbackSettings != null &&
+            (merged.playbackSettings.normalized() != remote.playbackSettings?.normalized() ||
+                merged.playbackSettingsUpdatedAt > remote.playbackSettingsUpdatedAt)
+        val devicesChanged = merged.pairedDevices.size != remote.pairedDevices.size ||
+            merged.pairedDevices.map { it.id } != remote.pairedDevices.map { it.id }
         return merged.favorites.size > remote.favorites.size ||
             merged.savedItems.size > remote.savedItems.size ||
             merged.watchProgress.size > remote.watchProgress.size ||
             merged.userM3uPlaylists.size > remote.userM3uPlaylists.size ||
             merged.savedRepositories.size > remote.savedRepositories.size ||
-            merged.customSiteProviders.size > remote.customSiteProviders.size
+            merged.customSiteProviders.size > remote.customSiteProviders.size ||
+            playbackChanged ||
+            devicesChanged
     }
 
     private fun envelopeDigest(envelope: SyncEncryptedEnvelope): String =
@@ -843,25 +882,27 @@ class AccountSyncManager(
                             if (decrypted.sharedCloudSyncUrl.isNotBlank()) {
                                 sharedCloudSyncUrl = decrypted.sharedCloudSyncUrl
                             }
-                            localSnapshot = SyncMerger.merge(localSnapshot, decrypted, localDeviceId)
+                            val retiredIds = repository.getRetiredLocalDeviceIds()
+                            localSnapshot = SyncMerger.merge(
+                                local = localSnapshot,
+                                remote = decrypted,
+                                localDeviceId = localDeviceId,
+                                retiredLocalDeviceIds = retiredIds
+                            )
                             val peerId = remoteEnvelope.senderDeviceId.ifBlank { decrypted.deviceId }
                             val peerName = remoteEnvelope.senderDeviceName.ifBlank { decrypted.deviceName }.ifBlank { "Falcon TV" }
                             val peerType = remoteEnvelope.senderDeviceType.ifBlank { decrypted.deviceType }.ifBlank { "Android" }
-                            if (peerId.isNotBlank() && peerId != localDeviceId) {
-                                val updatedDevices = localSnapshot.pairedDevices.toMutableList()
-                                updatedDevices.removeAll { it.id == peerId }
-                                updatedDevices.add(
-                                    PairedDevice(
-                                        id = peerId,
-                                        name = peerName,
-                                        deviceType = peerType,
-                                        pairingCode = repository.getUserAccount().pairingCode,
-                                        pairedAt = System.currentTimeMillis(),
-                                        isCurrentDevice = false,
-                                        lastSyncedAt = System.currentTimeMillis()
-                                    )
-                                )
-                                localSnapshot = localSnapshot.copy(pairedDevices = updatedDevices)
+                            val nowTs = System.currentTimeMillis()
+                            localSnapshot = upsertPeerInSnapshot(
+                                snapshot = localSnapshot,
+                                peerId = peerId,
+                                peerName = peerName,
+                                peerType = peerType,
+                                pairingCode = repository.getUserAccount().pairingCode,
+                                now = nowTs,
+                                retiredIds = retiredIds
+                            )
+                            if (peerId.isNotBlank() && peerId != localDeviceId && peerId !in retiredIds) {
                                 syncedPeerNames.add(peerName)
                             }
                             repository.applyMergedSyncSnapshot(localSnapshot)
@@ -937,29 +978,31 @@ class AccountSyncManager(
                         if (remoteSnap.sharedCloudSyncUrl.isNotBlank()) {
                             sharedCloudSyncUrl = remoteSnap.sharedCloudSyncUrl
                         }
-                        localSnapshot = SyncMerger.merge(localSnapshot, remoteSnap, localDeviceId)
+                        val retiredIds = repository.getRetiredLocalDeviceIds()
+                        localSnapshot = SyncMerger.merge(
+                            local = localSnapshot,
+                            remote = remoteSnap,
+                            localDeviceId = localDeviceId,
+                            retiredLocalDeviceIds = retiredIds
+                        )
                         // Record peer device with its live LAN host/port
                         val peerId = peerEnvelope.senderDeviceId.ifBlank { remoteSnap.deviceId }
                         val peerName = peerEnvelope.senderDeviceName.ifBlank { remoteSnap.deviceName }.ifBlank { "Falcon TV" }
                         val peerType = peerEnvelope.senderDeviceType.ifBlank { remoteSnap.deviceType }.ifBlank { "Android" }
                         val peerPort = peerEnvelope.senderPort.takeIf { it > 0 } ?: port
-                        if (peerId.isNotBlank() && peerId != localDeviceId) {
-                            val updatedDevices = localSnapshot.pairedDevices.toMutableList()
-                            updatedDevices.removeAll { it.id == peerId }
-                            updatedDevices.add(
-                                PairedDevice(
-                                    id = peerId,
-                                    name = peerName,
-                                    deviceType = peerType,
-                                    pairingCode = repository.getUserAccount().pairingCode,
-                                    pairedAt = System.currentTimeMillis(),
-                                    isCurrentDevice = false,
-                                    lastHost = host,
-                                    lastPort = peerPort,
-                                    lastSyncedAt = System.currentTimeMillis()
-                                )
-                            )
-                            localSnapshot = localSnapshot.copy(pairedDevices = updatedDevices)
+                        val nowTs = System.currentTimeMillis()
+                        localSnapshot = upsertPeerInSnapshot(
+                            snapshot = localSnapshot,
+                            peerId = peerId,
+                            peerName = peerName,
+                            peerType = peerType,
+                            pairingCode = repository.getUserAccount().pairingCode,
+                            now = nowTs,
+                            retiredIds = retiredIds,
+                            host = host,
+                            port = peerPort
+                        )
+                        if (peerId.isNotBlank() && peerId != localDeviceId && peerId !in retiredIds) {
                             syncedPeerNames.add(peerName)
                         }
                         repository.applyMergedSyncSnapshot(localSnapshot)
@@ -1081,32 +1124,31 @@ class AccountSyncManager(
         val entry = activeKeysByChannel[envelope.channelId] ?: return null
         val remoteSnapshot = decryptEnvelope(envelope, entry.secretKey) ?: return null
 
+        val retiredIds = repository.getRetiredLocalDeviceIds()
         val localSnapshot = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
-        var merged = SyncMerger.merge(localSnapshot, remoteSnapshot, localDeviceId)
+        var merged = SyncMerger.merge(
+            local = localSnapshot,
+            remote = remoteSnapshot,
+            localDeviceId = localDeviceId,
+            retiredLocalDeviceIds = retiredIds
+        )
 
         val peerId = envelope.senderDeviceId.ifBlank { remoteSnapshot.deviceId }
         val peerName = envelope.senderDeviceName.ifBlank { remoteSnapshot.deviceName }.ifBlank { "Falcon TV" }
         val peerType = envelope.senderDeviceType.ifBlank { remoteSnapshot.deviceType }.ifBlank { "Android" }
         val peerPort = envelope.senderPort.takeIf { it > 0 } ?: LanSyncTransport.DEFAULT_TCP_PORT
 
-        if (peerId.isNotBlank() && peerId != localDeviceId) {
-            val devices = merged.pairedDevices.toMutableList()
-            devices.removeAll { it.id == peerId }
-            devices.add(
-                PairedDevice(
-                    id = peerId,
-                    name = peerName,
-                    deviceType = peerType,
-                    pairingCode = entry.pairingCode,
-                    pairedAt = System.currentTimeMillis(),
-                    isCurrentDevice = false,
-                    lastHost = remoteHost,
-                    lastPort = peerPort,
-                    lastSyncedAt = System.currentTimeMillis()
-                )
-            )
-            merged = merged.copy(pairedDevices = devices)
-        }
+        merged = upsertPeerInSnapshot(
+            snapshot = merged,
+            peerId = peerId,
+            peerName = peerName,
+            peerType = peerType,
+            pairingCode = entry.pairingCode,
+            now = System.currentTimeMillis(),
+            retiredIds = retiredIds,
+            host = remoteHost,
+            port = peerPort
+        )
 
         repository.applyMergedSyncSnapshot(merged)
 
