@@ -117,9 +117,14 @@ class MediaRepository(
             null
         }
         return if (!webCookie.isNullOrBlank()) {
+            val uaForCookie = if (webCookie.contains("cf_clearance=", ignoreCase = true)) {
+                defaultWebViewUserAgent
+            } else {
+                StreamPlaybackUtils.DEFAULT_USER_AGENT
+            }
             CfCredentials(
                 cookie = webCookie,
-                userAgent = defaultWebViewUserAgent
+                userAgent = uaForCookie
             )
         } else {
             null

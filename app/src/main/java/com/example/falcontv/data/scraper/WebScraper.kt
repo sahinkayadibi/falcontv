@@ -31,7 +31,7 @@ class GenericWebScraper(
     private val providerName: String = "Generic"
 ) : WebScraper {
 
-    private val defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    private val defaultUserAgent = StreamPlaybackUtils.DEFAULT_USER_AGENT
 
     override suspend fun extractStreamUrl(
         pageUrl: String,
@@ -56,17 +56,31 @@ class GenericWebScraper(
             val html = response.body?.string() ?: ""
             val doc = Jsoup.parse(html, pageUrl)
 
-            // 1. Try finding <video> or <source> tags
+            // 1. Collect all <video> / <source> tags and prefer master.m3u8 or highest resolution (1080p+)
+            val videoCandidates = mutableListOf<Pair<String, String>>()
             val videoSourceSelector = selectorRepo?.getSelector(providerName, "video_source", "video source") ?: "video source"
-            val sourceSrc = doc.select(videoSourceSelector).attr("src")
-            if (sourceSrc.isNotBlank()) {
-                return@withContext Result.success(buildWithAbsUrl(pageUrl, sourceSrc))
+            for (el in doc.select(videoSourceSelector)) {
+                val src = el.attr("src").ifBlank { el.attr("data-src") }
+                if (src.isNotBlank()) {
+                    val hint = listOf(el.attr("label"), el.attr("size"), el.attr("res"), el.attr("data-res"))
+                        .firstOrNull { it.isNotBlank() }.orEmpty()
+                    videoCandidates.add(buildWithAbsUrl(pageUrl, src) to hint)
+                }
             }
 
             val videoSelector = selectorRepo?.getSelector(providerName, "video", "video") ?: "video"
-            val videoSrc = doc.select(videoSelector).attr("src")
-            if (videoSrc.isNotBlank()) {
-                return@withContext Result.success(buildWithAbsUrl(pageUrl, videoSrc))
+            for (el in doc.select(videoSelector)) {
+                val src = el.attr("src").ifBlank { el.attr("data-src") }
+                if (src.isNotBlank()) {
+                    videoCandidates.add(buildWithAbsUrl(pageUrl, src) to "")
+                }
+            }
+            val bestTagStream = videoCandidates
+                .filterNot { BackgroundStreamSniffer.AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(it.first) }
+                .maxByOrNull { (url, label) -> BackgroundStreamSniffer.scoreStreamCandidateUrl(url, label) }
+                ?.first
+            if (!bestTagStream.isNullOrBlank()) {
+                return@withContext Result.success(bestTagStream)
             }
 
             // 2. Try finding iframe sources (embed players)
@@ -78,14 +92,24 @@ class GenericWebScraper(
                 return@withContext extractStreamUrl(fullIframeUrl, mapOf("Referer" to pageUrl))
             }
 
-            // 3. Regex search for m3u8 or mp4 links in JS scripts
-            val m3u8Pattern = Pattern.compile("""(https?://[^\s"'<>]+\.(?:m3u8|mp4))""")
-            val matcher = m3u8Pattern.matcher(html)
-            if (matcher.find()) {
+            // 3. Collect all m3u8/mp4 links in JS scripts and prioritize master.m3u8 / highest resolution
+            val cleanedHtml = html.replace("\\/", "/")
+            val m3u8Pattern = Pattern.compile("""(https?://[^\s"'<>]+\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?)""")
+            val matcher = m3u8Pattern.matcher(cleanedHtml)
+            val scriptCandidates = mutableListOf<Pair<String, String>>()
+            while (matcher.find()) {
                 val streamUrl = matcher.group(1)
-                if (streamUrl != null) {
-                    return@withContext Result.success(streamUrl)
+                if (!streamUrl.isNullOrBlank() &&
+                    !BackgroundStreamSniffer.AUDIO_ONLY_PLAYLIST_REGEX.containsMatchIn(streamUrl)
+                ) {
+                    scriptCandidates.add(streamUrl to "")
                 }
+            }
+            val bestScriptStream = scriptCandidates
+                .maxByOrNull { (url, label) -> BackgroundStreamSniffer.scoreStreamCandidateUrl(url, label) }
+                ?.first
+            if (!bestScriptStream.isNullOrBlank()) {
+                return@withContext Result.success(bestScriptStream)
             }
 
             Result.failure(Exception("Sayfada oynatılabilir medya akışı bulunamadı."))

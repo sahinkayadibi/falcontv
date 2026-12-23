@@ -153,9 +153,16 @@ class PlayerPlaybackHelperTest {
         assertEquals("4K UHD", PlayerPlaybackHelper.formatQualityBadge(3840, 1600))
         assertEquals("1440p QHD", PlayerPlaybackHelper.formatQualityBadge(2560, 1440))
         assertEquals("1080p FHD", PlayerPlaybackHelper.formatQualityBadge(1920, 1080))
+        assertEquals("1080p FHD", PlayerPlaybackHelper.formatQualityBadge(1920, 800))
         assertEquals("720p HD", PlayerPlaybackHelper.formatQualityBadge(1280, 720))
+        assertEquals("720p HD", PlayerPlaybackHelper.formatQualityBadge(1280, 534))
         assertEquals("480p SD", PlayerPlaybackHelper.formatQualityBadge(854, 480))
         assertNull(PlayerPlaybackHelper.formatQualityBadge(0, 0))
+
+        assertEquals("2160p (4K)", PlayerPlaybackHelper.formatQualityTierLabel(3840, 1600))
+        assertEquals("1080p", PlayerPlaybackHelper.formatQualityTierLabel(1920, 800))
+        assertEquals("720p", PlayerPlaybackHelper.formatQualityTierLabel(1280, 534))
+        assertEquals("1080p (4.5 Mbps)", PlayerPlaybackHelper.formatQualityOptionLabel(1920, 800, 4_500_000))
     }
 
     @Test

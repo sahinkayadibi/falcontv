@@ -1,11 +1,7 @@
 package com.example.falcontv.ui.player
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import com.example.falcontv.data.model.SmartSign
-import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -34,7 +30,25 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -64,7 +78,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -79,12 +92,42 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -118,22 +161,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.falcontv.DeviceMemoryProfile
-import com.example.falcontv.ui.screens.FalconLoadingBadge
-import com.example.falcontv.ui.screens.isTelevisionDevice
-import com.example.falcontv.ui.screens.safeRequestFocus
-import com.example.falcontv.ui.screens.tvDpadTextFieldNavigation
-import com.example.falcontv.ui.screens.tvFocusHighlight
-import com.example.falcontv.ui.screens.SmartSignBadgesRow
-import com.example.falcontv.ui.screens.tvSafeOverscanPadding
 import androidx.media3.common.C
 import androidx.media3.common.Format
-import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -152,7 +187,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.Extractor
@@ -163,6 +200,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
+import com.example.falcontv.DeviceMemoryProfile
 import com.example.falcontv.R
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AudioLanguagePreference
@@ -170,6 +208,7 @@ import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PlaybackSettings
+import com.example.falcontv.data.model.SmartSign
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleEdgeStyle
 import com.example.falcontv.data.model.SubtitleFontFamily
@@ -181,6 +220,13 @@ import com.example.falcontv.data.scraper.StreamPlaybackUtils
 import com.example.falcontv.data.subtitle.ExternalSubtitleResult
 import com.example.falcontv.data.subtitle.SubtitleSearchContext
 import com.example.falcontv.data.subtitle.SubtitleSearchLanguage
+import com.example.falcontv.ui.screens.FalconLoadingBadge
+import com.example.falcontv.ui.screens.SmartSignBadgesRow
+import com.example.falcontv.ui.screens.isTelevisionDevice
+import com.example.falcontv.ui.screens.safeRequestFocus
+import com.example.falcontv.ui.screens.tvDpadTextFieldNavigation
+import com.example.falcontv.ui.screens.tvFocusHighlight
+import com.example.falcontv.ui.screens.tvSafeOverscanPadding
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -198,6 +244,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import android.graphics.Color as AndroidColor
+import androidx.media3.common.MediaItem as ExoMediaItem
 
 /**
  * Shared OkHttp connection pool for ExoPlayer playback so DNS, TCP, and TLS sessions
@@ -347,10 +395,39 @@ private data class VideoQualityUi(
     val group: Tracks.Group,
     val trackIndex: Int,
     val label: String,
+    val width: Int,
     val height: Int,
+    val effectiveTier: Int,
     val bitrate: Int,
     val isSelected: Boolean
 )
+
+private fun applyVideoQualityPreference(
+    paramsBuilder: TrackSelectionParameters.Builder,
+    quality: VideoQualityPreference
+) {
+    paramsBuilder.clearViewportSizeConstraints()
+    when (quality) {
+        VideoQualityPreference.HIGHEST -> {
+            paramsBuilder
+                .clearVideoSizeConstraints()
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setForceHighestSupportedBitrate(true)
+        }
+        VideoQualityPreference.LOW -> {
+            paramsBuilder
+                .setForceHighestSupportedBitrate(false)
+                .setMaxVideoSize(854, 480)
+                .setMaxVideoBitrate(1_200_000)
+        }
+        VideoQualityPreference.AUTO -> {
+            paramsBuilder
+                .clearVideoSizeConstraints()
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setForceHighestSupportedBitrate(false)
+        }
+    }
+}
 
 /**
  * Primary HTTP DataSource backed by Media3's [DefaultHttpDataSource.Factory] (with cross-protocol
@@ -738,6 +815,7 @@ fun VideoPlayerScreen(
     var isAutoQuality by remember(playbackSettings.videoQuality) {
         mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
     }
+    var hasManualQualityOverride by remember(mediaItem.id) { mutableStateOf(false) }
     var areSubtitlesOff by remember { mutableStateOf(false) }
     var pendingAutoSelectSubtitleLabel by remember(mediaItem.id) { mutableStateOf<String?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -852,22 +930,31 @@ fun VideoPlayerScreen(
                         }
                         C.TRACK_TYPE_VIDEO -> {
                             for (i in 0 until group.length) {
-                                if (!group.isTrackSupported(i)) continue
                                 val format = group.getTrackFormat(i)
-                                if (format.height > 0) {
-                                    val qualityLabel = if (format.bitrate > 0) {
-                                        "${format.height}p (${String.format(Locale.US, "%.1f", format.bitrate / 1_000_000f)} Mbps)"
-                                    } else {
-                                        "${format.height}p"
-                                    }
+                                val supported = group.isTrackSupported(i)
+                                val selected = group.isTrackSelected(i)
+                                val tier = PlayerPlaybackHelper.effectiveQualityTier(format.width, format.height)
+                                Log.d(
+                                    "FalconQuality",
+                                    "Video track[$i]: ${format.width}x${format.height} (tier=${tier}p), bitrate=${format.bitrate}, codecs=${format.codecs}, isSupported=$supported, isSelected=$selected"
+                                )
+                                if (!supported) continue
+                                if (format.height > 0 || format.width > 0) {
+                                    val qualityLabel = PlayerPlaybackHelper.formatQualityOptionLabel(
+                                        width = format.width,
+                                        height = format.height,
+                                        bitrate = format.bitrate
+                                    )
                                     parsedVideos.add(
                                         VideoQualityUi(
                                             group = group,
                                             trackIndex = i,
                                             label = qualityLabel,
-                                            height = format.height,
+                                            width = format.width.coerceAtLeast(0),
+                                            height = format.height.coerceAtLeast(0),
+                                            effectiveTier = tier,
                                             bitrate = format.bitrate,
-                                            isSelected = group.isTrackSelected(i)
+                                            isSelected = selected
                                         )
                                     )
                                 }
@@ -907,9 +994,26 @@ fun VideoPlayerScreen(
                 audioTracks = parsedAudios
                 subtitleTracks = parsedSubs
                 val sortedVideos = parsedVideos.sortedWith(
-                    compareByDescending<VideoQualityUi> { it.height }.thenByDescending { it.bitrate }
+                    compareByDescending<VideoQualityUi> { it.effectiveTier }
+                        .thenByDescending { it.width }
+                        .thenByDescending { it.height }
+                        .thenByDescending { it.bitrate }
                 )
                 videoQualities = sortedVideos
+
+                val firstSelectedVideo = sortedVideos.firstOrNull { it.isSelected }
+                if (firstSelectedVideo != null) {
+                    val selFmt = firstSelectedVideo.group.getTrackFormat(firstSelectedVideo.trackIndex)
+                    Log.d(
+                        "FalconQuality",
+                        "Active video track: ${selFmt.width}x${selFmt.height} (${firstSelectedVideo.label}), bitrate=${selFmt.bitrate}, codecs=${selFmt.codecs}, pref=${latestPlaybackSettings.videoQuality}, manual=$hasManualQualityOverride"
+                    )
+                } else if (sortedVideos.isNotEmpty()) {
+                    Log.d(
+                        "FalconQuality",
+                        "No active video track selected yet among ${sortedVideos.size} supported tracks (pref=${latestPlaybackSettings.videoQuality}, manual=$hasManualQualityOverride)"
+                    )
+                }
 
                 val targetAutoLabel = pendingAutoSelectSubtitleLabel
                 if (!targetAutoLabel.isNullOrBlank()) {
@@ -940,10 +1044,9 @@ fun VideoPlayerScreen(
 
                 // Fallback resolution report if videoSize hasn't fired yet
                 if (activeVideoHeight <= 0) {
-                    val selectedVideo = sortedVideos.firstOrNull { it.isSelected } ?: sortedVideos.firstOrNull()
-                    if (selectedVideo != null && selectedVideo.height > 0) {
-                        val fmt = selectedVideo.group.getTrackFormat(selectedVideo.trackIndex)
-                        activeVideoWidth = fmt.width.coerceAtLeast(0)
+                    val selectedVideo = firstSelectedVideo ?: sortedVideos.firstOrNull()
+                    if (selectedVideo != null && (selectedVideo.height > 0 || selectedVideo.width > 0)) {
+                        activeVideoWidth = selectedVideo.width
                         activeVideoHeight = selectedVideo.height
                         latestOnVideoQualityDetected(activeVideoWidth, activeVideoHeight)
                     }
@@ -1196,8 +1299,20 @@ fun VideoPlayerScreen(
         )
         val mediaSource = buildMediaSourceForStream(item, streamUrl)
 
-        val trackSelector = DefaultTrackSelector(context).apply {
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(12_000_000L)
+            .build()
+
+        val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
+            /* minDurationForQualityIncreaseMs = */ 3_000,
+            /* maxDurationForQualityDecreaseMs = */ AdaptiveTrackSelection.DEFAULT_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
+            /* minDurationToRetainAfterDiscardMs = */ AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
+            /* bandwidthFraction = */ 0.85f
+        )
+
+        val trackSelector = DefaultTrackSelector(context, adaptiveTrackSelectionFactory).apply {
             val paramsBuilder = buildUponParameters()
+                .clearViewportSizeConstraints()
                 .setExceedAudioConstraintsIfNecessary(true)
                 .setExceedRendererCapabilitiesIfNecessary(true)
 
@@ -1211,13 +1326,7 @@ fun VideoPlayerScreen(
                 SubtitleLanguagePreference.ORIGINAL -> paramsBuilder.setPreferredTextLanguages("en", "eng")
             }
 
-            when (latestPlaybackSettings.videoQuality) {
-                VideoQualityPreference.HIGHEST -> paramsBuilder.setForceHighestSupportedBitrate(true)
-                VideoQualityPreference.LOW -> paramsBuilder
-                    .setMaxVideoSize(854, 480)
-                    .setMaxVideoBitrate(1_200_000)
-                VideoQualityPreference.AUTO -> Unit
-            }
+            applyVideoQualityPreference(paramsBuilder, latestPlaybackSettings.videoQuality)
 
             setParameters(paramsBuilder)
         }
@@ -1282,6 +1391,7 @@ fun VideoPlayerScreen(
 
         return ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
             .build().apply {
                 if (muted) volume = 0f
@@ -1368,6 +1478,20 @@ fun VideoPlayerScreen(
         if (canReuseExistingPlayer) {
             Log.d("FalconTV", "Fast ExoPlayer reuse for stream switch: $resolvedStreamUrl")
             previousListener?.let { previousPlayer.removeListener(it) }
+            val isNewStreamUrl = activeStreamUrl != resolvedStreamUrl
+            if (isNewStreamUrl) {
+                hasManualQualityOverride = false
+                isAutoQuality = latestPlaybackSettings.videoQuality == VideoQualityPreference.AUTO
+                val resetParams = previousPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                applyVideoQualityPreference(resetParams, latestPlaybackSettings.videoQuality)
+                previousPlayer.trackSelectionParameters = resetParams.build()
+            } else if (!hasManualQualityOverride) {
+                val refreshedParams = previousPlayer.trackSelectionParameters.buildUpon()
+                applyVideoQualityPreference(refreshedParams, latestPlaybackSettings.videoQuality)
+                previousPlayer.trackSelectionParameters = refreshedParams.build()
+            }
             val nextMediaSource = buildMediaSourceForStream(latestMediaItem, resolvedStreamUrl)
             previousPlayer.stop()
             previousPlayer.clearMediaItems()
@@ -1389,6 +1513,10 @@ fun VideoPlayerScreen(
             activeListener = listener
             activeExoPlayer = previousPlayer
         } else {
+            if (activeStreamUrl != resolvedStreamUrl) {
+                hasManualQualityOverride = false
+                isAutoQuality = latestPlaybackSettings.videoQuality == VideoQualityPreference.AUTO
+            }
             val newPlayer = buildConfiguredExoPlayer(
                 item = latestMediaItem,
                 streamUrl = resolvedStreamUrl,
@@ -1410,6 +1538,19 @@ fun VideoPlayerScreen(
                 previousListener?.let { previousPlayer.removeListener(it) }
                 previousPlayer.release()
             }
+        }
+    }
+
+    // Apply saved PlaybackSettings.videoQuality live if user hasn't manually locked a track in-player
+    LaunchedEffect(playbackSettings.videoQuality, activeExoPlayer) {
+        val p = activeExoPlayer ?: return@LaunchedEffect
+        if (!hasManualQualityOverride) {
+            isAutoQuality = playbackSettings.videoQuality == VideoQualityPreference.AUTO
+            val updatedParams = p.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            applyVideoQualityPreference(updatedParams, playbackSettings.videoQuality)
+            p.trackSelectionParameters = updatedParams.build()
         }
     }
 
@@ -1484,7 +1625,7 @@ fun VideoPlayerScreen(
                     currentHeight = activeVideoHeight,
                     candidateWidth = warmWidth,
                     candidateHeight = warmHeight,
-                    isManualQualityOverride = !isAutoQuality
+                    isManualQualityOverride = hasManualQualityOverride
                 )
                 if (!shouldSwap) {
                     Log.d(
@@ -1833,18 +1974,21 @@ fun VideoPlayerScreen(
     val topRightQualityBadgeText = remember(activeVideoWidth, activeVideoHeight, videoQualities) {
         PlayerPlaybackHelper.formatQualityBadge(activeVideoWidth, activeVideoHeight)
             ?: videoQualities.firstOrNull { it.isSelected }?.let {
-                PlayerPlaybackHelper.formatQualityBadge(0, it.height)
+                PlayerPlaybackHelper.formatQualityBadge(it.width, it.height)
             }
             ?: videoQualities.firstOrNull()?.let {
-                PlayerPlaybackHelper.formatQualityBadge(0, it.height)
+                PlayerPlaybackHelper.formatQualityBadge(it.width, it.height)
             }
     }
 
-    val activeQualitySummary = remember(videoQualities, isAutoQuality, activeVideoHeight) {
+    val activeQualitySummary = remember(videoQualities, isAutoQuality, activeVideoWidth, activeVideoHeight) {
+        val selectedTrack = videoQualities.firstOrNull { it.isSelected }
+        val activeTierLabel = PlayerPlaybackHelper.formatQualityTierLabel(activeVideoWidth, activeVideoHeight)
+            ?: selectedTrack?.let { PlayerPlaybackHelper.formatQualityTierLabel(it.width, it.height) }
         if (isAutoQuality) {
-            if (activeVideoHeight > 0) "Oto (${activeVideoHeight}p)" else "Oto"
+            if (activeTierLabel != null) "Oto ($activeTierLabel)" else "Oto"
         } else {
-            videoQualities.firstOrNull { it.isSelected }?.let { "${it.height}p" } ?: "Oto"
+            activeTierLabel ?: "Oto"
         }
     }
 
@@ -3333,15 +3477,17 @@ fun VideoPlayerScreen(
                 ) {
                     SelectionRow(
                         label = "Otomatik (Önerilen)",
-                        selected = isAutoQuality,
+                        selected = isAutoQuality && !hasManualQualityOverride,
                         onClick = {
+                            hasManualQualityOverride = false
                             isAutoQuality = true
                             latestOnManualQualitySelected(false)
                             activeExoPlayer?.let { p ->
-                                p.trackSelectionParameters = p.trackSelectionParameters
+                                val paramsBuilder = p.trackSelectionParameters
                                     .buildUpon()
                                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                    .build()
+                                applyVideoQualityPreference(paramsBuilder, VideoQualityPreference.AUTO)
+                                p.trackSelectionParameters = paramsBuilder.build()
                             }
                             activeModal = PlayerSettingsModal.NONE
                         }
@@ -3349,13 +3495,18 @@ fun VideoPlayerScreen(
                     videoQualities.forEach { quality ->
                         SelectionRow(
                             label = quality.label,
-                            selected = !isAutoQuality && quality.isSelected,
+                            selected = (!isAutoQuality || hasManualQualityOverride) && quality.isSelected,
                             onClick = {
+                                hasManualQualityOverride = true
                                 isAutoQuality = false
                                 latestOnManualQualitySelected(true)
                                 activeExoPlayer?.let { p ->
                                     p.trackSelectionParameters = p.trackSelectionParameters
                                         .buildUpon()
+                                        .clearViewportSizeConstraints()
+                                        .clearVideoSizeConstraints()
+                                        .setMaxVideoBitrate(Int.MAX_VALUE)
+                                        .setForceHighestSupportedBitrate(false)
                                         .setOverrideForType(
                                             TrackSelectionOverride(quality.group.mediaTrackGroup, quality.trackIndex)
                                         )

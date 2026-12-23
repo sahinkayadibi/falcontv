@@ -151,17 +151,45 @@ object PlayerPlaybackHelper {
     }
 
     /**
-     * Genişlik ve yüksekliği (sinemaskop 3840x1600 4K dahil) standart kalite basamağına normalize eder.
+     * Genişlik ve yüksekliği (sinemaskop 1920x800 1080p ve 3840x1600 4K dahil) standart kalite basamağına normalize eder.
      */
     fun effectiveQualityTier(width: Int, height: Int): Int {
         return when {
-            width >= 3600 || height >= 2100 -> 2160
-            width >= 2400 || height >= 1400 -> 1440
-            width >= 1800 || height >= 1000 -> 1080
-            width >= 1200 || height >= 700 -> 720
-            width >= 800 || height >= 460 -> 480
+            height >= 2000 || width >= 3500 -> 2160
+            height >= 1400 || width >= 2400 -> 1440
+            height >= 1000 || width >= 1700 -> 1080
+            height >= 680 || width >= 1150 -> 720
+            height >= 460 || width >= 800 -> 480
             height > 0 -> height
             else -> 0
+        }
+    }
+
+    /**
+     * Kalite seçici ve özet rozetleri için genişlik+yükseklik tabanlı kısa kalite etiketi üretir.
+     */
+    fun formatQualityTierLabel(width: Int, height: Int): String? {
+        val tier = effectiveQualityTier(width, height)
+        return when {
+            tier >= 2160 -> "2160p (4K)"
+            tier >= 1440 -> "1440p"
+            tier >= 1080 -> "1080p"
+            tier >= 720 -> "720p"
+            tier >= 480 -> "480p"
+            tier > 0 -> "${tier}p"
+            else -> null
+        }
+    }
+
+    /**
+     * Kalite seçici listesindeki satır etiketini (çözünürlük sınıfı + opsiyonel bitrate) üretir.
+     */
+    fun formatQualityOptionLabel(width: Int, height: Int, bitrate: Int): String {
+        val base = formatQualityTierLabel(width, height) ?: if (height > 0) "${height}p" else "Video"
+        return if (bitrate > 0) {
+            "$base (${String.format(java.util.Locale.US, "%.1f", bitrate / 1_000_000f)} Mbps)"
+        } else {
+            base
         }
     }
 

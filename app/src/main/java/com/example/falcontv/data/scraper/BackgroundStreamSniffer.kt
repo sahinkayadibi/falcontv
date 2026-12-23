@@ -748,8 +748,15 @@ class BackgroundStreamSniffer(private val context: Context) {
                         loadsImagesAutomatically = false
                         blockNetworkImage = true
                         mediaPlaybackRequiresUserGesture = false
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        // Preserve native WebView User-Agent so Client Hints & cookies stay consistent
+                        // Use desktop Chrome User-Agent for embed sniffing so servers don't cap at mobile 720p,
+                        // unless this exact embed host already holds a WebView-bound cf_clearance cookie.
+                        val pageCookie = runCatching { cookieManager.getCookie(pageUrl) }.getOrNull().orEmpty()
+                        if (!pageCookie.contains("cf_clearance=", ignoreCase = true)) {
+                            userAgentString = StreamPlaybackUtils.DEFAULT_USER_AGENT
+                        }
                         effectiveUaRef.set(userAgentString)
                     }
 
@@ -967,7 +974,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             """(?i)(?:index-v\d|chunklist|seglist|prog_index|media_\d+|level_\d+|(?:^|[?&=/])stream_v\d+(?:[/_.-]|$)|/\d{3,4}p?[/.]|[/_-](?:144|240|360|480|720|1080|1440|2160)p(?:\.(?:m3u8|txt)|[/_-])|(?:^|[/_-])(?:sd|low|lq|mobile)\.(?:m3u8|txt)$|video\d*\.(?:m3u8|txt)$|[/_-]v\d+(?:-a\d+)?\.(?:m3u8|txt)$)"""
         )
         private val CHILD_HLS_QUERY_RES_REGEX = Regex(
-            """(?i)(?:^|[?&])(?:q|quality|res|resolution|height|label)=(?:144|240|360|480|sd|low|lq)p?(?:&|$)"""
+            """(?i)(?:^|[?&])(?:q|quality|res|resolution|height|label)=(?:144|240|360|480|720|sd|low|lq)p?(?:&|$)"""
         )
 
         private val BLOCKED_AD_TRACKER_HOSTS = listOf(
@@ -1081,9 +1088,17 @@ class BackgroundStreamSniffer(private val context: Context) {
         }
 
         fun isLikelyLowOrChildStream(url: String, labelHint: String = ""): Boolean {
+            val lower = url.lowercase()
+            val path = lower.substringBefore('?').substringBefore('#')
+            val query = lower.substringAfter('?', "").substringBefore('#')
+            val isExplicitMaster = (path.endsWith("/api/stream.php") && !query.contains("p=")) ||
+                path.contains("master.m3u8") || path.contains("master.txt") ||
+                path.contains("junior.txt") || path.contains("playlist.m3u8") ||
+                path.contains("manifest.m3u8") || path.contains("/master/")
+            if (isExplicitMaster) return false
             if (isLikelyChildHlsPlaylist(url)) return true
             val resScore = extractResolutionScoreHint(url, labelHint)
-            return resScore in 1..500
+            return resScore in 1..1_200
         }
 
         /**

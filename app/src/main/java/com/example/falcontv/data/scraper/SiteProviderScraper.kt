@@ -13,7 +13,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -3187,58 +3186,70 @@ class SiteProviderScraper(
     ): ExtractedStream? {
         try {
             val sameHostCookie = if (sameRegistrableHost(embedUrl, parentReferer)) cookie else null
+            // Avoid leaking an Android/Mobile WebView UA from a parent site's Cloudflare session
+            // to third-party embed hosts, which can cap playlist quality at 720p for mobile UAs.
+            val hostUa = if (
+                sameHostCookie == null &&
+                (ua.contains("Mobile", ignoreCase = true) ||
+                    ua.contains("; wv)", ignoreCase = true) ||
+                    ua.contains("Android", ignoreCase = true))
+            ) {
+                DEFAULT_USER_AGENT
+            } else {
+                ua
+            }
             val lowerEmbed = embedUrl.lowercase()
 
             // Self-hosted VideoPlays HLS player (player.html?video={id} -> /api/videos/{id}/token -> master.m3u8)
-            resolveVideoPlaysEmbed(embedUrl, parentReferer, ua)?.let { return it }
+            resolveVideoPlaysEmbed(embedUrl, parentReferer, hostUa)?.let { return it }
 
             // Pilavyer embed iframe (/assets/js/s.php?s=... -> window.__PLAYER__)
             if (lowerEmbed.contains("/assets/js/s.php") || lowerEmbed.contains("pilavyer")) {
                 val parentOrigin = originOf(parentReferer)?.trimEnd('/')?.plus("/") ?: parentReferer
-                val req = buildGetRequest(embedUrl, ua, null, referer = parentOrigin)
+                val req = buildGetRequest(embedUrl, hostUa, null, referer = parentOrigin)
                 val embedHtml = client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
                 }
                 if (embedHtml.isNotBlank()) {
                     val playerBase = originOf(embedUrl)?.trimEnd('/') ?: embedUrl
-                    parsePilavyerPlayerJson(embedHtml, playerBase, ua)?.let { return it }
+                    parsePilavyerPlayerJson(embedHtml, playerBase, hostUa)?.let { return it }
                 }
             }
 
             // Sibnet Direct Resolver
             if (lowerEmbed.contains("sibnet.ru")) {
-                val req = buildGetRequest(embedUrl, ua, null, referer = "https://video.sibnet.ru/")
+                val req = buildGetRequest(embedUrl, hostUa, null, referer = "https://video.sibnet.ru/")
                 val html = client.newCall(req).execute().use { it.body?.string() ?: "" }
                 val pattern = Pattern.compile("""/v/[^\s"'<>]+\.mp4""")
                 val matcher = pattern.matcher(html)
                 if (matcher.find()) {
                     return ExtractedStream(
                         streamUrl = "https://video.sibnet.ru" + matcher.group(0),
-                        headers = mapOf("Referer" to "https://video.sibnet.ru/", "User-Agent" to ua),
+                        headers = mapOf("Referer" to "https://video.sibnet.ru/", "User-Agent" to hostUa),
                         referer = "https://video.sibnet.ru/",
-                        userAgent = ua
+                        userAgent = hostUa
                     )
                 }
             }
 
             // Vidmoly Direct Resolver (pick master/highest quality among all file entries)
             if (lowerEmbed.contains("vidmoly")) {
-                val req = buildGetRequest(embedUrl, ua, null, referer = "https://vidmoly.me/")
+                val req = buildGetRequest(embedUrl, hostUa, null, referer = "https://vidmoly.me/")
                 val html = client.newCall(req).execute().use { it.body?.string() ?: "" }
                 val bestVidmoly = findDirectMediaUrl(html)
                 if (!bestVidmoly.isNullOrBlank()) {
                     return ExtractedStream(
                         streamUrl = bestVidmoly,
-                        headers = mapOf("Referer" to embedUrl, "User-Agent" to ua),
+                        headers = mapOf("Referer" to embedUrl, "User-Agent" to hostUa),
                         referer = embedUrl,
-                        userAgent = ua
+                        userAgent = hostUa
                     )
                 }
             }
 
             // OK.ru Direct Resolver (prefer HLS manifest or highest resolution variant: full 1080p > hd 720p > sd 480p)
             if (lowerEmbed.contains("ok.ru") || lowerEmbed.contains("odnoklassniki")) {
-                val req = buildGetRequest(embedUrl, ua, null, referer = parentReferer)
+                val req = buildGetRequest(embedUrl, hostUa, null, referer = parentReferer)
                 val html = client.newCall(req).execute().use { it.body?.string() ?: "" }
                 val unescaped = html
                     .replace("&quot;", "\"")
@@ -3262,22 +3273,22 @@ class SiteProviderScraper(
                 if (!bestOk.isNullOrBlank()) {
                     return ExtractedStream(
                         streamUrl = bestOk,
-                        headers = mapOf("Referer" to embedUrl, "User-Agent" to ua),
+                        headers = mapOf("Referer" to embedUrl, "User-Agent" to hostUa),
                         referer = embedUrl,
-                        userAgent = ua
+                        userAgent = hostUa
                     )
                 }
             }
 
             // Unified HTTP fetch & multi-algorithm embed HTML decoder (CloseLoad, RapidVid, VidMoxy, Vidrame, Rapidrame, generic)
-            val req = buildGetRequest(embedUrl, ua, sameHostCookie, referer = parentReferer)
+            val req = buildGetRequest(embedUrl, hostUa, sameHostCookie, referer = parentReferer)
             val embedHtml = client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 resp.body?.string().orEmpty()
             }
             if (embedHtml.isBlank()) return null
 
-            return decodeEmbedPageHtml(embedHtml, embedUrl, ua, sameHostCookie)
+            return decodeEmbedPageHtml(embedHtml, embedUrl, hostUa, sameHostCookie)
         } catch (e: Exception) {
             e.printStackTrace()
         }
