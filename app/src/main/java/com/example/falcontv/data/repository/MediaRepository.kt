@@ -73,6 +73,7 @@ private const val LOCAL_DEVICE_ID_KEY = "local_device_uuid_v1"
 private const val RETIRED_LOCAL_DEVICE_IDS_KEY = "retired_local_device_ids_v1"
 private const val PAIRED_DEVICES_KEY = "paired_devices_list_v1"
 private const val PAIRED_DEVICES_DELETED_TS_KEY = "paired_devices_deleted_ts_v1"
+private const val CONTENT_1080P_SOURCE_MEMORY_KEY = "content_1080p_source_memory_v1"
 
 private data class CfCredentials(
     val cookie: String,
@@ -1814,6 +1815,64 @@ class MediaRepository(
         prefs.edit().putString("platform_order_ids_v1", gson.toJson(orderIds)).apply()
     }
 
+    // --- CONTENT / SERIES 1080P SOURCE MEMORY (LRU 100) ---
+
+    private val content1080pSourceMemoryLock = Any()
+
+    private fun readContent1080pSourceMemoryLocked(): List<com.example.falcontv.ui.player.Content1080pSourceEntry> {
+        val json = prefs.getString(CONTENT_1080P_SOURCE_MEMORY_KEY, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<com.example.falcontv.ui.player.Content1080pSourceEntry>>() {}.type
+            gson.fromJson<List<com.example.falcontv.ui.player.Content1080pSourceEntry>>(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeContent1080pSourceMemoryLocked(
+        entries: List<com.example.falcontv.ui.player.Content1080pSourceEntry>
+    ) {
+        prefs.edit().putString(CONTENT_1080P_SOURCE_MEMORY_KEY, gson.toJson(entries)).apply()
+    }
+
+    fun getPreferred1080pProviderForContent(contentKey: String): String? = synchronized(content1080pSourceMemoryLock) {
+        val current = readContent1080pSourceMemoryLocked()
+        val (provider, touched) = com.example.falcontv.ui.player.Content1080pSourceMemoryHelper.touchAndGetProvider(
+            existing = current,
+            contentKey = contentKey
+        )
+        if (provider != null && touched != current) {
+            writeContent1080pSourceMemoryLocked(touched)
+        }
+        provider
+    }
+
+    fun recordPreferred1080pProviderForContent(contentKey: String, providerName: String) =
+        synchronized(content1080pSourceMemoryLock) {
+            val current = readContent1080pSourceMemoryLocked()
+            val updated = com.example.falcontv.ui.player.Content1080pSourceMemoryHelper.record(
+                existing = current,
+                contentKey = contentKey,
+                providerName = providerName
+            )
+            if (updated != current) {
+                writeContent1080pSourceMemoryLocked(updated)
+            }
+        }
+
+    fun removePreferred1080pProviderForContent(contentKey: String, providerName: String? = null) =
+        synchronized(content1080pSourceMemoryLock) {
+            val current = readContent1080pSourceMemoryLocked()
+            val updated = com.example.falcontv.ui.player.Content1080pSourceMemoryHelper.remove(
+                existing = current,
+                contentKey = contentKey,
+                providerName = providerName
+            )
+            if (updated != current) {
+                writeContent1080pSourceMemoryLocked(updated)
+            }
+        }
+
     // --- LIVE TV CATEGORY & CHANNEL ORDER PREFERENCES ---
 
     fun getLiveTvCategoryOrder(): List<String> = synchronized(syncStorageLock) {
@@ -2875,16 +2934,301 @@ class MediaRepository(
     }
 
     /**
+     * Fire TV Stick dostu hafif HTTP/API çıkarıcı:
+     * Arka planda video oynatılırken 1080p taraması sırasında ASLA WebView ([streamSniffer]) açmaz.
+     * Yalnızca InatBox API + statik HTML/embed çıkarıcılarını kullanır.
+     */
+    suspend fun extractEpisodeStreamLightweight(episodeUrl: String): Result<MediaItem> {
+        if (InatBoxScraper.isInatBoxUrl(episodeUrl)) {
+            val inatRes = inatBoxScraper.extractStream(episodeUrl)
+            return inatRes.fold(
+                onSuccess = { extracted ->
+                    suspend fun resolveInatLightweight(
+                        candidate: com.example.falcontv.data.scraper.ExtractedStream,
+                        sourceOptions: List<StreamSourceOption>,
+                        activeId: String?
+                    ): Result<MediaItem> {
+                        if (candidate.isDirectStream && isDirectPlayableStreamUrl(candidate.streamUrl)) {
+                            return Result.success(
+                                buildNormalizedMediaItem(
+                                    streamUrl = candidate.streamUrl,
+                                    referer = candidate.referer ?: candidate.streamUrl,
+                                    origin = candidate.headers["Origin"],
+                                    userAgent = candidate.userAgent,
+                                    cookie = null,
+                                    extraHeaders = candidate.headers,
+                                    subtitles = candidate.subtitles,
+                                    sourceOptions = sourceOptions,
+                                    activeSourceId = activeId,
+                                    audioTrackHints = candidate.audioTrackHints,
+                                    sourcePageUrl = episodeUrl
+                                )
+                            )
+                        }
+                        if (!candidate.streamUrl.startsWith("http", ignoreCase = true)) {
+                            return Result.failure(Exception("Hafif InatBox akışı bulunamadı."))
+                        }
+                        val embedReferer = candidate.referer ?: candidate.streamUrl
+                        val staticEmbed = siteScraper.extractFromEmbedUrl(
+                            embedUrl = candidate.streamUrl,
+                            referer = embedReferer,
+                            ua = candidate.userAgent,
+                            cookie = null
+                        ).getOrNull()
+                        if (staticEmbed != null && staticEmbed.isDirectStream && isDirectPlayableStreamUrl(staticEmbed.streamUrl)) {
+                            return Result.success(
+                                buildNormalizedMediaItem(
+                                    streamUrl = staticEmbed.streamUrl,
+                                    referer = staticEmbed.referer ?: embedReferer,
+                                    origin = staticEmbed.headers["Origin"],
+                                    userAgent = staticEmbed.userAgent ?: candidate.userAgent,
+                                    cookie = null,
+                                    extraHeaders = candidate.headers + staticEmbed.headers,
+                                    subtitles = (staticEmbed.subtitles + candidate.subtitles).distinctBy { it.url },
+                                    sourceOptions = sourceOptions,
+                                    activeSourceId = activeId,
+                                    audioTrackHints = staticEmbed.audioTrackHints.ifEmpty { candidate.audioTrackHints },
+                                    sourcePageUrl = episodeUrl
+                                )
+                            )
+                        }
+                        return Result.failure(Exception("WebView gerektiren InatBox embed atlandı."))
+                    }
+
+                    val primaryRes = resolveInatLightweight(
+                        candidate = extracted,
+                        sourceOptions = extracted.sourceOptions,
+                        activeId = extracted.activeSourceId
+                    )
+                    if (primaryRes.isSuccess) return primaryRes
+
+                    val alternateVariants = extracted.sourceOptions
+                        .filter { opt -> opt.id != extracted.activeSourceId && InatBoxScraper.isInatBoxUrl(opt.embedUrl) }
+                        .take(2)
+                    for (altOpt in alternateVariants) {
+                        val altExtracted = inatBoxScraper.extractStream(altOpt.embedUrl).getOrNull() ?: continue
+                        val altResolved = resolveInatLightweight(
+                            candidate = altExtracted,
+                            sourceOptions = extracted.sourceOptions,
+                            activeId = altOpt.id
+                        )
+                        if (altResolved.isSuccess) return altResolved
+                    }
+                    Result.failure(Exception("Hafif InatBox 1080p akışı bulunamadı."))
+                },
+                onFailure = { Result.failure(it) }
+            )
+        }
+
+        if (isDirectPlayableStreamUrl(episodeUrl)) {
+            return Result.success(
+                buildNormalizedMediaItem(
+                    streamUrl = episodeUrl,
+                    referer = episodeUrl,
+                    sourcePageUrl = episodeUrl
+                )
+            )
+        }
+
+        val creds = credentialsForUrl(episodeUrl)
+        val staticResult = siteScraper.extractStreamFromEpisode(episodeUrl, creds?.userAgent, creds?.cookie, null)
+        val extracted = staticResult.getOrNull()
+            ?: return Result.failure(staticResult.exceptionOrNull() ?: Exception("Hafif akış çıkarılamadı."))
+
+        val stream = extracted.streamUrl
+        if (extracted.isDirectStream && isDirectPlayableStreamUrl(stream)) {
+            return Result.success(
+                buildNormalizedMediaItem(
+                    streamUrl = stream,
+                    referer = extracted.referer ?: episodeUrl,
+                    origin = extracted.headers["Origin"],
+                    userAgent = extracted.userAgent ?: creds?.userAgent,
+                    cookie = credentialsForUrl(stream)?.cookie,
+                    extraHeaders = extracted.headers,
+                    subtitles = extracted.subtitles,
+                    sourceOptions = extracted.sourceOptions,
+                    activeSourceId = extracted.activeSourceId,
+                    audioTrackHints = extracted.audioTrackHints,
+                    sourcePageUrl = episodeUrl
+                )
+            )
+        }
+
+        val fallbackDirect = extracted.fallbackDirectStream
+        if (fallbackDirect != null && isDirectPlayableStreamUrl(fallbackDirect.streamUrl)) {
+            return Result.success(
+                buildNormalizedMediaItem(
+                    streamUrl = fallbackDirect.streamUrl,
+                    referer = fallbackDirect.referer ?: episodeUrl,
+                    origin = fallbackDirect.headers["Origin"],
+                    userAgent = fallbackDirect.userAgent ?: creds?.userAgent,
+                    cookie = credentialsForUrl(fallbackDirect.streamUrl)?.cookie,
+                    extraHeaders = fallbackDirect.headers,
+                    subtitles = fallbackDirect.subtitles,
+                    sourceOptions = fallbackDirect.sourceOptions.ifEmpty { extracted.sourceOptions },
+                    activeSourceId = fallbackDirect.activeSourceId ?: extracted.activeSourceId,
+                    audioTrackHints = fallbackDirect.audioTrackHints,
+                    sourcePageUrl = episodeUrl
+                )
+            )
+        }
+
+        if (!extracted.isDirectStream && stream.startsWith("http", ignoreCase = true)) {
+            val optionEmbeds = extracted.sourceOptions
+                .filterNot { it.isEpisodePage }
+                .map { it.embedUrl }
+            val embedCandidates = (listOf(stream) + extracted.fallbackEmbedUrls + optionEmbeds)
+                .filter { it.startsWith("http", ignoreCase = true) }
+                .distinct()
+                .take(3)
+            val embedReferer = extracted.referer ?: episodeUrl
+            for (embedUrl in embedCandidates) {
+                val matchedOption = extracted.sourceOptions.firstOrNull { it.embedUrl == embedUrl }
+                val candidateReferer = matchedOption?.referer?.takeIf { it.isNotBlank() } ?: embedReferer
+                val candidateCreds = credentialsForUrl(embedUrl) ?: creds
+                val staticEmbed = siteScraper.extractFromEmbedUrl(
+                    embedUrl = embedUrl,
+                    referer = candidateReferer,
+                    ua = candidateCreds?.userAgent,
+                    cookie = candidateCreds?.cookie
+                ).getOrNull()
+                if (staticEmbed != null && staticEmbed.isDirectStream && isDirectPlayableStreamUrl(staticEmbed.streamUrl)) {
+                    val matchedOptionId = matchedOption?.id ?: extracted.activeSourceId
+                    return Result.success(
+                        buildNormalizedMediaItem(
+                            streamUrl = staticEmbed.streamUrl,
+                            referer = staticEmbed.referer ?: candidateReferer,
+                            origin = staticEmbed.headers["Origin"],
+                            userAgent = staticEmbed.userAgent ?: candidateCreds?.userAgent,
+                            cookie = credentialsForUrl(staticEmbed.streamUrl)?.cookie,
+                            extraHeaders = staticEmbed.headers,
+                            subtitles = (staticEmbed.subtitles + extracted.subtitles).distinctBy { it.url },
+                            sourceOptions = extracted.sourceOptions,
+                            activeSourceId = matchedOptionId,
+                            audioTrackHints = staticEmbed.audioTrackHints.ifEmpty { extracted.audioTrackHints },
+                            sourcePageUrl = episodeUrl
+                        )
+                    )
+                }
+            }
+        }
+
+        return Result.failure(Exception("WebView gerektiren kaynak arka plan taramasında atlandı."))
+    }
+
+    /**
+     * Arka plan 1080p taraması için WebView açmayan hafif kaynak çıkarıcı.
+     */
+    suspend fun extractStreamForSourceOptionLightweight(
+        option: StreamSourceOption,
+        allOptions: List<StreamSourceOption>
+    ): Result<MediaItem> {
+        if (option.isEpisodePage) {
+            val epResult = extractEpisodeStreamLightweight(option.embedUrl)
+            return epResult.map { resolved ->
+                val providerTag = option.providerName.ifBlank {
+                    when {
+                        InatBoxScraper.isInatBoxUrl(option.embedUrl) -> "InatBox"
+                        option.embedUrl.contains("dizibox", ignoreCase = true) && !option.embedUrl.contains("diziboxen", ignoreCase = true) -> "Dizibox"
+                        option.embedUrl.contains("hdfilmcehennemi", ignoreCase = true) -> "HdFilmCehennemi"
+                        else -> SiteDomainHelper.deriveSiteName(option.embedUrl)
+                    }
+                }
+                val discovered = resolved.sourceOptions.map {
+                    if (it.providerName.isBlank() && providerTag.isNotBlank()) it.copy(providerName = providerTag) else it
+                }
+                val mergedOptions = if (discovered.isNotEmpty() && providerTag.isNotBlank()) {
+                    val others = allOptions.filterNot {
+                        it.providerName.equals(providerTag, ignoreCase = true) ||
+                            it.embedUrl.trimEnd('/').equals(option.embedUrl.trimEnd('/'), ignoreCase = true)
+                    }
+                    (others + discovered).distinctBy { "${it.providerName.lowercase()}|${it.embedUrl.trimEnd('/').lowercase()}" }
+                } else {
+                    allOptions
+                }
+                val matchedActiveId = resolved.activeSourceId
+                    ?.takeIf { id -> mergedOptions.any { it.id == id } }
+                    ?: mergedOptions.firstOrNull {
+                        it.embedUrl.trimEnd('/').equals(option.embedUrl.trimEnd('/'), ignoreCase = true)
+                    }?.id
+                    ?: option.id
+                resolved.copy(
+                    sourceOptions = mergedOptions,
+                    activeSourceId = matchedActiveId,
+                    sourcePageUrl = option.embedUrl
+                )
+            }
+        }
+
+        if (InatBoxScraper.isInatBoxUrl(option.embedUrl)) {
+            return extractEpisodeStreamLightweight(option.embedUrl).map { resolved ->
+                resolved.copy(
+                    sourceOptions = allOptions,
+                    activeSourceId = option.id,
+                    sourcePageUrl = option.embedUrl
+                )
+            }
+        }
+
+        val referer = option.referer ?: option.embedUrl
+        val creds = credentialsForUrl(referer) ?: credentialsForUrl(option.embedUrl)
+        val staticRes = siteScraper.extractFromEmbedUrl(
+            embedUrl = option.embedUrl,
+            referer = referer,
+            ua = creds?.userAgent,
+            cookie = creds?.cookie
+        )
+        val extracted = staticRes.getOrNull()
+        if (extracted != null && extracted.isDirectStream && isDirectPlayableStreamUrl(extracted.streamUrl)) {
+            return Result.success(
+                buildNormalizedMediaItem(
+                    streamUrl = extracted.streamUrl,
+                    referer = extracted.referer ?: referer,
+                    origin = extracted.headers["Origin"],
+                    userAgent = extracted.userAgent ?: creds?.userAgent,
+                    cookie = credentialsForUrl(extracted.streamUrl)?.cookie,
+                    extraHeaders = extracted.headers,
+                    subtitles = extracted.subtitles,
+                    sourceOptions = allOptions,
+                    activeSourceId = option.id,
+                    audioTrackHints = extracted.audioTrackHints,
+                    sourcePageUrl = option.embedUrl
+                )
+            )
+        }
+        return Result.failure(staticRes.exceptionOrNull() ?: Exception("Hafif kaynak çıkarılamadı."))
+    }
+
+    /**
      * Quickly probes the maximum available video resolution `(width, height)` for an extracted stream
      * by inspecting its HLS master playlist (`#EXT-X-STREAM-INF:RESOLUTION=WxH`) or URL hints.
      */
-    suspend fun probeStreamMaxResolution(mediaItem: MediaItem): Pair<Int, Int> = withContext(Dispatchers.IO) {
+    suspend fun probeStreamMaxResolution(mediaItem: MediaItem): Pair<Int, Int> {
+        val probe = probeStreamQualityAndDuration(mediaItem, fetchVariantDuration = false)
+        return probe.width to probe.height
+    }
+
+    /**
+     * Lightweight HTTP probe returning both max resolution `(width, height)` and estimated VOD
+     * duration (`durationMs`) from the HLS playlist when available.
+     */
+    suspend fun probeStreamQualityAndDuration(
+        mediaItem: MediaItem,
+        fetchVariantDuration: Boolean = true
+    ): SiteProviderScraper.HlsStreamProbe = withContext(Dispatchers.IO) {
         val normalized = StreamPlaybackUtils.normalizeHeadersForMediaItem(mediaItem)
-        val fromManifest = siteScraper.inspectHlsMaxResolution(mediaItem.streamUrl, normalized.requestHeaders)
-        if (fromManifest.second > 0) return@withContext fromManifest
-        com.example.falcontv.ui.player.PlayerPlaybackHelper.inferResolutionHintFromText(
+        val manifestProbe = siteScraper.inspectHlsQualityAndDuration(
+            streamUrl = mediaItem.streamUrl,
+            headers = normalized.requestHeaders,
+            fetchVariantDuration = fetchVariantDuration
+        )
+        if (manifestProbe.height > 0 || manifestProbe.width > 0) {
+            return@withContext manifestProbe
+        }
+        val (hintW, hintH) = com.example.falcontv.ui.player.PlayerPlaybackHelper.inferResolutionHintFromText(
             "${mediaItem.streamUrl} ${mediaItem.category}"
         )
+        manifestProbe.copy(width = hintW, height = hintH)
     }
 
     private fun buildNormalizedMediaItem(

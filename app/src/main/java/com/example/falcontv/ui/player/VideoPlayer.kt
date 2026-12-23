@@ -227,14 +227,12 @@ import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvDpadTextFieldNavigation
 import com.example.falcontv.ui.screens.tvFocusHighlight
 import com.example.falcontv.ui.screens.tvSafeOverscanPadding
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -400,6 +398,16 @@ private data class VideoQualityUi(
     val effectiveTier: Int,
     val bitrate: Int,
     val isSelected: Boolean
+)
+
+private data class ActiveUpgradeRollbackGuard(
+    val previousMedia: MediaItem,
+    val previousStreamUrl: String,
+    val upgrade: PendingQualityUpgrade,
+    val fallbackPositionMs: Long,
+    val fallbackSpeed: Float,
+    val wasPlaying: Boolean,
+    val activeSubtitleLabel: String?
 )
 
 private fun applyVideoQualityPreference(
@@ -674,7 +682,7 @@ fun VideoPlayerScreen(
     onSelectLiveTvChannel: (LiveTvChannel) -> Unit = {},
     onPlayPreviousLiveChannel: () -> Unit = {},
     onPlayNextLiveChannel: () -> Unit = {},
-    pendingQualityUpgrade: MediaItem? = null,
+    pendingQualityUpgrade: PendingQualityUpgrade? = null,
     onPlayPreviousEpisode: () -> Unit = {},
     onPlayNextEpisode: () -> Unit = {},
     onSwitchSource: (StreamSourceOption, Long) -> Unit = { _, _ -> },
@@ -685,10 +693,13 @@ fun VideoPlayerScreen(
         isTimeout: Boolean,
         onStatusBanner: (String) -> Unit
     ) -> PlaybackRecoveryResult = { _, _, _, _, _ -> PlaybackRecoveryResult.Exhausted },
-    onVideoQualityDetected: (width: Int, height: Int) -> Unit = { _, _ -> },
+    onVideoQualityDetected: (width: Int, height: Int, maxAvailableTrackTier: Int, activeAudioLabel: String) -> Unit = { _, _, _, _ -> },
+    onPlaybackTelemetry: (positionMs: Long, durationMs: Long, activeAudioLabel: String) -> Unit = { _, _, _ -> },
     onManualQualitySelected: (isManual: Boolean) -> Unit = {},
-    onSeamlessQualityUpgradeApplied: (MediaItem) -> Unit = {},
-    onSeamlessQualityUpgradeFailed: () -> Unit = {},
+    onSeamlessQualityUpgradeApplied: (PendingQualityUpgrade) -> Unit = {},
+    onSeamlessQualityUpgradeFailed: (PendingQualityUpgrade?) -> Unit = {},
+    onQualityUpgradeRollback: (previousMedia: MediaItem, failedUpgrade: PendingQualityUpgrade, resumePositionMs: Long) -> Unit = { _, _, _ -> },
+    onQualityUpgradePromptDismissed: () -> Unit = {},
     subtitleSearchContext: SubtitleSearchContext = SubtitleSearchContext(
         query = mediaItem.title.substringBefore(" - ").trim()
     ),
@@ -729,9 +740,12 @@ fun VideoPlayerScreen(
     val latestOnPlayPreviousLiveChannel by rememberUpdatedState(onPlayPreviousLiveChannel)
     val latestOnPlayNextLiveChannel by rememberUpdatedState(onPlayNextLiveChannel)
     val latestOnVideoQualityDetected by rememberUpdatedState(onVideoQualityDetected)
+    val latestOnPlaybackTelemetry by rememberUpdatedState(onPlaybackTelemetry)
     val latestOnManualQualitySelected by rememberUpdatedState(onManualQualitySelected)
     val latestOnSeamlessQualityUpgradeApplied by rememberUpdatedState(onSeamlessQualityUpgradeApplied)
     val latestOnSeamlessQualityUpgradeFailed by rememberUpdatedState(onSeamlessQualityUpgradeFailed)
+    val latestOnQualityUpgradeRollback by rememberUpdatedState(onQualityUpgradeRollback)
+    val latestOnQualityUpgradePromptDismissed by rememberUpdatedState(onQualityUpgradePromptDismissed)
     val latestPlaybackSettings by rememberUpdatedState(playbackSettings)
     val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode)
     val latestAppOrientationMode by rememberUpdatedState(appOrientationMode)
@@ -769,6 +783,7 @@ fun VideoPlayerScreen(
     val playPauseFocusRequester = remember { FocusRequester() }
     val retryButtonFocusRequester = remember { FocusRequester() }
     val skipPillFocusRequester = remember { FocusRequester() }
+    val upgradePromptFocusRequester = remember { FocusRequester() }
     val activeLiveChannelFocusRequester = remember { FocusRequester() }
     var requestLiveChannelListFocusOnOpen by remember { mutableStateOf(false) }
     val liveChannelListState = rememberLazyListState()
@@ -776,6 +791,7 @@ fun VideoPlayerScreen(
     val showLiveChannelDrawer = isLiveTv && liveTvChannels.isNotEmpty()
     val hasAdjacentLiveChannels = isLiveTv && liveTvChannels.size > 1
     var isSkipPillFocused by remember { mutableStateOf(false) }
+    var isUpgradePromptFocused by remember { mutableStateOf(false) }
     var controlsInteractionNonce by remember { mutableIntStateOf(0) }
 
     // Gesture Volume (right half) & Brightness (left half) state
@@ -812,6 +828,10 @@ fun VideoPlayerScreen(
     var qualityPulseTrigger by remember { mutableIntStateOf(0) }
     var showQualityPulse by remember { mutableStateOf(false) }
     var qualityUpgradedHighlight by remember { mutableStateOf(false) }
+    var qualityUpgradeToastText by remember(mediaItem.id) { mutableStateOf<String?>(null) }
+    var visibleUpgradePrompt by remember(mediaItem.id) { mutableStateOf<PendingQualityUpgrade?>(null) }
+    var activeUpgradeRollbackGuard by remember(mediaItem.id) { mutableStateOf<ActiveUpgradeRollbackGuard?>(null) }
+    var rollbackExecutionSignal by remember(mediaItem.id) { mutableIntStateOf(0) }
     var isAutoQuality by remember(playbackSettings.videoQuality) {
         mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
     }
@@ -883,6 +903,14 @@ fun VideoPlayerScreen(
                     autoFailoverBanner = null
                     autoRetryAttemptedForUrl = ""
                     totalDurationMs = player.duration.coerceAtLeast(0L)
+                    val guard = activeUpgradeRollbackGuard
+                    if (guard != null && itemForMeta.streamUrl == guard.upgrade.mediaItem.streamUrl) {
+                        // Tek-decoder 1080p geçişi başarıyla STATE_READY oldu -> rollback korumasını kapat
+                        activeUpgradeRollbackGuard = null
+                        qualityUpgradedHighlight = true
+                        qualityPulseTrigger++
+                        Log.d("FalconTV", "Single-decoder 1080p upgrade verified ready: ${guard.upgrade.providerName}")
+                    }
                 } else if (playbackState == Player.STATE_ENDED && hasReachedReady) {
                     val dur = player.duration.coerceAtLeast(0L)
                     if (dur > 0L) {
@@ -1042,19 +1070,30 @@ fun VideoPlayerScreen(
                         parsedSubs.none { it.isSelected }
                 }
 
-                // Fallback resolution report if videoSize hasn't fired yet
+                val maxAvailableTrackTier = sortedVideos.maxOfOrNull { it.effectiveTier } ?: 0
+                val selectedAudioLabel = parsedAudios.firstOrNull { it.isSelected }?.label.orEmpty()
+
+                // Fallback resolution report if videoSize hasn't fired yet; always report maxAvailableTrackTier
+                // so background 1080p scan is skipped/cancelled immediately when current stream already carries >= 1080p.
                 if (activeVideoHeight <= 0) {
                     val selectedVideo = firstSelectedVideo ?: sortedVideos.firstOrNull()
                     if (selectedVideo != null && (selectedVideo.height > 0 || selectedVideo.width > 0)) {
                         activeVideoWidth = selectedVideo.width
                         activeVideoHeight = selectedVideo.height
-                        latestOnVideoQualityDetected(activeVideoWidth, activeVideoHeight)
                     }
+                }
+                if (activeVideoHeight > 0 || activeVideoWidth > 0 || maxAvailableTrackTier > 0) {
+                    latestOnVideoQualityDetected(
+                        activeVideoWidth,
+                        activeVideoHeight,
+                        maxAvailableTrackTier,
+                        selectedAudioLabel
+                    )
                 }
 
                 Log.d(
                     "FalconTV",
-                    "Tracks updated: video=${parsedVideos.size} audio=${parsedAudios.size} (${parsedAudios.joinToString { it.label }}) subs=${parsedSubs.size}"
+                    "Tracks updated: video=${parsedVideos.size} (maxTier=${maxAvailableTrackTier}p) audio=${parsedAudios.size} (${parsedAudios.joinToString { it.label }}) subs=${parsedSubs.size}"
                 )
             }
 
@@ -1063,7 +1102,14 @@ fun VideoPlayerScreen(
                 if (videoSize.height > 0) {
                     activeVideoWidth = videoSize.width
                     activeVideoHeight = videoSize.height
-                    latestOnVideoQualityDetected(videoSize.width, videoSize.height)
+                    val maxTrackTier = videoQualities.maxOfOrNull { it.effectiveTier } ?: 0
+                    val selectedAudioLabel = audioTracks.firstOrNull { it.isSelected }?.label.orEmpty()
+                    latestOnVideoQualityDetected(
+                        videoSize.width,
+                        videoSize.height,
+                        maxTrackTier,
+                        selectedAudioLabel
+                    )
                 }
             }
 
@@ -1074,6 +1120,20 @@ fun VideoPlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 Log.e("FalconTV", "Player error: ${error.errorCodeName}", error)
                 val failedUrl = itemForMeta.streamUrl.ifBlank { resolvedStreamUrl }
+
+                // Emniyet Kuralı 1 (Otomatik Rollback):
+                // Tek-decoder 1080p geçişi oynatma hatası (403/timeout/decoder) verirse kullanıcıyı hata ekranında
+                // bırakma; otomatik olarak önceki çalışan akışa konum, harici altyazı ve oynatma hızıyla geri dön.
+                val upgradeGuard = activeUpgradeRollbackGuard
+                if (upgradeGuard != null && failedUrl == upgradeGuard.upgrade.mediaItem.streamUrl) {
+                    Log.w(
+                        "FalconTV",
+                        "1080p upgrade failed (${error.errorCodeName}) on ${upgradeGuard.upgrade.providerName}; rolling back seamlessly to previous working stream."
+                    )
+                    rollbackExecutionSignal++
+                    return
+                }
+
                 val normalizedMetaHeaders = StreamPlaybackUtils.normalizeHeadersForMediaItem(itemForMeta)
                 val httpStatusCode = StreamPlaybackUtils.extractHttpStatusCode(error)
                 val isTimeout = StreamPlaybackUtils.isTimeoutFailure(error)
@@ -1299,12 +1359,17 @@ fun VideoPlayerScreen(
         )
         val mediaSource = buildMediaSourceForStream(item, streamUrl)
 
+        val initialBitrateEstimate = when (latestPlaybackSettings.videoQuality) {
+            VideoQualityPreference.HIGHEST -> 10_000_000L
+            VideoQualityPreference.LOW -> 1_200_000L
+            VideoQualityPreference.AUTO -> 4_800_000L
+        }
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(12_000_000L)
+            .setInitialBitrateEstimate(initialBitrateEstimate)
             .build()
 
         val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
-            /* minDurationForQualityIncreaseMs = */ 3_000,
+            /* minDurationForQualityIncreaseMs = */ 2_500,
             /* maxDurationForQualityDecreaseMs = */ AdaptiveTrackSelection.DEFAULT_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
             /* minDurationToRetainAfterDiscardMs = */ AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
             /* bandwidthFraction = */ 0.85f
@@ -1333,16 +1398,15 @@ fun VideoPlayerScreen(
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
 
-        // Low-latency first-frame buffer thresholds: start rendering immediately on the first keyframe
-        // while keeping ample steady-state buffer to avoid mid-stream stalls.
+        // Balanced fast-start LoadControl: fast first frame + smooth 2-3s ABR climb without stressing Fire TV Stick RAM.
         val loadControl = when {
             isLowRamDevice && isLiveTv -> {
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
                         /* minBufferMs = */ 6_000,
                         /* maxBufferMs = */ 16_000,
-                        /* bufferForPlaybackMs = */ 300,
-                        /* bufferForPlaybackAfterRebufferMs = */ 1_100
+                        /* bufferForPlaybackMs = */ 400,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_200
                     )
                     .setTargetBufferBytes(14 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(false)
@@ -1352,10 +1416,10 @@ fun VideoPlayerScreen(
             isLowRamDevice -> {
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
-                        /* minBufferMs = */ 10_000,
-                        /* maxBufferMs = */ 22_000,
-                        /* bufferForPlaybackMs = */ 350,
-                        /* bufferForPlaybackAfterRebufferMs = */ 1_300
+                        /* minBufferMs = */ 12_000,
+                        /* maxBufferMs = */ 24_000,
+                        /* bufferForPlaybackMs = */ 1_200,
+                        /* bufferForPlaybackAfterRebufferMs = */ 2_500
                     )
                     .setTargetBufferBytes(16 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(false)
@@ -1367,10 +1431,10 @@ fun VideoPlayerScreen(
                     .setBufferDurationsMs(
                         /* minBufferMs = */ 8_000,
                         /* maxBufferMs = */ 28_000,
-                        /* bufferForPlaybackMs = */ 200,
-                        /* bufferForPlaybackAfterRebufferMs = */ 800
+                        /* bufferForPlaybackMs = */ 350,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_000
                     )
-                    .setTargetBufferBytes(36 * 1024 * 1024)
+                    .setTargetBufferBytes(32 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .setBackBuffer(0, false)
                     .build()
@@ -1379,11 +1443,11 @@ fun VideoPlayerScreen(
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
                         /* minBufferMs = */ 15_000,
-                        /* maxBufferMs = */ 45_000,
-                        /* bufferForPlaybackMs = */ 250,
-                        /* bufferForPlaybackAfterRebufferMs = */ 950
+                        /* maxBufferMs = */ 35_000,
+                        /* bufferForPlaybackMs = */ 1_200,
+                        /* bufferForPlaybackAfterRebufferMs = */ 2_500
                     )
-                    .setTargetBufferBytes(48 * 1024 * 1024)
+                    .setTargetBufferBytes(32 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             }
@@ -1453,6 +1517,10 @@ fun VideoPlayerScreen(
         errorMessage = null
         activeVideoWidth = 0
         activeVideoHeight = 0
+        if (activeStreamUrl != resolvedStreamUrl) {
+            visibleUpgradePrompt = null
+            activeUpgradeRollbackGuard = null
+        }
 
         val resumePosOnRebuild = when {
             isRestoringFromBackground && activeStreamUrl == resolvedStreamUrl -> {
@@ -1554,133 +1622,221 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Seamless background pre-buffer & hot-swap when a higher-quality source arrives from another site.
-    // On low-RAM TV Boxes / Fire TV Sticks (<= ~2 GB RAM), concurrent dual MediaCodec decoders are skipped to prevent OOM.
-    LaunchedEffect(pendingQualityUpgrade?.streamUrl, isStoppedInBackground) {
-        val upgradeItem = pendingQualityUpgrade ?: return@LaunchedEffect
-        if (isStoppedInBackground) return@LaunchedEffect
-        if (isLowRamDevice || upgradeItem.streamUrl.isBlank() || upgradeItem.streamUrl == activeStreamUrl) {
-            latestOnSeamlessQualityUpgradeFailed()
-            return@LaunchedEffect
+    /**
+     * Fire TV Stick RAM dostu tek-decoder (`canReuseExistingPlayer`) 1080p kaynak geçişi:
+     * Çift MediaCodec açmadan mevcut ExoPlayer örneğini yeniden kullanır; currentPosition,
+     * harici altyazılar ve oynatma hızını korur. Geçiş öncesi otomatik Rollback koruması kurar.
+     */
+    fun executeSingleDecoder1080pSwitch(
+        upgrade: PendingQualityUpgrade,
+        showAutoToast: Boolean
+    ) {
+        val player = activeExoPlayer ?: run {
+            latestOnSeamlessQualityUpgradeFailed(upgrade)
+            return
         }
-        val currentPlayer = activeExoPlayer ?: return@LaunchedEffect
-        if (!hasReachedReady) return@LaunchedEffect
-
-        val warmStartPos = (currentPlayer.currentPosition + 1_200L).coerceAtLeast(0L)
-        val warmPlayer = try {
-            buildConfiguredExoPlayer(
-                item = upgradeItem,
-                streamUrl = upgradeItem.streamUrl,
-                startPositionMs = warmStartPos,
-                muted = true
-            ).apply {
-                playbackParameters = currentPlayer.playbackParameters
-            }
-        } catch (e: Exception) {
-            Log.w("FalconTV", "Seamless quality upgrade init failed: ${e.message}")
-            latestOnSeamlessQualityUpgradeFailed()
-            return@LaunchedEffect
+        val targetUrl = upgrade.mediaItem.streamUrl
+        if (targetUrl.isBlank() || targetUrl == activeStreamUrl) {
+            latestOnSeamlessQualityUpgradeFailed(upgrade)
+            return
         }
 
-        val readySignal = CompletableDeferred<Boolean>()
-        var warmWidth = 0
-        var warmHeight = 0
-        var swapped = false
-        val warmListener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.height > 0) {
-                    warmWidth = videoSize.width
-                    warmHeight = videoSize.height
-                }
-            }
+        val livePos = player.currentPosition.coerceAtLeast(currentPositionMs).coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        val savedSpeed = playbackSpeed
+        val selectedSubLabel = subtitleTracks.firstOrNull { it.isSelected }?.label
+        val previousMediaSnapshot = latestMediaItem
+        val previousUrlSnapshot = activeStreamUrl
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && !readySignal.isCompleted) {
-                    readySignal.complete(true)
-                }
-            }
+        val mergedSubtitles = (previousMediaSnapshot.subtitles + upgrade.mediaItem.subtitles).distinctBy { it.url }
+        val mergedSources = (previousMediaSnapshot.sourceOptions + upgrade.mediaItem.sourceOptions).distinctBy { it.id }
+        val targetMedia = upgrade.mediaItem.copy(
+            id = previousMediaSnapshot.id,
+            title = previousMediaSnapshot.title,
+            subtitles = mergedSubtitles,
+            sourceOptions = mergedSources,
+            startPositionMs = livePos
+        )
 
-            override fun onPlayerError(error: PlaybackException) {
-                Log.w("FalconTV", "Seamless warm-up stream error (${upgradeItem.category}): ${error.errorCodeName}")
-                if (!readySignal.isCompleted) readySignal.complete(false)
-            }
+        activeUpgradeRollbackGuard = ActiveUpgradeRollbackGuard(
+            previousMedia = previousMediaSnapshot,
+            previousStreamUrl = previousUrlSnapshot,
+            upgrade = upgrade,
+            fallbackPositionMs = livePos,
+            fallbackSpeed = savedSpeed,
+            wasPlaying = wasPlaying,
+            activeSubtitleLabel = selectedSubLabel
+        )
+        if (!selectedSubLabel.isNullOrBlank()) {
+            pendingAutoSelectSubtitleLabel = selectedSubLabel
         }
-        warmPlayer.addListener(warmListener)
 
         try {
-            val isReady = withTimeoutOrNull(14_000L) { readySignal.await() } == true
-            warmPlayer.removeListener(warmListener)
-
-            val livePlayer = activeExoPlayer
-            if (!isReady || livePlayer == null) {
-                latestOnSeamlessQualityUpgradeFailed()
-                return@LaunchedEffect
+            activeListener?.let { player.removeListener(it) }
+            val nextMediaSource = buildMediaSourceForStream(targetMedia, targetUrl)
+            player.stop()
+            player.clearMediaItems()
+            if (livePos > 0L) {
+                player.setMediaSource(nextMediaSource, livePos)
+            } else {
+                player.setMediaSource(nextMediaSource)
             }
+            player.playbackParameters = PlaybackParameters(savedSpeed)
+            player.playWhenReady = wasPlaying
+            val newListener = attachPlayerListener(player, targetMedia)
+            player.prepare()
 
-            // Verify the warmed stream is actually higher quality if it reported video size
-            if (warmHeight > 0 && activeVideoHeight > 0) {
-                val shouldSwap = PlayerPlaybackHelper.shouldAutoUpgradeQuality(
-                    preference = latestPlaybackSettings.videoQuality,
-                    currentWidth = activeVideoWidth,
-                    currentHeight = activeVideoHeight,
-                    candidateWidth = warmWidth,
-                    candidateHeight = warmHeight,
-                    isManualQualityOverride = hasManualQualityOverride
-                )
-                if (!shouldSwap) {
-                    Log.d(
-                        "FalconTV",
-                        "Skipping seamless swap: warmed=${warmWidth}x$warmHeight vs current=${activeVideoWidth}x$activeVideoHeight"
-                    )
-                    latestOnSeamlessQualityUpgradeFailed()
-                    return@LaunchedEffect
-                }
-            }
-
-            // Synchronize exact timestamp, speed, and play state, then swap atomically with zero pause
-            val livePos = livePlayer.currentPosition.coerceAtLeast(0L)
-            val wasPlaying = livePlayer.playWhenReady
-            if (abs(warmPlayer.currentPosition - livePos) > 750L) {
-                warmPlayer.seekTo(livePos)
-            }
-            warmPlayer.playbackParameters = livePlayer.playbackParameters
-            warmPlayer.playWhenReady = wasPlaying
-            warmPlayer.volume = 1f
-
-            val newListener = attachPlayerListener(warmPlayer, upgradeItem)
-            val oldListener = activeListener
-
-            activeStreamUrl = upgradeItem.streamUrl
+            activeStreamUrl = targetUrl
+            lastAppliedSubtitles = mergedSubtitles
+            lastAppliedHeaders = targetMedia.headers
             activeListener = newListener
-            activeExoPlayer = warmPlayer
-            swapped = true
-            isBuffering = false
-            hasReachedReady = true
-            if (warmHeight > 0) {
-                activeVideoWidth = warmWidth
-                activeVideoHeight = warmHeight
-                latestOnVideoQualityDetected(warmWidth, warmHeight)
+            isBuffering = true
+            errorMessage = null
+            visibleUpgradePrompt = null
+            if (showAutoToast) {
+                qualityUpgradeToastText = "1080p kaynağa geçildi"
             }
-
-            oldListener?.let { livePlayer.removeListener(it) }
-            livePlayer.release()
-
-            qualityUpgradedHighlight = true
-            qualityPulseTrigger++
-            latestOnSeamlessQualityUpgradeApplied(upgradeItem)
+            latestOnSeamlessQualityUpgradeApplied(upgrade.copy(mediaItem = targetMedia))
             Log.d(
                 "FalconTV",
-                "Seamless background quality upgrade applied: ${upgradeItem.category} (${warmWidth}x$warmHeight)"
+                "Single-decoder 1080p switch initiated: ${upgrade.providerName} at ${livePos}ms (speed=$savedSpeed, subs=${mergedSubtitles.size})"
             )
-        } finally {
-            if (!swapped) {
-                warmPlayer.removeListener(warmListener)
-                warmPlayer.release()
+        } catch (e: Exception) {
+            Log.w("FalconTV", "Single-decoder 1080p switch init failed: ${e.message}")
+            rollbackExecutionSignal++
+        }
+    }
+
+    fun executeRollbackToPreviousWorkingStream(guard: ActiveUpgradeRollbackGuard) {
+        val player = activeExoPlayer ?: return
+        activeUpgradeRollbackGuard = null
+        qualityUpgradeToastText = null
+        visibleUpgradePrompt = null
+
+        val rollbackPos = currentPositionMs.coerceAtLeast(guard.fallbackPositionMs).coerceAtLeast(0L)
+        if (!guard.activeSubtitleLabel.isNullOrBlank()) {
+            pendingAutoSelectSubtitleLabel = guard.activeSubtitleLabel
+        }
+        val restoredSubtitles = (latestMediaItem.subtitles + guard.previousMedia.subtitles).distinctBy { it.url }
+        val restoredMedia = guard.previousMedia.copy(subtitles = restoredSubtitles)
+
+        try {
+            activeListener?.let { player.removeListener(it) }
+            val prevMediaSource = buildMediaSourceForStream(restoredMedia, guard.previousStreamUrl)
+            player.stop()
+            player.clearMediaItems()
+            if (rollbackPos > 0L) {
+                player.setMediaSource(prevMediaSource, rollbackPos)
+            } else {
+                player.setMediaSource(prevMediaSource)
+            }
+            player.playbackParameters = PlaybackParameters(guard.fallbackSpeed)
+            player.playWhenReady = guard.wasPlaying
+            val restoredListener = attachPlayerListener(player, restoredMedia)
+            player.prepare()
+
+            activeStreamUrl = guard.previousStreamUrl
+            lastAppliedSubtitles = restoredSubtitles
+            lastAppliedHeaders = restoredMedia.headers
+            activeListener = restoredListener
+            errorMessage = null
+            isBuffering = true
+            latestOnQualityUpgradeRollback(restoredMedia, guard.upgrade, rollbackPos)
+            Log.d(
+                "FalconTV",
+                "Rolled back to previous working stream at ${rollbackPos}ms after failed 1080p upgrade (${guard.upgrade.providerName})"
+            )
+        } catch (e: Exception) {
+            Log.e("FalconTV", "Rollback restore error: ${e.message}")
+            latestOnQualityUpgradeRollback(guard.previousMedia, guard.upgrade, rollbackPos)
+        }
+    }
+
+    // Emniyet Kuralı 1: Hatalı 1080p geçişi sonrası anında geri dönüş sinyali
+    LaunchedEffect(rollbackExecutionSignal) {
+        if (rollbackExecutionSignal <= 0) return@LaunchedEffect
+        val guard = activeUpgradeRollbackGuard ?: return@LaunchedEffect
+        executeRollbackToPreviousWorkingStream(guard)
+    }
+
+    // Emniyet Kuralı 1 (Zaman Aşımı Koruyucusu): Yeni 1080p akış 10 sn içinde STATE_READY olmazsa otomatik rollback
+    LaunchedEffect(activeUpgradeRollbackGuard) {
+        val guard = activeUpgradeRollbackGuard ?: return@LaunchedEffect
+        delay(10_000L)
+        if (activeUpgradeRollbackGuard === guard) {
+            Log.w(
+                "FalconTV",
+                "1080p upgrade timed out before STATE_READY (${guard.upgrade.providerName}); rolling back to previous stream."
+            )
+            executeRollbackToPreviousWorkingStream(guard)
+        }
+    }
+
+    // 3 saniyelik "1080p kaynağa geçildi" bilgi etiketi zamanlayıcısı
+    LaunchedEffect(qualityUpgradeToastText) {
+        if (qualityUpgradeToastText != null) {
+            delay(3_000L)
+            qualityUpgradeToastText = null
+        }
+    }
+
+    // 10 saniye sonra kendiliğinden kapanan köşe onay çubuğu (kapanırken odağı bozmaz)
+    LaunchedEffect(visibleUpgradePrompt?.mediaItem?.streamUrl) {
+        val prompt = visibleUpgradePrompt ?: return@LaunchedEffect
+        delay(10_000L)
+        if (visibleUpgradePrompt?.mediaItem?.streamUrl == prompt.mediaItem.streamUrl) {
+            val wasFocused = isUpgradePromptFocused
+            visibleUpgradePrompt = null
+            isUpgradePromptFocused = false
+            if (wasFocused) {
+                if (areControlsVisible) {
+                    playPauseFocusRequester.safeRequestFocus()
+                } else {
+                    focusManager.clearFocus()
+                }
+            }
+            latestOnQualityUpgradePromptDismissed()
+        }
+    }
+
+    // Arka plan 1080p adayı geldiğinde Güvenli Geçiş Kuralını uygula:
+    // - SILENT_AUTO_SWITCH (ilk 20 sn + dil + süre <= 5 sn doğrulandı): tek-decoder otomatik geç + 3 sn etiket
+    // - PROMPT_USER (20 sn sonrası veya süre/dil belirsiz): odak çalmayan 10 sn köşe onay çubuğu
+    LaunchedEffect(pendingQualityUpgrade?.mediaItem?.streamUrl, pendingQualityUpgrade?.decision, isStoppedInBackground) {
+        val upgrade = pendingQualityUpgrade ?: run {
+            visibleUpgradePrompt = null
+            return@LaunchedEffect
+        }
+        if (isStoppedInBackground || !hasReachedReady) return@LaunchedEffect
+        if (upgrade.mediaItem.streamUrl.isBlank() || upgrade.mediaItem.streamUrl == activeStreamUrl) {
+            latestOnSeamlessQualityUpgradeFailed(upgrade)
+            return@LaunchedEffect
+        }
+        if (hasManualQualityOverride || latestPlaybackSettings.videoQuality == VideoQualityPreference.LOW) {
+            latestOnSeamlessQualityUpgradeFailed(upgrade)
+            return@LaunchedEffect
+        }
+
+        when (upgrade.decision) {
+            QualityUpgradeDecision.SILENT_AUTO_SWITCH -> {
+                val livePos = activeExoPlayer?.currentPosition?.coerceAtLeast(0L) ?: currentPositionMs
+                if (livePos <= PlayerPlaybackHelper.SILENT_UPGRADE_MAX_POSITION_MS) {
+                    executeSingleDecoder1080pSwitch(upgrade, showAutoToast = true)
+                } else {
+                    // O esnada 20 saniye sınırı geçildiyse izlemeyi bölmeden köşe onay çubuğuna düş
+                    visibleUpgradePrompt = upgrade.copy(decision = QualityUpgradeDecision.PROMPT_USER)
+                }
+            }
+            QualityUpgradeDecision.PROMPT_USER -> {
+                visibleUpgradePrompt = upgrade
+            }
+            QualityUpgradeDecision.REJECT -> {
+                latestOnSeamlessQualityUpgradeFailed(upgrade)
             }
         }
     }
 
-    // Ticker to update progress position & persist watch progress every 5s
+    // Ticker to update progress position, lightweight telemetry & persist watch progress every 5s
     LaunchedEffect(activeExoPlayer) {
         val player = activeExoPlayer ?: return@LaunchedEffect
         var lastSavedAtMs = 0L
@@ -1689,6 +1845,11 @@ fun VideoPlayerScreen(
             val dur = player.duration.coerceAtLeast(0L)
             currentPositionMs = pos
             totalDurationMs = dur
+            latestOnPlaybackTelemetry(
+                pos,
+                dur,
+                audioTracks.firstOrNull { it.isSelected }?.label.orEmpty()
+            )
             if (hasReachedReady && dur > 0L && pos >= 5_000L) {
                 val now = System.currentTimeMillis()
                 if (now - lastSavedAtMs >= 5_000L) {
@@ -2137,7 +2298,9 @@ fun VideoPlayerScreen(
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            if (isSkipPillVisible && isSkipPillFocused) {
+                            if ((isSkipPillVisible && isSkipPillFocused) ||
+                                (visibleUpgradePrompt != null && isUpgradePromptFocused)
+                            ) {
                                 false
                             } else {
                                 areControlsVisible = true
@@ -2183,6 +2346,13 @@ fun VideoPlayerScreen(
                         if (!areControlsVisible && errorMessage == null) {
                             if (isSkipPillVisible && !isSkipPillFocused) {
                                 skipPillFocusRequester.safeRequestFocus()
+                            } else if (keyEvent.key == Key.DirectionUp &&
+                                visibleUpgradePrompt != null &&
+                                !isUpgradePromptFocused
+                            ) {
+                                // Kullanıcı açıkça D-Pad Yukarı basarsa köşe onay çubuğuna ulaşabilir
+                                // (çubuk ekrana çıktığında odağı asla zorla çekmez).
+                                upgradePromptFocusRequester.safeRequestFocus()
                             } else {
                                 areControlsVisible = true
                                 controlsInteractionNonce++
@@ -3059,6 +3229,97 @@ fun VideoPlayerScreen(
                             contentDescription = "Kapat",
                             tint = Color.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3 saniyelik kısa sessiz geçiş bilgi etiketi ("1080p kaynağa geçildi") — odak almaz
+        AnimatedVisibility(
+            visible = qualityUpgradeToastText != null && activeModal == PlayerSettingsModal.NONE,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                .padding(top = 54.dp, end = 16.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xD9102A1E),
+                border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.85f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.HighQuality,
+                        contentDescription = null,
+                        tint = Color(0xFF34D399),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = qualityUpgradeToastText.orEmpty(),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Emniyet Kuralı 2: Odak çalmayan, 10 sn sonra kendiliğinden kapanan dokunmatik + D-Pad uyumlu köşe onay çubuğu
+        AnimatedVisibility(
+            visible = visibleUpgradePrompt != null && activeModal == PlayerSettingsModal.NONE && errorMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                .padding(top = 56.dp, end = 16.dp)
+        ) {
+            visibleUpgradePrompt?.let { prompt ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xEB151822),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)),
+                    modifier = Modifier
+                        .focusRequester(upgradePromptFocusRequester)
+                        .onFocusChanged { isUpgradePromptFocused = it.isFocused }
+                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.04f)
+                        .clickable {
+                            val wasFocused = isUpgradePromptFocused
+                            visibleUpgradePrompt = null
+                            isUpgradePromptFocused = false
+                            if (wasFocused && areControlsVisible) {
+                                playPauseFocusRequester.safeRequestFocus()
+                            }
+                            executeSingleDecoder1080pSwitch(prompt, showAutoToast = true)
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.HighQuality,
+                            contentDescription = "1080p Kaynak",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "1080p kaynak bulundu — Geç",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }

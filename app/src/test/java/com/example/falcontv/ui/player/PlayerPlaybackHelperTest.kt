@@ -226,4 +226,337 @@ class PlayerPlaybackHelperTest {
         assertEquals(1280 to 720, PlayerPlaybackHelper.inferResolutionHintFromText("stream-720p.mp4"))
         assertEquals(0 to 0, PlayerPlaybackHelper.inferResolutionHintFromText("https://cdn.example/master.m3u8"))
     }
+
+    @Test
+    fun `shouldStartBackground1080pScan enforces all 4 prerequisites strictly`() {
+        // Tüm 4 koşul sağlanıyor: 720p aktif, AUTO, manuel seçim yok, akışta 1080p track yok
+        assertTrue(
+            PlayerPlaybackHelper.shouldStartBackground1080pScan(
+                preference = com.example.falcontv.data.model.VideoQualityPreference.AUTO,
+                activeWidth = 1280,
+                activeHeight = 720,
+                maxAvailableTrackTier = 720,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false
+            )
+        )
+        assertTrue(
+            PlayerPlaybackHelper.shouldStartBackground1080pScan(
+                preference = com.example.falcontv.data.model.VideoQualityPreference.HIGHEST,
+                activeWidth = 854,
+                activeHeight = 480,
+                maxAvailableTrackTier = 720,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false
+            )
+        )
+
+        // Koşul 4 ihlali: mevcut akışta zaten 1080p track var (ABR halleder, gereksiz tarama yapma)
+        assertFalse(
+            PlayerPlaybackHelper.shouldStartBackground1080pScan(
+                preference = com.example.falcontv.data.model.VideoQualityPreference.AUTO,
+                activeWidth = 1280,
+                activeHeight = 720,
+                maxAvailableTrackTier = 1080,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false
+            )
+        )
+
+        // Koşul 1 ihlali: sinemaskop 1080p (1920x800) zaten 1080p katmanında
+        assertFalse(
+            PlayerPlaybackHelper.shouldStartBackground1080pScan(
+                preference = com.example.falcontv.data.model.VideoQualityPreference.AUTO,
+                activeWidth = 1920,
+                activeHeight = 800,
+                maxAvailableTrackTier = 0,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false
+            )
+        )
+
+        // Koşul 2 ihlali: LOW ayarı
+        assertFalse(
+            PlayerPlaybackHelper.shouldStartBackground1080pScan(
+                preference = com.example.falcontv.data.model.VideoQualityPreference.LOW,
+                activeWidth = 1280,
+                activeHeight = 720,
+                maxAvailableTrackTier = 720,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false
+            )
+        )
+
+        // Koşul 3 ihlali: manuel kalite override veya manuel kaynak seçimi
+        assertFalse(
+            PlayerPlaybackHelper.shouldStartBackground1080pScan(
+                preference = com.example.falcontv.data.model.VideoQualityPreference.AUTO,
+                activeWidth = 1280,
+                activeHeight = 720,
+                maxAvailableTrackTier = 720,
+                isManualQualityOverride = true,
+                isManualSourceSelection = false
+            )
+        )
+        assertFalse(
+            PlayerPlaybackHelper.shouldStartBackground1080pScan(
+                preference = com.example.falcontv.data.model.VideoQualityPreference.AUTO,
+                activeWidth = 1280,
+                activeHeight = 720,
+                maxAvailableTrackTier = 720,
+                isManualQualityOverride = false,
+                isManualSourceSelection = true
+            )
+        )
+    }
+
+    @Test
+    fun `audio classification and compatibility prevents dublaj-altyazi cross switching`() {
+        assertEquals(StreamAudioKind.DUBBED, PlayerPlaybackHelper.classifyStreamAudioKind("Türkçe Dublaj • VidMoly"))
+        assertEquals(StreamAudioKind.SUBTITLED, PlayerPlaybackHelper.classifyStreamAudioKind("Türkçe Altyazılı • DBX Pro"))
+        assertEquals(StreamAudioKind.DUAL, PlayerPlaybackHelper.classifyStreamAudioKind("Çift Dil", "Dublaj / Altyazı"))
+        assertEquals(StreamAudioKind.UNKNOWN, PlayerPlaybackHelper.classifyStreamAudioKind("Varsayılan Kaynak"))
+
+        assertEquals(
+            AudioCompatibility.MISMATCH,
+            PlayerPlaybackHelper.evaluateAudioCompatibility(StreamAudioKind.DUBBED, StreamAudioKind.SUBTITLED)
+        )
+        assertEquals(
+            AudioCompatibility.MISMATCH,
+            PlayerPlaybackHelper.evaluateAudioCompatibility(StreamAudioKind.SUBTITLED, StreamAudioKind.DUBBED)
+        )
+        assertEquals(
+            AudioCompatibility.MATCH,
+            PlayerPlaybackHelper.evaluateAudioCompatibility(StreamAudioKind.DUBBED, StreamAudioKind.DUBBED)
+        )
+        assertEquals(
+            AudioCompatibility.MATCH,
+            PlayerPlaybackHelper.evaluateAudioCompatibility(StreamAudioKind.SUBTITLED, StreamAudioKind.DUAL)
+        )
+        assertEquals(
+            AudioCompatibility.UNCERTAIN,
+            PlayerPlaybackHelper.evaluateAudioCompatibility(StreamAudioKind.DUBBED, StreamAudioKind.UNKNOWN)
+        )
+    }
+
+    @Test
+    fun `decideBackground1080pUpgrade enforces 20s window, 5s duration diff, audio match and manual override`() {
+        val prefAuto = com.example.falcontv.data.model.VideoQualityPreference.AUTO
+
+        // 1) İlk 20 sn + aynı dil + <= 5 sn süre farkı + sinemaskop 1080p -> sessiz otomatik geçiş
+        assertEquals(
+            QualityUpgradeDecision.SILENT_AUTO_SWITCH,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 1280,
+                currentHeight = 720,
+                maxAvailableTrackTier = 720,
+                candidateWidth = 1920,
+                candidateHeight = 800,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false,
+                currentPositionMs = 14_500L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 2_604_800L, // 4.8 sn fark <= 5 sn
+                currentAudioKind = StreamAudioKind.SUBTITLED,
+                candidateAudioKind = StreamAudioKind.SUBTITLED
+            )
+        )
+
+        // 2) 20 sn sınırı geçildiyse (21 sn) izlemeyi bölme -> köşe onay bildirimi (PROMPT_USER)
+        assertEquals(
+            QualityUpgradeDecision.PROMPT_USER,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 1280,
+                currentHeight = 720,
+                maxAvailableTrackTier = 720,
+                candidateWidth = 1920,
+                candidateHeight = 1080,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false,
+                currentPositionMs = 21_000L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 2_600_000L,
+                currentAudioKind = StreamAudioKind.DUBBED,
+                candidateAudioKind = StreamAudioKind.DUBBED
+            )
+        )
+
+        // 3) İlk 20 sn içinde ama süre doğrulanamadıysa -> sessiz geçme, PROMPT_USER
+        assertEquals(
+            QualityUpgradeDecision.PROMPT_USER,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 1280,
+                currentHeight = 720,
+                maxAvailableTrackTier = 720,
+                candidateWidth = 1920,
+                candidateHeight = 1080,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false,
+                currentPositionMs = 8_000L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 0L,
+                currentAudioKind = StreamAudioKind.DUBBED,
+                candidateAudioKind = StreamAudioKind.DUBBED
+            )
+        )
+
+        // 4) İlk 20 sn içinde ama dil belirsizse -> sessiz geçme, PROMPT_USER
+        assertEquals(
+            QualityUpgradeDecision.PROMPT_USER,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 1280,
+                currentHeight = 720,
+                maxAvailableTrackTier = 720,
+                candidateWidth = 1920,
+                candidateHeight = 1080,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false,
+                currentPositionMs = 8_000L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 2_600_000L,
+                currentAudioKind = StreamAudioKind.DUBBED,
+                candidateAudioKind = StreamAudioKind.UNKNOWN
+            )
+        )
+
+        // 5) Dil uyumsuzluğu (Dublaj -> Altyazılı) -> kesin REJECT
+        assertEquals(
+            QualityUpgradeDecision.REJECT,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 1280,
+                currentHeight = 720,
+                maxAvailableTrackTier = 720,
+                candidateWidth = 1920,
+                candidateHeight = 1080,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false,
+                currentPositionMs = 5_000L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 2_600_000L,
+                currentAudioKind = StreamAudioKind.DUBBED,
+                candidateAudioKind = StreamAudioKind.SUBTITLED
+            )
+        )
+
+        // 6) Süre farkı > 5 sn (6.5 sn) -> kesin REJECT
+        assertEquals(
+            QualityUpgradeDecision.REJECT,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 1280,
+                currentHeight = 720,
+                maxAvailableTrackTier = 720,
+                candidateWidth = 1920,
+                candidateHeight = 1080,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false,
+                currentPositionMs = 5_000L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 2_606_500L,
+                currentAudioKind = StreamAudioKind.SUBTITLED,
+                candidateAudioKind = StreamAudioKind.SUBTITLED
+            )
+        )
+
+        // 7) Manuel override aktifse -> kesin REJECT
+        assertEquals(
+            QualityUpgradeDecision.REJECT,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 1280,
+                currentHeight = 720,
+                maxAvailableTrackTier = 720,
+                candidateWidth = 1920,
+                candidateHeight = 1080,
+                isManualQualityOverride = true,
+                isManualSourceSelection = false,
+                currentPositionMs = 5_000L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 2_600_000L,
+                currentAudioKind = StreamAudioKind.SUBTITLED,
+                candidateAudioKind = StreamAudioKind.SUBTITLED
+            )
+        )
+
+        // 8) Aday 1080p altında (720p) -> REJECT
+        assertEquals(
+            QualityUpgradeDecision.REJECT,
+            PlayerPlaybackHelper.decideBackground1080pUpgrade(
+                preference = prefAuto,
+                currentWidth = 854,
+                currentHeight = 480,
+                maxAvailableTrackTier = 480,
+                candidateWidth = 1280,
+                candidateHeight = 720,
+                isManualQualityOverride = false,
+                isManualSourceSelection = false,
+                currentPositionMs = 5_000L,
+                currentDurationMs = 2_600_000L,
+                candidateDurationMs = 2_600_000L,
+                currentAudioKind = StreamAudioKind.DUBBED,
+                candidateAudioKind = StreamAudioKind.DUBBED
+            )
+        )
+    }
+
+    @Test
+    fun `content 1080p source memory maintains 100-entry LRU ordering and rollback removal`() {
+        var entries = emptyList<Content1080pSourceEntry>()
+        for (i in 1..105) {
+            entries = Content1080pSourceMemoryHelper.record(
+                existing = entries,
+                contentKey = "tmdb://tv/$i",
+                providerName = "Provider$i",
+                nowMs = i.toLong() * 1_000L
+            )
+        }
+
+        // En fazla 100 içerik tutulur; en eski 1..5 atılır
+        assertEquals(100, entries.size)
+        assertEquals("tmdb://tv/105", entries.first().contentKey)
+        assertEquals("tmdb://tv/6", entries.last().contentKey)
+
+        // Eski bir içeriğe erişmek (touch) onu LRU başına taşır ve yeni eklemede korunur
+        val (touchedProvider, afterTouch) = Content1080pSourceMemoryHelper.touchAndGetProvider(
+            existing = entries,
+            contentKey = "tmdb://tv/6",
+            nowMs = 200_000L
+        )
+        assertEquals("Provider6", touchedProvider)
+        assertEquals("tmdb://tv/6", afterTouch.first().contentKey)
+
+        val afterOneMore = Content1080pSourceMemoryHelper.record(
+            existing = afterTouch,
+            contentKey = "tmdb://tv/106",
+            providerName = "InatBox",
+            nowMs = 201_000L
+        )
+        assertEquals(100, afterOneMore.size)
+        assertTrue(afterOneMore.any { it.contentKey == "tmdb://tv/6" })
+        assertFalse(afterOneMore.any { it.contentKey == "tmdb://tv/7" })
+
+        // Aynı içerik yeni bir 1080p sağlayıcıyla güncellenince kopya oluşmaz
+        val updatedSame = Content1080pSourceMemoryHelper.record(
+            existing = afterOneMore,
+            contentKey = "tmdb://tv/106",
+            providerName = "Dizibox",
+            nowMs = 202_000L
+        )
+        assertEquals(100, updatedSame.size)
+        assertEquals("Dizibox", updatedSame.first().providerName)
+        assertEquals(1, updatedSame.count { it.contentKey == "tmdb://tv/106" })
+
+        // Arızalı 1080p sağlayıcı rollback edildiğinde hafızadan çıkarılır
+        val afterRemove = Content1080pSourceMemoryHelper.remove(
+            existing = updatedSame,
+            contentKey = "tmdb://tv/106",
+            providerName = "Dizibox"
+        )
+        assertFalse(afterRemove.any { it.contentKey == "tmdb://tv/106" })
+    }
 }

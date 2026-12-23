@@ -19,9 +19,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -361,8 +375,20 @@ fun FalconTvApp(
                                 onStatusBanner = onStatusBanner
                             )
                         },
-                        onVideoQualityDetected = { width, height ->
-                            viewModel.onPlayerVideoQualityDetected(width, height)
+                        onVideoQualityDetected = { width, height, maxAvailableTrackTier, activeAudioLabel ->
+                            viewModel.onPlayerVideoQualityDetected(
+                                width = width,
+                                height = height,
+                                maxAvailableTrackTier = maxAvailableTrackTier,
+                                activeAudioLabel = activeAudioLabel
+                            )
+                        },
+                        onPlaybackTelemetry = { positionMs, durationMs, activeAudioLabel ->
+                            viewModel.onPlayerPlaybackTelemetry(
+                                positionMs = positionMs,
+                                durationMs = durationMs,
+                                activeAudioLabel = activeAudioLabel
+                            )
                         },
                         onManualQualitySelected = { isManual ->
                             viewModel.onPlayerManualQualitySelected(isManual)
@@ -370,8 +396,18 @@ fun FalconTvApp(
                         onSeamlessQualityUpgradeApplied = { upgraded ->
                             viewModel.onSeamlessQualityUpgradeApplied(upgraded)
                         },
-                        onSeamlessQualityUpgradeFailed = {
-                            viewModel.onSeamlessQualityUpgradeFailed()
+                        onSeamlessQualityUpgradeFailed = { failedUpgrade ->
+                            viewModel.onSeamlessQualityUpgradeFailed(failedUpgrade)
+                        },
+                        onQualityUpgradeRollback = { previousMedia, failedUpgrade, resumePositionMs ->
+                            viewModel.onQualityUpgradeRollback(
+                                previousMedia = previousMedia,
+                                failedUpgrade = failedUpgrade,
+                                resumePositionMs = resumePositionMs
+                            )
+                        },
+                        onQualityUpgradePromptDismissed = {
+                            viewModel.onQualityUpgradePromptDismissed()
                         },
                         subtitleSearchContext = subtitleSearchContext,
                         onSearchExternalSubtitles = { query, language, season, episode ->

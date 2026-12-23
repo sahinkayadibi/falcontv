@@ -630,7 +630,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                 }
             }
 
-            fun queueDeferredCandidate(candidate: DeferredCandidate, holdMs: Long = 1_400L) {
+            fun queueDeferredCandidate(candidate: DeferredCandidate, holdMs: Long = 1_300L) {
                 if (isResumed.get() || isCapturingSubtitles.get()) return
                 while (true) {
                     val existing = bestDeferredCandidateRef.get()
@@ -649,7 +649,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     )
                 }
                 if (pendingChildFallbackRef.compareAndSet(null, fallbackTask)) {
-                    mainHandler.postDelayed(fallbackTask, holdMs)
+                    mainHandler.postDelayed(fallbackTask, holdMs.coerceIn(800L, 1_500L))
                 }
             }
 

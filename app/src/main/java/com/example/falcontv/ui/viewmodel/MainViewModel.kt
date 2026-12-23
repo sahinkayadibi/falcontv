@@ -65,10 +65,12 @@ import com.example.falcontv.data.update.AppUpdateState
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.data.update.UpdateWorkScheduler
 import com.example.falcontv.ui.player.AdjacentEpisodes
+import com.example.falcontv.ui.player.PendingQualityUpgrade
 import com.example.falcontv.ui.player.PlaybackRecoveryResult
 import com.example.falcontv.ui.player.PlayerNetworkPool
 import com.example.falcontv.ui.player.PlayerPausedContentInfo
 import com.example.falcontv.ui.player.PlayerPlaybackHelper
+import com.example.falcontv.ui.player.QualityUpgradeDecision
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -247,8 +249,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeLiveTvChannelId = MutableStateFlow<String?>(null)
     val activeLiveTvChannelId: StateFlow<String?> = _activeLiveTvChannelId.asStateFlow()
 
-    private val _pendingQualityUpgrade = MutableStateFlow<MediaItem?>(null)
-    val pendingQualityUpgrade: StateFlow<MediaItem?> = _pendingQualityUpgrade.asStateFlow()
+    private val _pendingQualityUpgrade = MutableStateFlow<PendingQualityUpgrade?>(null)
+    val pendingQualityUpgrade: StateFlow<PendingQualityUpgrade?> = _pendingQualityUpgrade.asStateFlow()
 
     private val _isSwitchingSource = MutableStateFlow(false)
     val isSwitchingSource: StateFlow<Boolean> = _isSwitchingSource.asStateFlow()
@@ -256,9 +258,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val qualityUpgradeLock = Any()
     private var activePlaybackVideoWidth: Int = 0
     private var activePlaybackVideoHeight: Int = 0
+    private var activePlaybackMaxTrackTier: Int = 0
     private var activePlaybackManualQuality: Boolean = false
+    private var activePlaybackManualSource: Boolean = false
+    private var activePlaybackPositionMs: Long = 0L
+    private var activePlaybackDurationMs: Long = 0L
+    private var activePlaybackAudioLabel: String = ""
     private var highestQueuedUpgradeTier: Int = 0
+    private val rolledBackUpgradeUrls = mutableSetOf<String>()
     private var backgroundEnrichmentJob: Job? = null
+    private var background1080pScanJob: Job? = null
 
     private val _playingWebPage = MutableStateFlow<Pair<String, String>?>(null)
     val playingWebPage: StateFlow<Pair<String, String>?> = _playingWebPage.asStateFlow()
@@ -3957,25 +3966,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun cancelBackground1080pScanAndClearPending() {
+        background1080pScanJob?.cancel()
+        background1080pScanJob = null
+        _pendingQualityUpgrade.value = null
+    }
+
     private fun resetBackgroundQualityUpgradeState(cancelEnrichment: Boolean = true) {
         if (cancelEnrichment) {
             backgroundEnrichmentJob?.cancel()
             backgroundEnrichmentJob = null
+            background1080pScanJob?.cancel()
+            background1080pScanJob = null
         }
         synchronized(qualityUpgradeLock) {
             activePlaybackVideoWidth = 0
             activePlaybackVideoHeight = 0
+            activePlaybackMaxTrackTier = 0
             activePlaybackManualQuality = false
+            activePlaybackManualSource = false
+            activePlaybackPositionMs = 0L
+            activePlaybackDurationMs = 0L
+            activePlaybackAudioLabel = ""
             highestQueuedUpgradeTier = 0
+            rolledBackUpgradeUrls.clear()
         }
         _pendingQualityUpgrade.value = null
     }
 
+    private fun resolveActiveProviderName(media: MediaItem?): String {
+        if (media == null) return ""
+        val activeOptProvider = media.activeSourceId?.let { activeId ->
+            media.sourceOptions.firstOrNull { it.id == activeId }?.providerName?.trim()
+        }.orEmpty()
+        if (activeOptProvider.isNotBlank()) return activeOptProvider
+        val categoryHead = media.category.substringBefore(" • ").trim()
+        if (categoryHead.isNotBlank() && !categoryHead.equals("Video", ignoreCase = true)) {
+            return categoryHead
+        }
+        return media.sourcePageUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+            ?.let { SiteDomainHelper.deriveSiteName(it) }
+            .orEmpty()
+    }
+
+    private fun isBackground1080pScanEligibleLocked(): Boolean {
+        return PlayerPlaybackHelper.shouldStartBackground1080pScan(
+            preference = _playbackSettings.value.videoQuality,
+            activeWidth = activePlaybackVideoWidth,
+            activeHeight = activePlaybackVideoHeight,
+            maxAvailableTrackTier = activePlaybackMaxTrackTier,
+            isManualQualityOverride = activePlaybackManualQuality,
+            isManualSourceSelection = activePlaybackManualSource
+        )
+    }
+
     /**
-     * Searches InatBox, user-added custom sites, and other enabled real-URL web providers in parallel
-     * in the background, live-merges any matching movie or TV episode into the active player's
-     * unified source selector, and probes candidate streams so higher-resolution sources can
-     * seamlessly auto-upgrade in the background without pausing playback.
+     * Fire TV Stick dostu arka plan kaynak keşfi + tek sıralı (sequential) 1080p taraması:
+     * - Ağır paralel WebView açmaz; yalnızca hafif HTTP/API çıkarıcılarını tek sıralı çalıştırır.
+     * - En fazla 20 saniyelik zaman aşımı penceresinde çalışır.
+     * - 1080p taraması yalnızca 4 ön koşulun tamamı sağlanıyorsa devreye girer:
+     *   (1) aktif kalite < 1080p, (2) AUTO veya HIGHEST, (3) manuel override/kaynak yok,
+     *   (4) mevcut akışta zaten 1080p track yok.
      */
     private fun launchCustomSiteUnifiedSources(
         searchTitle: String,
@@ -4015,27 +4066,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else -> 0
                 }
             }
-            .take(10)
-
-        if (secondarySites.isEmpty()) return
+            .take(6)
 
         val queries = ProviderContentMatcher.buildSearchQueries(searchTitle, originalTitle)
         backgroundEnrichmentJob?.cancel()
-        backgroundEnrichmentJob = viewModelScope.launch {
-            secondarySites.forEach { provider ->
-                launch {
+        background1080pScanJob?.cancel()
+        background1080pScanJob = viewModelScope.launch {
+            withTimeoutOrNull(20_000L) {
+                // 1) Aktif oynatıcının gerçek video boyutunu ve track listesini bildirmesini kısa süre bekle
+                val readyForScan = waitForActivePlaybackQualityBeforeScan(expectedTitle)
+                if (!readyForScan) return@withTimeoutOrNull
+
+                // 2) Önce aynı içerikte halihazırda mevcut alternatif kaynak seçeneklerini (varsa) hafif HTTP ile tara
+                val initialPlaying = _playingMedia.value ?: return@withTimeoutOrNull
+                if (initialPlaying.title != expectedTitle) return@withTimeoutOrNull
+                val existingAltOptions = initialPlaying.sourceOptions
+                    .filter { it.id != initialPlaying.activeSourceId }
+                    .take(2)
+                for (existingOpt in existingAltOptions) {
+                    val stillEligible = synchronized(qualityUpgradeLock) { isBackground1080pScanEligibleLocked() }
+                    if (!stillEligible || _pendingQualityUpgrade.value != null) return@withTimeoutOrNull
+                    if (probeOptionFor1080pUpgrade(existingOpt, expectedTitle)) {
+                        return@withTimeoutOrNull
+                    }
+                }
+
+                // 3) İkincil siteleri Fire TV Stick'i yormadan tek sıralı (sequential) tara
+                for (provider in secondarySites) {
+                    val currentPlaying = _playingMedia.value ?: return@withTimeoutOrNull
+                    if (currentPlaying.title != expectedTitle) return@withTimeoutOrNull
+                    val stillEligible = synchronized(qualityUpgradeLock) { isBackground1080pScanEligibleLocked() }
+                    if (!stillEligible || _pendingQualityUpgrade.value != null) return@withTimeoutOrNull
+
                     try {
                         val isInat = repository.isInatBoxProvider(provider)
                         val (matchedOption, _) = findMatchForProvider(
                             provider = provider,
-                            queries = if (isInat) queries else queries.take(2),
+                            queries = if (isInat) queries else queries.take(1),
                             searchTitle = searchTitle,
                             originalTitle = originalTitle,
                             year = year,
                             isTv = isTv,
                             episodeCode = episodeCode
                         )
-                        val targetPageUrl = matchedOption?.pageUrl ?: return@launch
+                        val targetPageUrl = matchedOption?.pageUrl ?: continue
 
                         val hostLabel = SiteDomainHelper.extractHostDisplay(targetPageUrl)
                         val labelText = if (isInat) {
@@ -4057,107 +4131,182 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             expectedTitle = expectedTitle,
                             currentProviderFallback = currentProviderFallback
                         )
-                        probeOptionForSeamlessQualityUpgrade(
-                            option = sourceOption,
-                            expectedTitle = expectedTitle
-                        )
+                        if (probeOptionFor1080pUpgrade(sourceOption, expectedTitle)) {
+                            return@withTimeoutOrNull
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         // Non-blocking enrichment: ignore unreachable sites quietly
                     }
                 }
             }
         }
+        backgroundEnrichmentJob = background1080pScanJob
     }
 
     /**
-     * Probes a newly discovered secondary site option in the background and queues a seamless
-     * quality upgrade if it offers a strictly higher resolution matching the user's preference.
+     * Önceden toplanmış alternatif kaynak listesi için tek sıralı, 20 sn zaman aşımlı hafif 1080p taraması.
      */
-    private suspend fun probeOptionForSeamlessQualityUpgrade(
-        option: StreamSourceOption,
+    private fun launchSequential1080pScanForOptions(
+        options: List<StreamSourceOption>,
         expectedTitle: String
     ) {
-        val preference = _playbackSettings.value.videoQuality
-        if (preference == VideoQualityPreference.LOW) return
-
-        // Wait briefly for the active player to report its real rendered resolution first
-        var waitedMs = 0L
-        while (waitedMs < 6_000L) {
-            val playing = _playingMedia.value ?: return
-            if (playing.title != expectedTitle) return
-            val hasSize = synchronized(qualityUpgradeLock) {
-                activePlaybackManualQuality || activePlaybackVideoHeight > 0
+        if (options.isEmpty()) return
+        background1080pScanJob?.cancel()
+        background1080pScanJob = viewModelScope.launch {
+            withTimeoutOrNull(20_000L) {
+                val readyForScan = waitForActivePlaybackQualityBeforeScan(expectedTitle)
+                if (!readyForScan) return@withTimeoutOrNull
+                for (opt in options.take(5)) {
+                    val stillEligible = synchronized(qualityUpgradeLock) { isBackground1080pScanEligibleLocked() }
+                    if (!stillEligible || _pendingQualityUpgrade.value != null) return@withTimeoutOrNull
+                    try {
+                        if (probeOptionFor1080pUpgrade(opt, expectedTitle)) {
+                            return@withTimeoutOrNull
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
             }
-            if (hasSize) break
-            kotlinx.coroutines.delay(400L)
-            waitedMs += 400L
+        }
+        backgroundEnrichmentJob = background1080pScanJob
+    }
+
+    private suspend fun waitForActivePlaybackQualityBeforeScan(expectedTitle: String): Boolean {
+        val preference = _playbackSettings.value.videoQuality
+        if (preference == VideoQualityPreference.LOW) return false
+
+        var waitedMs = 0L
+        while (waitedMs < 5_500L) {
+            val playing = _playingMedia.value ?: return false
+            if (playing.title != expectedTitle) return false
+            val state = synchronized(qualityUpgradeLock) {
+                when {
+                    activePlaybackManualQuality || activePlaybackManualSource -> -1
+                    activePlaybackMaxTrackTier >= 1080 -> -1
+                    activePlaybackVideoHeight > 0 || activePlaybackVideoWidth > 0 -> 1
+                    else -> 0
+                }
+            }
+            if (state == -1) return false
+            if (state == 1) break
+            kotlinx.coroutines.delay(300L)
+            waitedMs += 300L
         }
 
-        val (curW, curH, isManual, currentQueuedTier) = synchronized(qualityUpgradeLock) {
-            listOf(
-                activePlaybackVideoWidth,
-                activePlaybackVideoHeight,
-                if (activePlaybackManualQuality) 1 else 0,
-                highestQueuedUpgradeTier
-            )
+        return synchronized(qualityUpgradeLock) {
+            val playing = _playingMedia.value
+            playing != null && playing.title == expectedTitle && isBackground1080pScanEligibleLocked()
         }
-        if (isManual == 1 || curH <= 0) return
-        val currentEffectiveTier = maxOf(
-            PlayerPlaybackHelper.effectiveQualityTier(curW, curH),
-            currentQueuedTier
+    }
+
+    /**
+     * Tek bir aday kaynağı WebView açmadan (hafif HTTP/API) çözer, çözünürlük + süre + dil uyumunu
+     * doğrular ve güvenli geçiş kuralına göre `SILENT_AUTO_SWITCH` veya `PROMPT_USER` olarak kuyruğa alır.
+     * Geçerli bir >= 1080p aday kuyruğa alındıysa `true` döner.
+     */
+    private suspend fun probeOptionFor1080pUpgrade(
+        option: StreamSourceOption,
+        expectedTitle: String
+    ): Boolean {
+        val eligibleBefore = synchronized(qualityUpgradeLock) { isBackground1080pScanEligibleLocked() }
+        if (!eligibleBefore) return false
+
+        val playingBeforeExtract = _playingMedia.value ?: return false
+        if (playingBeforeExtract.title != expectedTitle || _isSwitchingSource.value) return false
+
+        // Hafif HTTP/API çıkarıcı: Fire TV Stick'te video oynarken ASLA WebView açmaz
+        val extracted = repository.extractStreamForSourceOptionLightweight(option, playingBeforeExtract.sourceOptions)
+            .getOrNull() ?: return false
+        if (extracted.streamUrl.isBlank() || extracted.streamUrl == playingBeforeExtract.streamUrl) return false
+        val alreadyRolledBack = synchronized(qualityUpgradeLock) {
+            extracted.streamUrl in rolledBackUpgradeUrls
+        }
+        if (alreadyRolledBack) return false
+
+        val probe = repository.probeStreamQualityAndDuration(extracted, fetchVariantDuration = true)
+        val candW = probe.width
+        val candH = probe.height
+        val candTier = PlayerPlaybackHelper.effectiveQualityTier(candW, candH)
+        if (candTier < 1080) return false
+
+        val latestPlaying = _playingMedia.value ?: return false
+        if (latestPlaying.title != expectedTitle || _isSwitchingSource.value) return false
+
+        val activeSourceOption = latestPlaying.sourceOptions.firstOrNull { it.id == latestPlaying.activeSourceId }
+        val activeAudioLabelSnap = synchronized(qualityUpgradeLock) { activePlaybackAudioLabel }
+        val currentAudioKind = PlayerPlaybackHelper.classifyStreamAudioKind(
+            activeAudioLabelSnap,
+            activeSourceOption?.languageLabel,
+            activeSourceOption?.label,
+            latestPlaying.category,
+            latestPlaying.audioTrackHints.joinToString(" ")
         )
-        if (currentEffectiveTier >= 2160) return
+        val candidateActiveOpt = extracted.sourceOptions.firstOrNull { it.id == extracted.activeSourceId }
+        val candidateAudioKind = PlayerPlaybackHelper.classifyStreamAudioKind(
+            candidateActiveOpt?.languageLabel,
+            candidateActiveOpt?.label,
+            option.languageLabel,
+            option.label,
+            extracted.audioTrackHints.joinToString(" ")
+        )
 
-        val playingBeforeExtract = _playingMedia.value ?: return
-        if (playingBeforeExtract.title != expectedTitle || _isSwitchingSource.value) return
-
-        val extracted = repository.extractStreamForSourceOption(option, playingBeforeExtract.sourceOptions)
-            .getOrNull() ?: return
-        if (extracted.streamUrl.isBlank() || extracted.streamUrl == playingBeforeExtract.streamUrl) return
-
-        val (candW, candH) = repository.probeStreamMaxResolution(extracted)
-        if (candH <= 0) return
-
-        val shouldUpgrade = synchronized(qualityUpgradeLock) {
-            val latestPlaying = _playingMedia.value
-            if (latestPlaying == null || latestPlaying.title != expectedTitle || activePlaybackManualQuality || _isSwitchingSource.value) {
-                false
+        val decision = synchronized(qualityUpgradeLock) {
+            val latestNow = _playingMedia.value
+            if (latestNow == null || latestNow.title != expectedTitle || _isSwitchingSource.value) {
+                QualityUpgradeDecision.REJECT
+            } else if (candTier <= highestQueuedUpgradeTier) {
+                QualityUpgradeDecision.REJECT
             } else {
-                val baseW = activePlaybackVideoWidth
-                val baseH = activePlaybackVideoHeight
-                val candTier = PlayerPlaybackHelper.effectiveQualityTier(candW, candH)
-                val ok = PlayerPlaybackHelper.shouldAutoUpgradeQuality(
+                val evaluated = PlayerPlaybackHelper.decideBackground1080pUpgrade(
                     preference = _playbackSettings.value.videoQuality,
-                    currentWidth = baseW,
-                    currentHeight = baseH,
+                    currentWidth = activePlaybackVideoWidth,
+                    currentHeight = activePlaybackVideoHeight,
+                    maxAvailableTrackTier = activePlaybackMaxTrackTier,
                     candidateWidth = candW,
                     candidateHeight = candH,
-                    isManualQualityOverride = activePlaybackManualQuality
-                ) && candTier > highestQueuedUpgradeTier
-                if (ok) {
+                    isManualQualityOverride = activePlaybackManualQuality,
+                    isManualSourceSelection = activePlaybackManualSource,
+                    currentPositionMs = activePlaybackPositionMs,
+                    currentDurationMs = activePlaybackDurationMs,
+                    candidateDurationMs = probe.durationMs,
+                    currentAudioKind = currentAudioKind,
+                    candidateAudioKind = candidateAudioKind
+                )
+                if (evaluated != QualityUpgradeDecision.REJECT) {
                     highestQueuedUpgradeTier = candTier
                 }
-                ok
+                evaluated
             }
         }
-        if (!shouldUpgrade) return
+        if (decision == QualityUpgradeDecision.REJECT) return false
 
-        val latestPlaying = _playingMedia.value ?: return
-        if (latestPlaying.title != expectedTitle) return
-        val providerLabel = option.providerName.ifBlank { latestPlaying.category.substringBefore(" • ") }
+        val providerLabel = option.providerName.ifBlank { resolveActiveProviderName(latestPlaying) }
         val mergedSources = (latestPlaying.sourceOptions + extracted.sourceOptions).distinctBy { it.id }
+        val mergedSubtitles = (latestPlaying.subtitles + extracted.subtitles).distinctBy { it.url }
         val upgradedMedia = extracted.copy(
             id = latestPlaying.id,
             title = latestPlaying.title,
             category = "$providerLabel • ${option.languageLabel}",
+            subtitles = mergedSubtitles,
             sourceOptions = mergedSources,
             activeSourceId = extracted.activeSourceId ?: option.id
         )
         android.util.Log.d(
             "FalconTV",
-            "Queuing seamless background quality upgrade: ${curW}x${curH} -> ${candW}x${candH} via $providerLabel"
+            "1080p background candidate ready ($decision): ${candW}x$candH (${candTier}p, dur=${probe.durationMs}ms) via $providerLabel"
         )
-        _pendingQualityUpgrade.value = upgradedMedia
+        _pendingQualityUpgrade.value = PendingQualityUpgrade(
+            mediaItem = upgradedMedia,
+            providerName = providerLabel,
+            candidateTier = candTier,
+            decision = decision,
+            candidateDurationMs = probe.durationMs
+        )
+        return true
     }
 
     private suspend fun findMatchForProvider(
@@ -4468,10 +4617,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     null
                 }
 
-                // 0. LAST_CONNECTION PREFERENCE: honor whichever enabled provider the user played from last
+                // 0A. CONTENT / SERIES 1080P SOURCE MEMORY:
+                // Aynı dizinin/içeriğin daha önce 1080p verdiği site kaynağını ilk sırada dene ki
+                // sıradaki bölümler arka plan taramasına gerek kalmadan doğrudan 1080p başlasın.
+                val remembered1080pProvider = repository.getPreferred1080pProviderForContent(contentKey)
+                if (!remembered1080pProvider.isNullOrBlank() &&
+                    !remembered1080pProvider.contains("hdfilmcehennemi", ignoreCase = true)
+                ) {
+                    if (isTv && remembered1080pProvider.equals("Dizibox", ignoreCase = true) && diziboxEpisodeDeferred != null) {
+                        val (diziboxEpUrl, _) = diziboxEpisodeDeferred.await()
+                        if (!diziboxEpUrl.isNullOrBlank()) {
+                            val diziboxRes = extractAndPlayDirect(
+                                pageUrl = diziboxEpUrl,
+                                providerName = "Dizibox",
+                                displayTitle = title,
+                                deferFailureHandling = true
+                            ) { playEpisode(episode) }
+                            if (diziboxRes.isSuccess) {
+                                android.util.Log.d("FalconTV", "Started directly from remembered 1080p provider: Dizibox ($contentKey)")
+                                launchCustomSiteUnifiedSources(
+                                    searchTitle = searchTitle,
+                                    originalTitle = originalTitle,
+                                    year = year,
+                                    isTv = true,
+                                    episodeCode = episodeCode,
+                                    expectedTitle = title,
+                                    currentProviderFallback = "Dizibox"
+                                )
+                                return@launch
+                            }
+                        }
+                    } else {
+                        val rememberedProvider = allEnabledWebProviders.firstOrNull {
+                            it.name.equals(remembered1080pProvider, ignoreCase = true)
+                        }
+                        if (rememberedProvider != null) {
+                            val rememberedTimeoutMs = if (rememberedProvider.isCustom) 18_000L else 12_000L
+                            val (rememberedOption, _) = withTimeoutOrNull(rememberedTimeoutMs) {
+                                findMatchForProvider(
+                                    provider = rememberedProvider,
+                                    queries = if (repository.isInatBoxProvider(rememberedProvider)) queries else queries.take(2),
+                                    searchTitle = searchTitle,
+                                    originalTitle = originalTitle,
+                                    year = year,
+                                    isTv = isTv,
+                                    episodeCode = episodeCode
+                                )
+                            } ?: (null to null)
+                            if (rememberedOption != null) {
+                                val remRes = extractAndPlayDirect(
+                                    pageUrl = rememberedOption.pageUrl,
+                                    providerName = rememberedProvider.name,
+                                    displayTitle = title,
+                                    deferFailureHandling = true
+                                ) { playEpisode(episode) }
+                                if (remRes.isSuccess) {
+                                    android.util.Log.d(
+                                        "FalconTV",
+                                        "Started directly from remembered 1080p provider: ${rememberedProvider.name} ($contentKey)"
+                                    )
+                                    launchCustomSiteUnifiedSources(
+                                        searchTitle = searchTitle,
+                                        originalTitle = originalTitle,
+                                        year = year,
+                                        isTv = isTv,
+                                        episodeCode = episodeCode,
+                                        expectedTitle = title,
+                                        currentProviderFallback = rememberedProvider.name
+                                    )
+                                    return@launch
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 0B. LAST_CONNECTION PREFERENCE: honor whichever enabled provider the user played from last
                 val lastUsedProviderName = _playbackSettings.value.lastUsedProviderName
                 val useLastConnection = _playbackSettings.value.sourceSelectionMode == SourceSelectionMode.LAST_CONNECTION &&
                     lastUsedProviderName.isNotBlank() &&
+                    !lastUsedProviderName.equals(remembered1080pProvider, ignoreCase = true) &&
                     !lastUsedProviderName.contains("hdfilmcehennemi", ignoreCase = true)
 
                 if (useLastConnection) {
@@ -4839,8 +5064,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     if (playedOption != null) {
                         val winner = playedOption
-                        fun attachAlt(alt: ProviderPlaybackOption) {
-                            if (alt.pageUrl == winner.pageUrl) return
+                        val collectedAltSourceOptions = mutableListOf<StreamSourceOption>()
+                        fun attachAlt(alt: ProviderPlaybackOption): StreamSourceOption? {
+                            if (alt.pageUrl == winner.pageUrl) return null
                             val hostLabel = SiteDomainHelper.extractHostDisplay(alt.pageUrl)
                             val altOpt = StreamSourceOption(
                                 id = "site_${alt.providerName.hashCode()}_${alt.pageUrl.hashCode()}",
@@ -4856,27 +5082,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 expectedTitle = title,
                                 currentProviderFallback = winner.providerName
                             )
-                            backgroundEnrichmentJob = viewModelScope.launch {
-                                try {
-                                    probeOptionForSeamlessQualityUpgrade(altOpt, title)
-                                } catch (_: Exception) {
-                                }
-                            }
+                            return altOpt
                         }
 
-                        // Attach any alternate options already collected, and drain remaining in-flight providers silently
-                        collectedOptions.filterNot { it.pageUrl == winner.pageUrl }.forEach(::attachAlt)
+                        // Attach any alternate options already collected, and launch ONE sequential 1080p scan
+                        collectedOptions.filterNot { it.pageUrl == winner.pageUrl }.forEach { alt ->
+                            attachAlt(alt)?.let { collectedAltSourceOptions.add(it) }
+                        }
+                        if (collectedAltSourceOptions.isNotEmpty()) {
+                            launchSequential1080pScanForOptions(collectedAltSourceOptions, title)
+                        }
                         if (remaining > 0) {
                             viewModelScope.launch {
+                                val lateOptions = mutableListOf<StreamSourceOption>()
                                 var left = remaining
                                 while (left > 0) {
                                     val (lateOpt, _) = resultChannel.receiveCatching().getOrNull() ?: break
                                     left--
                                     if (lateOpt != null && seenUrls.add(lateOpt.pageUrl)) {
-                                        attachAlt(lateOpt)
+                                        attachAlt(lateOpt)?.let { lateOptions.add(it) }
                                     }
                                 }
                                 resultChannel.close()
+                                if (lateOptions.isNotEmpty() &&
+                                    _pendingQualityUpgrade.value == null &&
+                                    (background1080pScanJob == null || background1080pScanJob?.isActive != true)
+                                ) {
+                                    launchSequential1080pScanForOptions(lateOptions, title)
+                                }
                             }
                         } else {
                             resultChannel.close()
@@ -5205,15 +5438,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         result.toList()
     }
 
-    fun onPlayerVideoQualityDetected(width: Int, height: Int) {
-        if (height <= 0) return
+    fun onPlayerVideoQualityDetected(
+        width: Int,
+        height: Int,
+        maxAvailableTrackTier: Int = 0,
+        activeAudioLabel: String = ""
+    ) {
+        if (height <= 0 && width <= 0 && maxAvailableTrackTier <= 0) return
         val tier = PlayerPlaybackHelper.effectiveQualityTier(width, height)
+        val effectiveMaxTier = maxOf(maxAvailableTrackTier, tier)
+        var shouldCancelScan = false
         synchronized(qualityUpgradeLock) {
-            activePlaybackVideoWidth = width
-            activePlaybackVideoHeight = height
+            if (width > 0 || height > 0) {
+                activePlaybackVideoWidth = width
+                activePlaybackVideoHeight = height
+            }
+            if (effectiveMaxTier > activePlaybackMaxTrackTier) {
+                activePlaybackMaxTrackTier = effectiveMaxTier
+            }
+            if (activeAudioLabel.isNotBlank()) {
+                activePlaybackAudioLabel = activeAudioLabel
+            }
             if (tier > highestQueuedUpgradeTier) {
                 highestQueuedUpgradeTier = tier
             }
+            if (tier >= 1080 || activePlaybackMaxTrackTier >= 1080) {
+                shouldCancelScan = true
+            }
+        }
+        if (shouldCancelScan) {
+            cancelBackground1080pScanAndClearPending()
+        }
+        // Gerçek >= 1080p oynatma doğrulandığında dizi/içerik anahtarı için 1080p sağlayıcıyı hafızaya kaydet
+        if (tier >= 1080) {
+            val contentKey = activeWatchProgressMeta?.contentKey.orEmpty()
+            val providerName = resolveActiveProviderName(_playingMedia.value)
+            val streamUrl = _playingMedia.value?.streamUrl.orEmpty()
+            val isRolledBack = synchronized(qualityUpgradeLock) { streamUrl in rolledBackUpgradeUrls }
+            if (contentKey.isNotBlank() && providerName.isNotBlank() && !isRolledBack) {
+                repository.recordPreferred1080pProviderForContent(contentKey, providerName)
+            }
+        }
+    }
+
+    fun onPlayerPlaybackTelemetry(
+        positionMs: Long,
+        durationMs: Long,
+        activeAudioLabel: String = ""
+    ) {
+        synchronized(qualityUpgradeLock) {
+            if (positionMs >= 0L) activePlaybackPositionMs = positionMs
+            if (durationMs > 0L) activePlaybackDurationMs = durationMs
+            if (activeAudioLabel.isNotBlank()) activePlaybackAudioLabel = activeAudioLabel
         }
     }
 
@@ -5222,35 +5498,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activePlaybackManualQuality = isManual
         }
         if (isManual) {
-            _pendingQualityUpgrade.value = null
+            cancelBackground1080pScanAndClearPending()
         }
     }
 
-    fun onSeamlessQualityUpgradeApplied(upgradedMedia: MediaItem) {
+    fun onSeamlessQualityUpgradeApplied(upgrade: PendingQualityUpgrade) {
         val current = _playingMedia.value
         _pendingQualityUpgrade.value = null
-        if (current == null || current.id != upgradedMedia.id) return
-        val mergedSources = (current.sourceOptions + upgradedMedia.sourceOptions).distinctBy { it.id }
-        _playingMedia.value = upgradedMedia.copy(
+        if (current == null || current.id != upgrade.mediaItem.id) return
+        val mergedSources = (current.sourceOptions + upgrade.mediaItem.sourceOptions).distinctBy { it.id }
+        val mergedSubs = (current.subtitles + upgrade.mediaItem.subtitles).distinctBy { it.url }
+        _playingMedia.value = upgrade.mediaItem.copy(
             id = current.id,
             title = current.title,
+            subtitles = mergedSubs,
             sourceOptions = mergedSources
         )
     }
 
-    fun onSeamlessQualityUpgradeFailed() {
+    fun onQualityUpgradePromptDismissed() {
         _pendingQualityUpgrade.value = null
+    }
+
+    fun onSeamlessQualityUpgradeFailed(failedUpgrade: PendingQualityUpgrade? = null) {
+        _pendingQualityUpgrade.value = null
+        if (failedUpgrade != null) {
+            synchronized(qualityUpgradeLock) {
+                rolledBackUpgradeUrls.add(failedUpgrade.mediaItem.streamUrl)
+                highestQueuedUpgradeTier = PlayerPlaybackHelper.effectiveQualityTier(
+                    activePlaybackVideoWidth,
+                    activePlaybackVideoHeight
+                )
+            }
+            val contentKey = activeWatchProgressMeta?.contentKey.orEmpty()
+            if (contentKey.isNotBlank() && failedUpgrade.providerName.isNotBlank()) {
+                repository.removePreferred1080pProviderForContent(contentKey, failedUpgrade.providerName)
+            }
+        }
+    }
+
+    /**
+     * Emniyet Kuralı 1 (Rollback):
+     * Tek-decoder 1080p geçişi oynatma hatası verirse önceki çalışan akışa geri dön ve
+     * arızalı 1080p sağlayıcıyı içerik hafızasına asla kaydetme (varsa çıkar).
+     */
+    fun onQualityUpgradeRollback(
+        previousMedia: MediaItem,
+        failedUpgrade: PendingQualityUpgrade,
+        resumePositionMs: Long
+    ) {
+        _pendingQualityUpgrade.value = null
+        synchronized(qualityUpgradeLock) {
+            rolledBackUpgradeUrls.add(failedUpgrade.mediaItem.streamUrl)
+            highestQueuedUpgradeTier = PlayerPlaybackHelper.effectiveQualityTier(
+                activePlaybackVideoWidth,
+                activePlaybackVideoHeight
+            )
+        }
+        val contentKey = activeWatchProgressMeta?.contentKey.orEmpty()
+        if (contentKey.isNotBlank() && failedUpgrade.providerName.isNotBlank()) {
+            repository.removePreferred1080pProviderForContent(contentKey, failedUpgrade.providerName)
+        }
+        val current = _playingMedia.value
+        if (current != null && current.id == previousMedia.id) {
+            val mergedSources = (current.sourceOptions + previousMedia.sourceOptions).distinctBy { it.id }
+            val mergedSubs = (current.subtitles + previousMedia.subtitles).distinctBy { it.url }
+            _playingMedia.value = previousMedia.copy(
+                id = current.id,
+                title = current.title,
+                subtitles = mergedSubs,
+                sourceOptions = mergedSources,
+                startPositionMs = resumePositionMs.coerceAtLeast(0L)
+            )
+        }
     }
 
     fun switchStreamSource(option: StreamSourceOption, resumePositionMs: Long) {
         val current = _playingMedia.value ?: return
         if (_isSwitchingSource.value || option.id == current.activeSourceId) return
 
-        // User explicitly switched source: cancel pending automatic quality upgrade
+        // User explicitly switched source: immediately cancel background 1080p scan & pending upgrade
         synchronized(qualityUpgradeLock) {
             activePlaybackManualQuality = true
+            activePlaybackManualSource = true
         }
-        _pendingQualityUpgrade.value = null
+        cancelBackground1080pScanAndClearPending()
         activeSwitchSourceJob?.cancel()
 
         activeSwitchSourceJob = viewModelScope.launch {

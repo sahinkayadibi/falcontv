@@ -4213,11 +4213,31 @@ class SiteProviderScraper(
         return out
     }
 
+    data class HlsStreamProbe(
+        val width: Int = 0,
+        val height: Int = 0,
+        val durationMs: Long = 0L
+    )
+
     /**
      * Fetches an HLS master playlist with a tight 4s timeout and returns the highest
      * `(width, height)` pair declared in `#EXT-X-STREAM-INF:...RESOLUTION=WxH`.
      */
     fun inspectHlsMaxResolution(streamUrl: String, headers: Map<String, String>): Pair<Int, Int> {
+        val probe = inspectHlsQualityAndDuration(streamUrl, headers, fetchVariantDuration = false)
+        return probe.width to probe.height
+    }
+
+    /**
+     * Lightweight HTTP-only HLS probe: reads max `(width, height)` from `#EXT-X-STREAM-INF`
+     * and optionally resolves the highest variant playlist once (3s timeout) to sum `#EXTINF`
+     * segment durations for safe 1080p switch verification (`<= 5s` diff).
+     */
+    fun inspectHlsQualityAndDuration(
+        streamUrl: String,
+        headers: Map<String, String>,
+        fetchVariantDuration: Boolean = true
+    ): HlsStreamProbe {
         val lower = streamUrl.lowercase()
         val looksLikeHls = lower.contains(".m3u8") ||
             lower.contains("master.txt") ||
@@ -4226,49 +4246,132 @@ class SiteProviderScraper(
             lower.contains("/hls2/") ||
             lower.contains("/m8/") ||
             lower.contains("/m3u8")
-        if (!looksLikeHls) return 0 to 0
+        if (!looksLikeHls) return HlsStreamProbe()
         return try {
             val quickClient = client.newBuilder()
                 .connectTimeout(4, TimeUnit.SECONDS)
                 .readTimeout(4, TimeUnit.SECONDS)
                 .build()
-            val reqBuilder = Request.Builder().url(streamUrl)
-            headers.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
+
+            fun fetchText(targetUrl: String, readTimeoutSec: Long = 4L): Pair<String, String>? {
+                val c = if (readTimeoutSec == 4L) {
+                    quickClient
+                } else {
+                    client.newBuilder()
+                        .connectTimeout(readTimeoutSec, TimeUnit.SECONDS)
+                        .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+                        .build()
+                }
+                val reqBuilder = Request.Builder().url(targetUrl)
+                headers.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
+                }
+                if (!headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
+                    reqBuilder.header("User-Agent", DEFAULT_USER_AGENT)
+                }
+                return c.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return null
+                    val finalUrl = resp.request.url.toString()
+                    finalUrl to resp.body?.string().orEmpty()
+                }
             }
-            if (!headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
-                reqBuilder.header("User-Agent", DEFAULT_USER_AGENT)
+
+            val (effectiveUrl, body) = fetchText(streamUrl, readTimeoutSec = 4L) ?: return HlsStreamProbe()
+            val (bestW, bestH, bestVariantRel) = parseHlsMaxResolutionAndVariant(body)
+            val directDurationMs = parseHlsPlaylistDurationMs(body)
+
+            var durationMs = directDurationMs
+            if (durationMs <= 0L && fetchVariantDuration && !bestVariantRel.isNullOrBlank()) {
+                val variantUrl = resolveRelativeUrl(effectiveUrl, bestVariantRel)
+                if (!variantUrl.isNullOrBlank()) {
+                    val variantBody = fetchText(variantUrl, readTimeoutSec = 3L)?.second.orEmpty()
+                    durationMs = parseHlsPlaylistDurationMs(variantBody)
+                }
             }
-            val body = quickClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return 0 to 0
-                resp.body?.string().orEmpty()
-            }
-            parseHlsMaxResolution(body)
+            HlsStreamProbe(width = bestW, height = bestH, durationMs = durationMs)
         } catch (_: Exception) {
-            0 to 0
+            HlsStreamProbe()
         }
     }
 
     internal fun parseHlsMaxResolution(manifest: String): Pair<Int, Int> {
-        if (!manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) return 0 to 0
+        val (w, h, _) = parseHlsMaxResolutionAndVariant(manifest)
+        return w to h
+    }
+
+    internal fun parseHlsMaxResolutionAndVariant(manifest: String): Triple<Int, Int, String?> {
+        if (!manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) return Triple(0, 0, null)
         val resRegex = Regex("""RESOLUTION\s*=\s*(\d+)\s*x\s*(\d+)""", RegexOption.IGNORE_CASE)
+        val lines = manifest.lines()
         var bestW = 0
         var bestH = 0
         var bestScore = 0L
+        var bestUri: String? = null
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i].trim()
+            if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                val m = resRegex.find(line)
+                if (m != null) {
+                    val w = m.groupValues[1].toIntOrNull()
+                    val h = m.groupValues[2].toIntOrNull()
+                    if (w != null && h != null) {
+                        var candidateUri: String? = null
+                        var j = i + 1
+                        while (j < lines.size) {
+                            val nextLine = lines[j].trim()
+                            if (nextLine.isNotEmpty() && !nextLine.startsWith("#")) {
+                                candidateUri = nextLine
+                                break
+                            }
+                            if (nextLine.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) break
+                            j++
+                        }
+                        val score = w.toLong() * h.toLong()
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestW = w
+                            bestH = h
+                            bestUri = candidateUri
+                        }
+                    }
+                }
+            }
+            i++
+        }
+        return Triple(bestW, bestH, bestUri)
+    }
+
+    internal fun parseHlsPlaylistDurationMs(manifest: String): Long {
+        if (!manifest.contains("#EXTINF:", ignoreCase = true)) return 0L
+        val extinfRegex = Regex("""#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+        var totalSeconds = 0.0
+        var count = 0
         for (rawLine in manifest.lineSequence()) {
             val line = rawLine.trim()
-            if (!line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) continue
-            val m = resRegex.find(line) ?: continue
-            val w = m.groupValues[1].toIntOrNull() ?: continue
-            val h = m.groupValues[2].toIntOrNull() ?: continue
-            val score = w.toLong() * h.toLong()
-            if (score > bestScore) {
-                bestScore = score
-                bestW = w
-                bestH = h
+            if (!line.startsWith("#EXTINF:", ignoreCase = true)) continue
+            val sec = extinfRegex.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: continue
+            if (sec > 0.0 && sec < 3600.0) {
+                totalSeconds += sec
+                count++
             }
         }
-        return bestW to bestH
+        val hasEndList = manifest.contains("#EXT-X-ENDLIST", ignoreCase = true)
+        if (count == 0 || (!hasEndList && totalSeconds < 120.0)) return 0L
+        return (totalSeconds * 1_000.0).toLong()
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, relativeOrAbsolute: String): String? {
+        val trimmed = relativeOrAbsolute.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        return try {
+            java.net.URI(baseUrl).resolve(trimmed).toString()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun normalizeHlsAudioLabel(rawName: String, rawLang: String, index: Int): String {

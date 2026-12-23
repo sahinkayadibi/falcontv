@@ -1407,4 +1407,45 @@ class SiteProviderScraperTest {
                 com.example.falcontv.data.scraper.BackgroundStreamSniffer.scoreStreamCandidateUrl(videoOnlyChildUrl)
         )
     }
+
+    @Test
+    fun parseHlsMaxResolutionAndVariantAndDurationExtracts1080pAndVodLength() {
+        val scraper = com.example.falcontv.data.scraper.SiteProviderScraper()
+        val masterManifest = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720
+            v720/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=5200000,RESOLUTION=1920x800
+            v1080/index.m3u8
+        """.trimIndent()
+
+        val (w, h, uri) = scraper.parseHlsMaxResolutionAndVariant(masterManifest)
+        assertEquals(1920, w)
+        assertEquals(800, h)
+        assertEquals("v1080/index.m3u8", uri)
+
+        val vodPlaylist = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:10.0,
+            seg0.ts
+            #EXTINF:10.5,
+            seg1.ts
+            #EXTINF:9.5,
+            seg2.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        assertEquals(30_000L, scraper.parseHlsPlaylistDurationMs(vodPlaylist))
+
+        // Live playlist without ENDLIST and short duration returns 0 (uncertain)
+        val livePlaylist = """
+            #EXTM3U
+            #EXTINF:6.0,
+            live0.ts
+            #EXTINF:6.0,
+            live1.ts
+        """.trimIndent()
+        assertEquals(0L, scraper.parseHlsPlaylistDurationMs(livePlaylist))
+    }
 }
