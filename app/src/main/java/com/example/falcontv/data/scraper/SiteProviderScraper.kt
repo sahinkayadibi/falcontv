@@ -47,9 +47,10 @@ class SiteProviderScraper(
             maxRequestsPerHost = 16
         })
         .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build(),
     private val dynamicSelectorRepository: com.example.falcontv.data.repository.DynamicSelectorRepository? = null
 ) {

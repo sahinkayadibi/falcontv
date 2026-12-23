@@ -140,6 +140,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -176,12 +177,14 @@ import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.scraper.ResilientDns
+import com.example.falcontv.data.scraper.StreamPlaybackUtils
 import com.example.falcontv.data.subtitle.ExternalSubtitleResult
 import com.example.falcontv.data.subtitle.SubtitleSearchContext
 import com.example.falcontv.data.subtitle.SubtitleSearchLanguage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -214,8 +217,9 @@ internal object PlayerNetworkPool {
             .dns(ResilientDns)
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(20_000, TimeUnit.MILLISECONDS)
+            .readTimeout(20_000, TimeUnit.MILLISECONDS)
+            .writeTimeout(20_000, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -223,8 +227,8 @@ internal object PlayerNetworkPool {
 
     val subtitleClient: OkHttpClient by lazy {
         mediaClient.newBuilder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .connectTimeout(10_000, TimeUnit.MILLISECONDS)
+            .readTimeout(15_000, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -347,6 +351,60 @@ private data class VideoQualityUi(
     val bitrate: Int,
     val isSelected: Boolean
 )
+
+/**
+ * Primary HTTP DataSource backed by Media3's [DefaultHttpDataSource.Factory] (with cross-protocol
+ * redirects, 20s connect/read timeouts, and complete Referer/Origin/User-Agent/Cookie headers),
+ * transparently routing ISP/BTK DNS-blocked hosts through [OkHttpDataSource] + [ResilientDns].
+ */
+@UnstableApi
+private class RoutingHttpDataSource(
+    private val defaultHttpFactory: DefaultHttpDataSource.Factory,
+    private val dohOkHttpFactory: OkHttpDataSource.Factory
+) : DataSource {
+
+    private var activeDelegate: DataSource? = null
+    private val transferListeners = mutableListOf<TransferListener>()
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        transferListeners.add(transferListener)
+        activeDelegate?.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val host = dataSpec.uri.host.orEmpty()
+        val delegate = if (host.isNotBlank() && ResilientDns.requiresDoh(host)) {
+            dohOkHttpFactory.createDataSource()
+        } else {
+            defaultHttpFactory.createDataSource()
+        }
+        transferListeners.forEach { delegate.addTransferListener(it) }
+        activeDelegate = delegate
+        return delegate.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        return activeDelegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    }
+
+    override fun getUri(): Uri? = activeDelegate?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        activeDelegate?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        try {
+            activeDelegate?.close()
+        } finally {
+            activeDelegate = null
+        }
+    }
+}
+
+sealed interface PlaybackRecoveryResult {
+    data class Switched(val newStreamUrl: String) : PlaybackRecoveryResult
+    data object Exhausted : PlaybackRecoveryResult
+}
 
 /**
  * Wraps an HTTP DataSource to strip fake image headers (PNG/JPEG/GIF polyglot prefixes)
@@ -543,6 +601,13 @@ fun VideoPlayerScreen(
     onPlayPreviousEpisode: () -> Unit = {},
     onPlayNextEpisode: () -> Unit = {},
     onSwitchSource: (StreamSourceOption, Long) -> Unit = { _, _ -> },
+    onPlaybackErrorRecovery: suspend (
+        failedMedia: MediaItem,
+        resumePositionMs: Long,
+        httpStatusCode: Int?,
+        isTimeout: Boolean,
+        onStatusBanner: (String) -> Unit
+    ) -> PlaybackRecoveryResult = { _, _, _, _, _ -> PlaybackRecoveryResult.Exhausted },
     onVideoQualityDetected: (width: Int, height: Int) -> Unit = { _, _ -> },
     onManualQualitySelected: (isManual: Boolean) -> Unit = {},
     onSeamlessQualityUpgradeApplied: (MediaItem) -> Unit = {},
@@ -595,6 +660,9 @@ fun VideoPlayerScreen(
     val latestAppOrientationMode by rememberUpdatedState(appOrientationMode)
     val latestMediaItem by rememberUpdatedState(mediaItem)
     val latestOnSwitchSource by rememberUpdatedState(onSwitchSource)
+    val latestOnPlaybackErrorRecovery by rememberUpdatedState(onPlaybackErrorRecovery)
+    val recoveryScope = rememberCoroutineScope()
+    var recoveryJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
 
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -605,6 +673,13 @@ fun VideoPlayerScreen(
     var autoFailoverBanner by remember(mediaItem.id) { mutableStateOf<String?>(null) }
     val failedSourceIds = remember(mediaItem.id) { mutableStateListOf<String>() }
     var isLandscape by remember(mediaItem.id) { mutableStateOf(true) }
+
+    DisposableEffect(mediaItem.id) {
+        onDispose {
+            recoveryJob?.cancel()
+            recoveryJob = null
+        }
+    }
 
     // Background lifecycle release / restore state (prevents holding decoders & buffers when ON_STOP fires)
     var isStoppedInBackground by remember { mutableStateOf(false) }
@@ -721,7 +796,9 @@ fun VideoPlayerScreen(
 
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = (playbackState == Player.STATE_BUFFERING)
+                if (recoveryJob?.isActive != true) {
+                    isBuffering = (playbackState == Player.STATE_BUFFERING)
+                }
                 if (playbackState == Player.STATE_READY) {
                     hasReachedReady = true
                     errorMessage = null
@@ -894,10 +971,27 @@ fun VideoPlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 Log.e("FalconTV", "Player error: ${error.errorCodeName}", error)
                 val failedUrl = itemForMeta.streamUrl.ifBlank { resolvedStreamUrl }
+                val normalizedMetaHeaders = StreamPlaybackUtils.normalizeHeadersForMediaItem(itemForMeta)
+                val httpStatusCode = StreamPlaybackUtils.extractHttpStatusCode(error)
+                val isTimeout = StreamPlaybackUtils.isTimeoutFailure(error)
                 val hardReject = isHardHttpRejection(error)
+                val needsCacheRefresh = itemForMeta.isFromCache &&
+                    StreamPlaybackUtils.shouldRefreshCachedStream(httpStatusCode, isTimeout)
 
-                // 1) Silent 1-shot auto-recovery at current timestamp for transient mid-stream CDN drops
-                if (!hardReject && failedUrl.isNotBlank() && autoRetryAttemptedForUrl != failedUrl) {
+                StreamPlaybackUtils.logSourceFailure(
+                    stage = "ExoPlayer",
+                    sourceLabel = itemForMeta.category.ifBlank { itemForMeta.title },
+                    targetUrl = failedUrl,
+                    referer = normalizedMetaHeaders.referer,
+                    error = error,
+                    explicitHttpCode = httpStatusCode,
+                    extraDetail = "fromCache=${itemForMeta.isFromCache} | activeSourceId=${itemForMeta.activeSourceId ?: "(none)"}"
+                )
+
+                // 1) Silent 1-shot auto-recovery at current timestamp for non-timeout transient mid-stream drops
+                if (!hardReject && !needsCacheRefresh && !isTimeout &&
+                    failedUrl.isNotBlank() && autoRetryAttemptedForUrl != failedUrl
+                ) {
                     autoRetryAttemptedForUrl = failedUrl
                     isBuffering = true
                     errorMessage = null
@@ -906,30 +1000,37 @@ fun VideoPlayerScreen(
                     return
                 }
 
-                // 2) Automatic failover to next untried alternate source if available
+                // 2) Full recovery pipeline: one-shot cache refresh -> other embed servers -> other enabled site providers
+                if (recoveryJob?.isActive == true) return
                 val curActiveId = latestMediaItem.activeSourceId
-                if (!curActiveId.isNullOrBlank() && curActiveId !in failedSourceIds) {
+                if (!curActiveId.isNullOrBlank() && curActiveId !in failedSourceIds && !needsCacheRefresh) {
                     failedSourceIds.add(curActiveId)
                 }
-                val nextSource = latestMediaItem.sourceOptions.firstOrNull { opt ->
-                    opt.id != curActiveId && opt.id !in failedSourceIds
+                val resumePos = currentPositionMs.coerceAtLeast(latestMediaItem.startPositionMs)
+                isBuffering = true
+                errorMessage = null
+                recoveryJob = recoveryScope.launch {
+                    val recoveryResult = latestOnPlaybackErrorRecovery(
+                        latestMediaItem,
+                        resumePos,
+                        httpStatusCode,
+                        isTimeout
+                    ) { banner ->
+                        autoFailoverBanner = banner
+                    }
+                    when (recoveryResult) {
+                        is PlaybackRecoveryResult.Switched -> {
+                            if (recoveryResult.newStreamUrl == failedUrl) {
+                                retryTrigger++
+                            }
+                        }
+                        PlaybackRecoveryResult.Exhausted -> {
+                            autoFailoverBanner = null
+                            errorMessage = formatPlaybackErrorMessage(error)
+                            isBuffering = false
+                        }
+                    }
                 }
-                if (nextSource != null) {
-                    val targetLabel = nextSource.providerName.ifBlank { nextSource.label }
-                    Log.w("FalconTV", "Auto-switching to alternate source after ${error.errorCodeName}: $targetLabel")
-                    autoFailoverBanner = "Alternatif kaynağa geçiliyor: $targetLabel..."
-                    isBuffering = true
-                    errorMessage = null
-                    latestOnSwitchSource(
-                        nextSource,
-                        currentPositionMs.coerceAtLeast(latestMediaItem.startPositionMs)
-                    )
-                    return
-                }
-
-                autoFailoverBanner = null
-                errorMessage = formatPlaybackErrorMessage(error)
-                isBuffering = false
             }
         }
         player.addListener(listener)
@@ -941,35 +1042,46 @@ fun VideoPlayerScreen(
         streamUrl: String
     ): MediaSource {
         PlayerNetworkPool.prewarmUrl(streamUrl)
-        val ua = item.userAgent
-            ?: item.headers["User-Agent"]
-            ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        val normalizedHeaders = StreamPlaybackUtils.normalizeHeadersForMediaItem(item)
+        val ua = normalizedHeaders.userAgent
+        val reqHeaders = normalizedHeaders.requestHeaders
 
-        val reqHeaders = mutableMapOf<String, String>()
-        item.referer?.let { reqHeaders["Referer"] = it }
-        item.origin?.let { reqHeaders["Origin"] = it }
-        item.headers.forEach { (k, v) ->
-            if (k.lowercase() != "user-agent") {
-                reqHeaders[k] = v
-            }
-        }
+        val defaultHttpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(reqHeaders)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(20_000)
 
-        val httpDataSourceFactory = OkHttpDataSource.Factory(PlayerNetworkPool.mediaClient).apply {
+        val dohOkHttpDataSourceFactory = OkHttpDataSource.Factory(PlayerNetworkPool.mediaClient).apply {
             setUserAgent(ua)
             if (reqHeaders.isNotEmpty()) {
                 setDefaultRequestProperties(reqHeaders)
             }
         }
 
-        val subtitleHttpDataSourceFactory = OkHttpDataSource.Factory(PlayerNetworkPool.subtitleClient).apply {
+        val subtitleDefaultHttpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(reqHeaders)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
+
+        val subtitleDohOkHttpFactory = OkHttpDataSource.Factory(PlayerNetworkPool.subtitleClient).apply {
             setUserAgent(ua)
             if (reqHeaders.isNotEmpty()) {
                 setDefaultRequestProperties(reqHeaders)
             }
+        }
+
+        val subtitleHttpDataSourceFactory = DataSource.Factory {
+            RoutingHttpDataSource(subtitleDefaultHttpFactory, subtitleDohOkHttpFactory)
         }
 
         val dataSourceFactory = DataSource.Factory {
-            TsSyncStrippingDataSource(httpDataSourceFactory.createDataSource())
+            TsSyncStrippingDataSource(
+                RoutingHttpDataSource(defaultHttpDataSourceFactory, dohOkHttpDataSourceFactory)
+            )
         }
 
         val isHlsStream = streamUrl.contains(".m3u8", ignoreCase = true) ||
@@ -1189,12 +1301,14 @@ fun VideoPlayerScreen(
     var lastAppliedRetry by remember { mutableIntStateOf(-1) }
     var lastAppliedBackgroundRestore by remember { mutableIntStateOf(0) }
     var lastAppliedSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
+    var lastAppliedHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var activeListener by remember { mutableStateOf<Player.Listener?>(null) }
 
     // Create/replace primary player on initial load, manual source switch, external subtitle attach, explicit retry, or ON_START restore.
     // Reuses the active ExoPlayer + hardware MediaCodec pipeline on fast channel/source switches instead of tearing down & reallocating.
     LaunchedEffect(
         resolvedStreamUrl,
+        mediaItem.headers,
         mediaItem.subtitles,
         retryTrigger,
         backgroundRestoreTrigger,
@@ -1209,6 +1323,7 @@ fun VideoPlayerScreen(
             activeStreamUrl == resolvedStreamUrl &&
             lastAppliedRetry == retryTrigger &&
             lastAppliedSubtitles == mediaItem.subtitles &&
+            lastAppliedHeaders == mediaItem.headers &&
             !isRestoringFromBackground
         ) {
             return@LaunchedEffect
@@ -1218,6 +1333,9 @@ fun VideoPlayerScreen(
         val isSubtitleReload = activeExoPlayer != null &&
             activeStreamUrl == resolvedStreamUrl &&
             lastAppliedSubtitles != mediaItem.subtitles
+        val isHeaderRefreshReload = activeExoPlayer != null &&
+            activeStreamUrl == resolvedStreamUrl &&
+            lastAppliedHeaders != mediaItem.headers
         val isExplicitRetry = retryTrigger != lastAppliedRetry && lastAppliedRetry >= 0
 
         hasReachedReady = false
@@ -1230,7 +1348,7 @@ fun VideoPlayerScreen(
             isRestoringFromBackground && activeStreamUrl == resolvedStreamUrl -> {
                 savedBackgroundPositionMs.coerceAtLeast(latestMediaItem.startPositionMs)
             }
-            activeStreamUrl == resolvedStreamUrl && (retryTrigger > 0 || isSubtitleReload) -> {
+            activeStreamUrl == resolvedStreamUrl && (retryTrigger > 0 || isSubtitleReload || isHeaderRefreshReload) -> {
                 (previousPlayer?.currentPosition ?: currentPositionMs).coerceAtLeast(latestMediaItem.startPositionMs)
             }
             else -> latestMediaItem.startPositionMs
@@ -1244,6 +1362,7 @@ fun VideoPlayerScreen(
         val canReuseExistingPlayer = previousPlayer != null &&
             !isRestoringFromBackground &&
             !isExplicitRetry &&
+            !isHeaderRefreshReload &&
             previousPlayer.playerError == null
 
         if (canReuseExistingPlayer) {
@@ -1266,6 +1385,7 @@ fun VideoPlayerScreen(
             lastAppliedRetry = retryTrigger
             lastAppliedBackgroundRestore = backgroundRestoreTrigger
             lastAppliedSubtitles = mediaItem.subtitles
+            lastAppliedHeaders = mediaItem.headers
             activeListener = listener
             activeExoPlayer = previousPlayer
         } else {
@@ -1282,6 +1402,7 @@ fun VideoPlayerScreen(
             lastAppliedRetry = retryTrigger
             lastAppliedBackgroundRestore = backgroundRestoreTrigger
             lastAppliedSubtitles = mediaItem.subtitles
+            lastAppliedHeaders = mediaItem.headers
             activeListener = listener
             activeExoPlayer = newPlayer
 

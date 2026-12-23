@@ -138,9 +138,10 @@ class InatBoxScraper(
 
         fun createDefaultPrimaryClient(): OkHttpClient = OkHttpClient.Builder()
             .dns(ResilientDns)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
 
         fun createHttp11FallbackClient(base: OkHttpClient): OkHttpClient = base.newBuilder()

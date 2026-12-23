@@ -44,7 +44,9 @@ data class MediaItem(
     val sourceOptions: List<StreamSourceOption> = emptyList(),
     val activeSourceId: String? = null,
     val audioTrackHints: List<String> = emptyList(),
-    val startPositionMs: Long = 0L
+    val startPositionMs: Long = 0L,
+    val sourcePageUrl: String? = null,
+    val isFromCache: Boolean = false
 )
 
 /**

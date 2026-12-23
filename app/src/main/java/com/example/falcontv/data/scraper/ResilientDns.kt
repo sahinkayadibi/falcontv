@@ -97,6 +97,36 @@ object ResilientDns : Dns {
         throw UnknownHostException("Unable to resolve host \"$hostname\"")
     }
 
+    /**
+     * Checks whether [hostname] needs DNS-over-HTTPS resolution (cached DoH hit,
+     * system DNS failure, or known ISP/BTK sinkhole IP).
+     */
+    fun requiresDoh(hostname: String): Boolean {
+        val normalized = hostname.trim().lowercase()
+        if (normalized.isBlank() ||
+            normalized == "dns.google" ||
+            normalized == "cloudflare-dns.com" ||
+            normalized == "localhost" ||
+            isIpLiteral(normalized)
+        ) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        cache[normalized]?.let { (ts, cachedAddrs) ->
+            if (now - ts < CACHE_TTL_MS && cachedAddrs.isNotEmpty()) {
+                return true
+            }
+        }
+        val systemAddresses = try {
+            Dns.SYSTEM.lookup(hostname)
+        } catch (_: UnknownHostException) {
+            return true
+        } catch (_: Exception) {
+            return true
+        }
+        return systemAddresses.isEmpty() || systemAddresses.any { isKnownSinkholeIp(it.hostAddress.orEmpty()) }
+    }
+
     internal fun isKnownSinkholeIp(ip: String): Boolean {
         val clean = ip.trim().lowercase()
         if (clean.isBlank()) return true

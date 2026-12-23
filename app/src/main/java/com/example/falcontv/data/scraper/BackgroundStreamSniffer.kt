@@ -21,6 +21,7 @@ import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.Collections
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -323,9 +324,23 @@ class BackgroundStreamSniffer(private val context: Context) {
                 val referer: String?,
                 val origin: String?,
                 val cookie: String?,
+                val userAgent: String? = null,
                 val extraSubtitles: List<SubtitleTrack> = emptyList()
             )
             val bestDeferredCandidateRef = AtomicReference<DeferredCandidate?>(null)
+
+            fun collectCookieHeader(
+                cm: CookieManager,
+                streamUrl: String,
+                currentActivePage: String,
+                requestCookie: String? = null
+            ): String? {
+                runCatching { cm.flush() }
+                var merged = StreamPlaybackUtils.mergeCookieHeaders(requestCookie, cm.getCookie(streamUrl))
+                merged = StreamPlaybackUtils.mergeCookieHeaders(merged, cm.getCookie(currentActivePage))
+                merged = StreamPlaybackUtils.mergeCookieHeaders(merged, cm.getCookie(pageUrl))
+                return merged
+            }
 
             val cleanup = {
                 mainHandler.removeCallbacks(timeoutRunnable)
@@ -363,21 +378,24 @@ class BackgroundStreamSniffer(private val context: Context) {
                 reqReferer: String?,
                 reqOrigin: String?,
                 cookieHeader: String?,
+                reqUserAgent: String? = null,
                 extraSubtitles: List<SubtitleTrack> = emptyList()
             ) {
                 if (!isResumed.compareAndSet(false, true)) return
                 val finalSubs = mergeSubtitles(extraSubtitles)
                 val currentActivePage = activePageUrlRef.get()
-                val currentUa = effectiveUaRef.get()
+                val currentUa = reqUserAgent?.takeIf { it.isNotBlank() } ?: effectiveUaRef.get()
+                val effectiveRef = reqReferer?.takeIf { it.isNotBlank() } ?: currentActivePage
+                val effectiveOrig = reqOrigin?.takeIf { it.isNotBlank() } ?: extractOrigin(effectiveRef)
                 cleanup()
                 if (continuation.isActive) {
                     continuation.resume(
                         Result.success(
                             StreamResult(
                                 url = foundUrl,
-                                cookie = cookieHeader,
-                                referer = reqReferer ?: currentActivePage,
-                                origin = reqOrigin ?: extractOrigin(reqReferer ?: currentActivePage),
+                                cookie = cookieHeader?.takeIf { it.isNotBlank() },
+                                referer = effectiveRef,
+                                origin = effectiveOrig,
                                 userAgent = currentUa.ifBlank { null },
                                 subtitles = finalSubs
                             )
@@ -387,12 +405,31 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             timeoutRunnable = Runnable {
+                val deferred = bestDeferredCandidateRef.get()
+                if (deferred != null) {
+                    finishWithStream(
+                        foundUrl = deferred.url,
+                        reqReferer = deferred.referer,
+                        reqOrigin = deferred.origin,
+                        cookieHeader = deferred.cookie,
+                        reqUserAgent = deferred.userAgent,
+                        extraSubtitles = deferred.extraSubtitles
+                    )
+                    return@Runnable
+                }
                 if (isResumed.compareAndSet(false, true)) {
+                    val currentActivePage = activePageUrlRef.get()
+                    val timeoutEx = TimeoutException("Video akış adresi zaman aşımına uğradı (${timeoutMs / 1_000} sn).")
+                    StreamPlaybackUtils.logSourceFailure(
+                        stage = "EmbedSniffer",
+                        sourceLabel = "BackgroundStreamSniffer",
+                        targetUrl = currentActivePage,
+                        referer = referer ?: currentActivePage,
+                        error = timeoutEx
+                    )
                     cleanup()
                     if (continuation.isActive) {
-                        continuation.resume(
-                            Result.failure(Exception("Video akış adresi zaman aşımına uğradı (${timeoutMs / 1_000} sn)."))
-                        )
+                        continuation.resume(Result.failure(timeoutEx))
                     }
                 }
             }
@@ -557,6 +594,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                 reqReferer: String?,
                 reqOrigin: String?,
                 cookieHeader: String?,
+                reqUserAgent: String? = null,
                 extraSubtitles: List<SubtitleTrack> = emptyList()
             ) {
                 if (isResumed.get() || !isCapturingSubtitles.compareAndSet(false, true)) return
@@ -564,11 +602,11 @@ class BackgroundStreamSniffer(private val context: Context) {
                 mainHandler.post {
                     val view = webView
                     if (isResumed.get() || view == null) {
-                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, extraSubtitles)
+                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, reqUserAgent, extraSubtitles)
                         return@post
                     }
                     val fallbackTimer = Runnable {
-                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, extraSubtitles)
+                        finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, reqUserAgent, extraSubtitles)
                     }
                     mainHandler.postDelayed(fallbackTimer, 150L)
                     view.evaluateJavascript(jsProbeScript) { value ->
@@ -581,11 +619,12 @@ class BackgroundStreamSniffer(private val context: Context) {
                             emptyList()
                         }
                         finishWithStream(
-                            foundUrl,
-                            reqReferer,
-                            reqOrigin,
-                            cookieHeader,
-                            extraSubtitles + extraSubs
+                            foundUrl = foundUrl,
+                            reqReferer = reqReferer,
+                            reqOrigin = reqOrigin,
+                            cookieHeader = cookieHeader,
+                            reqUserAgent = reqUserAgent,
+                            extraSubtitles = extraSubtitles + extraSubs
                         )
                     }
                 }
@@ -605,6 +644,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                         reqReferer = best.referer,
                         reqOrigin = best.origin,
                         cookieHeader = best.cookie,
+                        reqUserAgent = best.userAgent,
                         extraSubtitles = best.extraSubtitles
                     )
                 }
@@ -661,9 +701,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                             }
                             if (bestMatch != null) {
                                 val (bestUrl, bestLabel) = bestMatch
-                                val cookieHeader = cookieManager.getCookie(bestUrl)
-                                    ?: cookieManager.getCookie(currentActivePage)
-                                    ?: cookieManager.getCookie(pageUrl)
+                                val cookieHeader = collectCookieHeader(cookieManager, bestUrl, currentActivePage)
                                 if (isLikelyLowOrChildStream(bestUrl, bestLabel)) {
                                     queueDeferredCandidate(
                                         DeferredCandidate(
@@ -672,6 +710,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                                             referer = currentActivePage,
                                             origin = extractOrigin(currentActivePage),
                                             cookie = cookieHeader,
+                                            userAgent = effectiveUaRef.get().ifBlank { null },
                                             extraSubtitles = jsSubs
                                         )
                                     )
@@ -681,6 +720,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                                         reqReferer = currentActivePage,
                                         reqOrigin = extractOrigin(currentActivePage),
                                         cookieHeader = cookieHeader,
+                                        reqUserAgent = effectiveUaRef.get().ifBlank { null },
                                         extraSubtitles = jsSubs
                                     )
                                     return@evaluateJavascript
@@ -745,15 +785,20 @@ class BackgroundStreamSniffer(private val context: Context) {
                                 }
                             } else if (isVideoStreamUrl(url)) {
                                 val currentActivePage = activePageUrlRef.get()
-                                val reqReferer = request.requestHeaders?.get("Referer")
-                                    ?: request.requestHeaders?.get("referer")
-                                    ?: currentActivePage
-                                val reqOrigin = request.requestHeaders?.get("Origin")
-                                    ?: request.requestHeaders?.get("origin")
-                                    ?: extractOrigin(reqReferer)
-                                val cookieHeader = cookieManager.getCookie(url)
-                                    ?: cookieManager.getCookie(currentActivePage)
-                                    ?: cookieManager.getCookie(pageUrl)
+                                val reqHeadersMap = request.requestHeaders.orEmpty()
+                                fun headerCI(name: String): String? =
+                                    reqHeadersMap.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }
+                                        ?.value?.trim()?.takeIf { it.isNotBlank() }
+
+                                val reqReferer = headerCI("Referer") ?: currentActivePage
+                                val reqOrigin = headerCI("Origin") ?: extractOrigin(reqReferer)
+                                val reqUa = headerCI("User-Agent") ?: effectiveUaRef.get().ifBlank { null }
+                                val cookieHeader = collectCookieHeader(
+                                    cm = cookieManager,
+                                    streamUrl = url,
+                                    currentActivePage = currentActivePage,
+                                    requestCookie = headerCI("Cookie")
+                                )
                                 if (isLikelyLowOrChildStream(url)) {
                                     // Hold child / low-res variants briefly so master.m3u8 / 1080p (with all audio tracks & resolutions) wins
                                     queueDeferredCandidate(
@@ -762,7 +807,8 @@ class BackgroundStreamSniffer(private val context: Context) {
                                             score = scoreStreamCandidateUrl(url),
                                             referer = reqReferer,
                                             origin = reqOrigin,
-                                            cookie = cookieHeader
+                                            cookie = cookieHeader,
+                                            userAgent = reqUa
                                         )
                                     )
                                 } else {
@@ -770,7 +816,8 @@ class BackgroundStreamSniffer(private val context: Context) {
                                         foundUrl = url,
                                         reqReferer = reqReferer,
                                         reqOrigin = reqOrigin,
-                                        cookieHeader = cookieHeader
+                                        cookieHeader = cookieHeader,
+                                        reqUserAgent = reqUa
                                     )
                                     // Stop the hidden WebView from downloading playlist/segments once ExoPlayer has the URL
                                     return emptyBlockedResponse()

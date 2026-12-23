@@ -352,6 +352,15 @@ fun FalconTvApp(
                         onSwitchSource = { option, currentPosMs ->
                             viewModel.switchStreamSource(option, currentPosMs)
                         },
+                        onPlaybackErrorRecovery = { failedMedia, currentPosMs, httpStatusCode, isTimeout, onStatusBanner ->
+                            viewModel.recoverFromPlaybackError(
+                                failedMedia = failedMedia,
+                                resumePositionMs = currentPosMs,
+                                httpStatusCode = httpStatusCode,
+                                isTimeout = isTimeout,
+                                onStatusBanner = onStatusBanner
+                            )
+                        },
                         onVideoQualityDetected = { width, height ->
                             viewModel.onPlayerVideoQualityDetected(width, height)
                         },

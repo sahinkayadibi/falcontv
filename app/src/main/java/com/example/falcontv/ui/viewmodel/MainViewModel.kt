@@ -50,6 +50,7 @@ import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.scraper.InatBoxScraper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.scraper.SiteDomainHelper
+import com.example.falcontv.data.scraper.StreamPlaybackUtils
 import com.example.falcontv.data.subtitle.ExternalSubtitleClient
 import com.example.falcontv.data.subtitle.ExternalSubtitleResult
 import com.example.falcontv.data.subtitle.SubtitleSearchContext
@@ -64,6 +65,7 @@ import com.example.falcontv.data.update.AppUpdateState
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.data.update.UpdateWorkScheduler
 import com.example.falcontv.ui.player.AdjacentEpisodes
+import com.example.falcontv.ui.player.PlaybackRecoveryResult
 import com.example.falcontv.ui.player.PlayerNetworkPool
 import com.example.falcontv.ui.player.PlayerPausedContentInfo
 import com.example.falcontv.ui.player.PlayerPlaybackHelper
@@ -287,9 +289,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentContentDetailUrl: String = ""
     private var currentSelectedContentItem: ContentItem? = null
     private var activeWatchProgressMeta: WatchProgress? = null
+    private var activePlaybackOriginalTitle: String = ""
     private var pendingResumePositionMs: Long = 0L
     private var returnDetailOnPlayerDismiss: ContentItem? = null
     private var continueWatchingDetailPreloadJob: Job? = null
+    private val sessionRefreshedCacheUrls = ConcurrentHashMap.newKeySet<String>()
+    private val sessionFailedSourceIds = ConcurrentHashMap.newKeySet<String>()
+    private val sessionFailedEmbedUrls = ConcurrentHashMap.newKeySet<String>()
+    private val sessionFailedProviders = ConcurrentHashMap.newKeySet<String>()
+
+    private fun resetPlaybackRecoverySession() {
+        sessionRefreshedCacheUrls.clear()
+        sessionFailedSourceIds.clear()
+        sessionFailedEmbedUrls.clear()
+        sessionFailedProviders.clear()
+    }
 
     private companion object {
         const val PRE_EXTRACT_CACHE_TTL_MS = 3 * 60 * 1000L
@@ -4218,15 +4232,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         displayTitle: String,
         allowWebFallback: Boolean = false,
         deferFailureHandling: Boolean = false,
+        forceRefresh: Boolean = false,
         retryAction: () -> Unit
     ): Result<MediaItem> {
-        val cached = preExtractedStreamCache[pageUrl]
+        if (forceRefresh) {
+            preExtractedStreamCache.remove(pageUrl)
+            if (activePreExtractUrl == pageUrl) {
+                cancelPreExtraction()
+            }
+        }
+        val cached = if (forceRefresh) null else preExtractedStreamCache[pageUrl]
+        var loadedFromCache = false
         val result: Result<MediaItem> = when {
             cached != null && (System.currentTimeMillis() - cached.first) < PRE_EXTRACT_CACHE_TTL_MS -> {
+                loadedFromCache = true
                 android.util.Log.d("FalconTV", "Using pre-extracted stream cache (instant launch): $pageUrl")
                 Result.success(cached.second)
             }
-            activePreExtractUrl == pageUrl && activePreExtractDeferred != null -> {
+            !forceRefresh && activePreExtractUrl == pageUrl && activePreExtractDeferred != null -> {
                 val pending = activePreExtractDeferred!!
                 android.util.Log.d("FalconTV", "Joining in-flight pre-extraction: $pageUrl")
                 val awaited = try {
@@ -4270,9 +4293,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 title = displayTitle,
                 category = providerName,
                 sourceOptions = taggedOptions,
-                startPositionMs = resumeMs
+                startPositionMs = resumeMs,
+                sourcePageUrl = pageUrl,
+                isFromCache = loadedFromCache
             )
         }.onFailure { err ->
+            StreamPlaybackUtils.logSourceFailure(
+                stage = "ProviderExtract",
+                sourceLabel = providerName.ifBlank { SiteDomainHelper.deriveSiteName(pageUrl) },
+                targetUrl = pageUrl,
+                referer = pageUrl,
+                error = err
+            )
             if (!deferFailureHandling) {
                 handleDirectExtractionFailure(err, pageUrl, displayTitle, allowWebFallback, retryAction)
             }
@@ -4313,6 +4345,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         activePlayJob?.cancel()
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
+        resetPlaybackRecoverySession()
+        activePlaybackOriginalTitle = overrideOriginalTitle
         activePlayJob = viewModelScope.launch {
             _isExtractingStream.value = true
             _streamExtractError.value = null
@@ -4866,23 +4900,135 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val directProviderName = _activeProvider.value?.name ?: "Video"
+            val directProviderName = _activeProvider.value?.name
+                ?: SiteDomainHelper.deriveSiteName(episode.url).ifBlank { "Video" }
             val directRes = extractAndPlayDirect(
                 pageUrl = episode.url,
                 providerName = directProviderName,
-                displayTitle = title
+                displayTitle = title,
+                deferFailureHandling = true
             ) { playEpisode(episode) }
-            if (directRes.isSuccess && baseTitle.isNotBlank() && !baseTitle.equals("Video", ignoreCase = true)) {
-                launchCustomSiteUnifiedSources(
-                    searchTitle = baseTitle,
-                    originalTitle = overrideOriginalTitle,
-                    year = overrideYear,
-                    isTv = overrideIsSeries,
-                    episodeCode = episode.episodeCode,
-                    expectedTitle = title,
-                    currentProviderFallback = directProviderName
-                )
+            if (directRes.isSuccess) {
+                if (baseTitle.isNotBlank() && !baseTitle.equals("Video", ignoreCase = true)) {
+                    launchCustomSiteUnifiedSources(
+                        searchTitle = baseTitle,
+                        originalTitle = overrideOriginalTitle,
+                        year = overrideYear,
+                        isTv = overrideIsSeries,
+                        episodeCode = episode.episodeCode,
+                        expectedTitle = title,
+                        currentProviderFallback = directProviderName
+                    )
+                }
+                return@launch
             }
+
+            // Primary direct site timed out or failed: automatically try all other enabled site providers
+            // sequentially before surfacing an error to the user.
+            val directErr = directRes.exceptionOrNull()
+            val directErrMsg = directErr?.message.orEmpty()
+            val directHost = StreamPlaybackUtils.extractHost(episode.url)
+            sessionFailedEmbedUrls.add(episode.url)
+            if (directProviderName.isNotBlank()) {
+                sessionFailedProviders.add(directProviderName.lowercase(Locale.ROOT))
+            }
+
+            if (!directErrMsg.startsWith("NO_VIDEO_AVAILABLE:") &&
+                baseTitle.isNotBlank() &&
+                !baseTitle.equals("Video", ignoreCase = true)
+            ) {
+                val (parsedSeason, parsedEpisode) = ExternalSubtitleClient.extractSeasonEpisodeHint(
+                    episode.episodeCode,
+                    episode.url,
+                    episode.title
+                )
+                val effectiveIsSeries = overrideIsSeries || parsedEpisode != null
+                val effectiveEpisodeCode = episode.episodeCode.takeIf { it.isNotBlank() }
+                    ?: parsedEpisode?.let { epNum -> "S${parsedSeason ?: 1} B$epNum" }.orEmpty()
+                val queries = ProviderContentMatcher.buildSearchQueries(baseTitle, overrideOriginalTitle)
+
+                val fallbackProviders = repository.getManagedSiteProviders(_providers.value)
+                    .filter { prov ->
+                        val resolvedUrl = repository.resolveProviderUrl(prov)
+                        val provHost = StreamPlaybackUtils.extractHost(resolvedUrl)
+                        val sameAsFailed = prov.name.equals(directProviderName, ignoreCase = true) ||
+                            (directHost != "(none)" && provHost != "(none)" &&
+                                (provHost == directHost || provHost.endsWith(".$directHost") || directHost.endsWith(".$provHost")))
+                        prov.isEnabled &&
+                            !SiteDomainHelper.isDirectPlaylistUrl(resolvedUrl) &&
+                            !sameAsFailed &&
+                            (effectiveIsSeries || !prov.name.equals("Dizibox", ignoreCase = true))
+                    }
+                    .distinctBy { repository.resolveProviderUrl(it).lowercase().ifBlank { it.name.lowercase() } }
+                    .sortedByDescending { prov ->
+                        when {
+                            prov.isCustom -> 4
+                            repository.isInatBoxProvider(prov) -> 3
+                            prov.name.contains("hdfilmcehennemi", ignoreCase = true) -> 2
+                            effectiveIsSeries && prov.name.equals("Dizibox", ignoreCase = true) -> 2
+                            repository.hasDomainOverride(prov) -> 1
+                            else -> 0
+                        }
+                    }
+
+                for (provider in fallbackProviders) {
+                    val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
+                    val providerTimeoutMs = if (provider.isCustom) 14_000L else 10_000L
+                    val (matchedOpt, _) = try {
+                        withTimeoutOrNull(providerTimeoutMs) {
+                            findMatchForProvider(
+                                provider = provider,
+                                queries = providerQueries,
+                                searchTitle = baseTitle,
+                                originalTitle = overrideOriginalTitle,
+                                year = overrideYear,
+                                isTv = effectiveIsSeries,
+                                episodeCode = effectiveEpisodeCode
+                            )
+                        } ?: (null to null)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        StreamPlaybackUtils.logSourceFailure(
+                            stage = "DirectFallbackSearch",
+                            sourceLabel = provider.name,
+                            targetUrl = repository.resolveProviderUrl(provider),
+                            referer = repository.resolveProviderUrl(provider),
+                            error = e
+                        )
+                        null to null
+                    }
+                    val targetUrl = matchedOpt?.pageUrl ?: continue
+                    if (!sessionFailedEmbedUrls.add(targetUrl)) continue
+
+                    val altRes = extractAndPlayDirect(
+                        pageUrl = targetUrl,
+                        providerName = provider.name,
+                        displayTitle = title,
+                        deferFailureHandling = true
+                    ) { playEpisode(episode) }
+                    if (altRes.isSuccess) {
+                        launchCustomSiteUnifiedSources(
+                            searchTitle = baseTitle,
+                            originalTitle = overrideOriginalTitle,
+                            year = overrideYear,
+                            isTv = effectiveIsSeries,
+                            episodeCode = effectiveEpisodeCode,
+                            expectedTitle = title,
+                            currentProviderFallback = provider.name,
+                            excludeProviders = setOf(directProviderName, provider.name)
+                        )
+                        return@launch
+                    }
+                }
+            }
+
+            handleDirectExtractionFailure(
+                directErr ?: Exception("Video akışı çıkarılamadı."),
+                episode.url,
+                title,
+                false
+            ) { playEpisode(episode) }
         }
     }
 
@@ -5090,15 +5236,259 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = current.id,
                         title = current.title,
                         category = "$providerLabel • ${option.languageLabel}",
-                        startPositionMs = resumePositionMs.coerceAtLeast(0L)
+                        startPositionMs = resumePositionMs.coerceAtLeast(0L),
+                        sourcePageUrl = option.embedUrl,
+                        isFromCache = false
                     )
                 }.onFailure { err ->
+                    StreamPlaybackUtils.logSourceFailure(
+                        stage = "ManualSwitchSource",
+                        sourceLabel = option.providerName.ifBlank { option.label },
+                        targetUrl = option.embedUrl,
+                        referer = option.referer ?: option.embedUrl,
+                        error = err
+                    )
                     _streamExtractError.value = err.localizedMessage ?: "Kaynak değiştirilemedi."
                 }
             } finally {
                 _isSwitchingSource.value = false
             }
         }
+    }
+
+    /**
+     * Full automatic recovery pipeline invoked when ExoPlayer encounters an error (HTTP 403/410,
+     * socket timeout, or source error):
+     * 1) If the stream came from cache and got 403/410/timeout, evicts the cache entry and fetches
+     *    a single fresh stream URL from the same source.
+     * 2) Sequentially tries all remaining untried embed servers / unified source options.
+     * 3) Sequentially searches and tries all remaining enabled site providers.
+     * Returns [PlaybackRecoveryResult.Exhausted] only when every source has failed.
+     */
+    suspend fun recoverFromPlaybackError(
+        failedMedia: MediaItem,
+        resumePositionMs: Long,
+        httpStatusCode: Int?,
+        isTimeout: Boolean,
+        onStatusBanner: (String) -> Unit
+    ): PlaybackRecoveryResult {
+        val current = _playingMedia.value ?: return PlaybackRecoveryResult.Exhausted
+        if (current.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
+
+        _pendingQualityUpgrade.value = null
+        val safeResumeMs = resumePositionMs.coerceAtLeast(0L)
+
+        // 1) One-shot cache refresh when cached stream returned HTTP 403, HTTP 410, or timeout
+        val cachedPageUrl = failedMedia.sourcePageUrl?.takeIf { it.isNotBlank() }
+        if (failedMedia.isFromCache &&
+            StreamPlaybackUtils.shouldRefreshCachedStream(httpStatusCode, isTimeout) &&
+            cachedPageUrl != null &&
+            sessionRefreshedCacheUrls.add(cachedPageUrl)
+        ) {
+            preExtractedStreamCache.remove(cachedPageUrl)
+            if (activePreExtractUrl == cachedPageUrl) {
+                cancelPreExtraction()
+            }
+            onStatusBanner("Süresi dolan bağlantı yenileniyor...")
+            val activeOpt = current.sourceOptions.firstOrNull { it.id == failedMedia.activeSourceId }
+            val refreshRes = if (activeOpt != null && !activeOpt.isEpisodePage) {
+                repository.extractStreamForSourceOption(activeOpt, current.sourceOptions)
+            } else {
+                repository.extractEpisodeStream(cachedPageUrl)
+            }
+            if (_playingMedia.value?.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
+            val refreshed = refreshRes.getOrNull()
+            if (refreshed != null && refreshed.streamUrl.isNotBlank()) {
+                if (activeOpt == null || activeOpt.isEpisodePage) {
+                    preExtractedStreamCache[cachedPageUrl] = System.currentTimeMillis() to refreshed
+                }
+                val providerLabel = current.category.substringBefore(" • ").trim()
+                val taggedOptions = (current.sourceOptions + refreshed.sourceOptions)
+                    .map { if (it.providerName.isBlank() && providerLabel.isNotBlank()) it.copy(providerName = providerLabel) else it }
+                    .distinctBy { it.id }
+                _playingMedia.value = refreshed.copy(
+                    id = current.id,
+                    title = current.title,
+                    category = current.category,
+                    sourceOptions = taggedOptions.ifEmpty { current.sourceOptions },
+                    activeSourceId = refreshed.activeSourceId ?: current.activeSourceId,
+                    startPositionMs = safeResumeMs,
+                    sourcePageUrl = cachedPageUrl,
+                    isFromCache = false
+                )
+                return PlaybackRecoveryResult.Switched(refreshed.streamUrl)
+            }
+            refreshRes.exceptionOrNull()?.let { err ->
+                StreamPlaybackUtils.logSourceFailure(
+                    stage = "CacheRefresh",
+                    sourceLabel = current.category.ifBlank { current.title },
+                    targetUrl = cachedPageUrl,
+                    referer = cachedPageUrl,
+                    error = err
+                )
+            }
+        }
+
+        // Record the failed active source & URL so we never loop back to it
+        failedMedia.activeSourceId?.takeIf { it.isNotBlank() }?.let { sessionFailedSourceIds.add(it) }
+        failedMedia.sourcePageUrl?.takeIf { it.isNotBlank() }?.let { sessionFailedEmbedUrls.add(it) }
+        val failedProviderName = current.category.substringBefore(" • ").trim()
+        if (failedProviderName.isNotBlank()) {
+            sessionFailedProviders.add(failedProviderName.lowercase(Locale.ROOT))
+        }
+
+        // 2) Sequentially try all remaining untried embed servers / sourceOptions on the current media
+        val latestBeforeOptions = _playingMedia.value ?: return PlaybackRecoveryResult.Exhausted
+        val remainingOptions = latestBeforeOptions.sourceOptions.filter { opt ->
+            opt.id !in sessionFailedSourceIds && opt.embedUrl !in sessionFailedEmbedUrls
+        }
+        for (option in remainingOptions) {
+            if (_playingMedia.value?.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
+            sessionFailedSourceIds.add(option.id)
+            sessionFailedEmbedUrls.add(option.embedUrl)
+            val targetLabel = option.providerName.ifBlank { option.label }
+            onStatusBanner("Alternatif kaynağa geçiliyor: $targetLabel...")
+
+            val optRes = repository.extractStreamForSourceOption(option, latestBeforeOptions.sourceOptions)
+            if (_playingMedia.value?.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
+            val newMedia = optRes.getOrNull()
+            if (newMedia != null && newMedia.streamUrl.isNotBlank()) {
+                val providerLabel = option.providerName.ifBlank { failedProviderName }
+                if (providerLabel.isNotBlank()) {
+                    updatePlaybackSettings { it.copy(lastUsedProviderName = providerLabel) }
+                }
+                _playingMedia.value = newMedia.copy(
+                    id = current.id,
+                    title = current.title,
+                    category = if (providerLabel.isNotBlank()) "$providerLabel • ${option.languageLabel}" else option.label,
+                    startPositionMs = safeResumeMs,
+                    sourcePageUrl = option.embedUrl,
+                    isFromCache = false
+                )
+                return PlaybackRecoveryResult.Switched(newMedia.streamUrl)
+            }
+            StreamPlaybackUtils.logSourceFailure(
+                stage = "AutoFailoverEmbed",
+                sourceLabel = targetLabel,
+                targetUrl = option.embedUrl,
+                referer = option.referer ?: option.embedUrl,
+                error = optRes.exceptionOrNull()
+            )
+        }
+
+        // 3) For non-Live-TV playback, sequentially search & try all remaining enabled site providers
+        if (_activeLiveTvChannelId.value != null) {
+            return PlaybackRecoveryResult.Exhausted
+        }
+
+        val detail = _selectedContentDetail.value
+        val progress = activeWatchProgressMeta
+        val searchTitle = detail?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: progress?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: current.title.substringBefore(" - ").trim()
+        if (searchTitle.isBlank()) return PlaybackRecoveryResult.Exhausted
+
+        val originalTitle = activePlaybackOriginalTitle.ifBlank { detail?.originalTitle.orEmpty() }
+        val year = detail?.year?.takeIf { it.isNotBlank() } ?: progress?.year.orEmpty()
+        val (hintSeason, hintEpisode) = ExternalSubtitleClient.extractSeasonEpisodeHint(
+            progress?.episodeCode,
+            progress?.episodeUrl,
+            current.title
+        )
+        val isTv = isCurrentPlaybackSeries() || progress?.isSeries == true || detail?.isSeries == true || hintEpisode != null
+        val episodeCode = progress?.episodeCode?.takeIf { it.isNotBlank() }
+            ?: hintEpisode?.let { ep -> "S${hintSeason ?: 1} B$ep" }.orEmpty()
+
+        val candidateProviders = repository.getManagedSiteProviders(_providers.value)
+            .filter { prov ->
+                val resolvedUrl = repository.resolveProviderUrl(prov)
+                val provKey = prov.name.lowercase(Locale.ROOT)
+                prov.isEnabled &&
+                    !SiteDomainHelper.isDirectPlaylistUrl(resolvedUrl) &&
+                    provKey !in sessionFailedProviders &&
+                    (isTv || !prov.name.equals("Dizibox", ignoreCase = true))
+            }
+            .distinctBy { repository.resolveProviderUrl(it).lowercase().ifBlank { it.name.lowercase() } }
+            .sortedByDescending { prov ->
+                when {
+                    prov.isCustom -> 4
+                    repository.isInatBoxProvider(prov) -> 3
+                    prov.name.contains("hdfilmcehennemi", ignoreCase = true) -> 2
+                    isTv && prov.name.equals("Dizibox", ignoreCase = true) -> 2
+                    repository.hasDomainOverride(prov) -> 1
+                    else -> 0
+                }
+            }
+
+        val queries = ProviderContentMatcher.buildSearchQueries(searchTitle, originalTitle)
+        for (provider in candidateProviders) {
+            if (_playingMedia.value?.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
+            val provKey = provider.name.lowercase(Locale.ROOT)
+            if (!sessionFailedProviders.add(provKey)) continue
+
+            onStatusBanner("Yedek kaynak aranıyor: ${provider.name}...")
+            val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
+            val providerTimeoutMs = if (provider.isCustom) 14_000L else 10_000L
+            val (matchedOpt, _) = try {
+                withTimeoutOrNull(providerTimeoutMs) {
+                    findMatchForProvider(
+                        provider = provider,
+                        queries = providerQueries,
+                        searchTitle = searchTitle,
+                        originalTitle = originalTitle,
+                        year = year,
+                        isTv = isTv,
+                        episodeCode = episodeCode
+                    )
+                } ?: (null to null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                StreamPlaybackUtils.logSourceFailure(
+                    stage = "AutoFailoverSearch",
+                    sourceLabel = provider.name,
+                    targetUrl = repository.resolveProviderUrl(provider),
+                    referer = repository.resolveProviderUrl(provider),
+                    error = e
+                )
+                null to null
+            }
+
+            val pageUrl = matchedOpt?.pageUrl ?: continue
+            if (!sessionFailedEmbedUrls.add(pageUrl)) continue
+
+            onStatusBanner("Alternatif kaynağa geçiliyor: ${provider.name}...")
+            val extractRes = repository.extractEpisodeStream(pageUrl)
+            if (_playingMedia.value?.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
+            val newMedia = extractRes.getOrNull()
+            if (newMedia != null && newMedia.streamUrl.isNotBlank()) {
+                val taggedOptions = newMedia.sourceOptions.map { opt ->
+                    if (opt.providerName.isBlank()) opt.copy(providerName = provider.name) else opt
+                }
+                val latestPlaying = _playingMedia.value ?: current
+                val mergedOptions = (latestPlaying.sourceOptions + taggedOptions).distinctBy { it.id }
+                updatePlaybackSettings { it.copy(lastUsedProviderName = provider.name) }
+                _playingMedia.value = newMedia.copy(
+                    id = current.id,
+                    title = current.title,
+                    category = provider.name,
+                    sourceOptions = mergedOptions,
+                    startPositionMs = safeResumeMs,
+                    sourcePageUrl = pageUrl,
+                    isFromCache = false
+                )
+                return PlaybackRecoveryResult.Switched(newMedia.streamUrl)
+            }
+            StreamPlaybackUtils.logSourceFailure(
+                stage = "AutoFailoverProvider",
+                sourceLabel = provider.name,
+                targetUrl = pageUrl,
+                referer = pageUrl,
+                error = extractRes.exceptionOrNull()
+            )
+        }
+
+        return PlaybackRecoveryResult.Exhausted
     }
 
     fun buildSubtitleSearchContextForCurrentPlayback(): SubtitleSearchContext {
@@ -5333,6 +5723,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeSwitchSourceJob?.cancel()
         activeSwitchSourceJob = null
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
+        resetPlaybackRecoverySession()
         _activeLiveTvChannelId.value = null
         _playingMedia.value = null
         _playingWebPage.value = null
