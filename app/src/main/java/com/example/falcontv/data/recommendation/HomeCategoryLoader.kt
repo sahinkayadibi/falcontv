@@ -1,0 +1,668 @@
+package com.example.falcontv.data.recommendation
+
+import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
+import com.example.falcontv.data.model.DismissedItem
+import com.example.falcontv.data.model.HOME_CATEGORY_CACHE_TTL_MS
+import com.example.falcontv.data.model.HOME_CATEGORY_MAX_PAGES
+import com.example.falcontv.data.model.HOME_FOREIGN_MAX_BACKFILL_PAGES
+import com.example.falcontv.data.model.HiddenContentHelper
+import com.example.falcontv.data.model.HomeCategoryDateHelper
+import com.example.falcontv.data.model.HomeCategoryType
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.repository.MediaRepository
+import com.example.falcontv.data.tmdb.TmdbClient
+import com.example.falcontv.data.tmdb.TmdbMovie
+import com.example.falcontv.data.tmdb.TmdbTvShow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+
+data class HomeCategoryPageFetchResult(
+    val items: List<ContentItem>,
+    val nextPageToLoad: Int,
+    val totalPages: Int,
+    val hasMore: Boolean,
+    val errorMessage: String? = null
+)
+
+/**
+ * Ana Sayfa 14 kategorisinin TMDB Discover + cihaz içi "Bana Özel" yükleme motoru.
+ * - Tüm SharedPreferences / Gson okumaları Dispatchers.IO üzerinde çalışır.
+ * - Eşzamanlı ağ istekleri Semaphore(3) ile sınırlandırılır (Fire TV Stick uyumlu).
+ * - Tohum zenginleştirme ve TMDB recommendations en fazla 2-3 içerikle sınırlandırılıp bellekte önbelleklenir.
+ */
+class HomeCategoryLoader(
+    private val tmdbClient: TmdbClient,
+    private val repository: MediaRepository
+) {
+    private val networkSemaphore = Semaphore(3)
+
+    private data class CachedSeedRecs(
+        val loadedAtMs: Long,
+        val candidates: List<RecommendationCandidate>
+    )
+
+    private val seedEnrichmentCache = ConcurrentHashMap<String, SeedEnrichment>()
+    private val seedRecommendationsCache = ConcurrentHashMap<String, CachedSeedRecs>()
+    private val relaxedVoteThresholdCategories = ConcurrentHashMap.newKeySet<HomeCategoryType>()
+
+    fun clearTransientRecommendationCache() {
+        // Seed enrichments (genre/cast/language/season) rarely change; keep them bounded
+        if (seedEnrichmentCache.size > 48) {
+            seedEnrichmentCache.clear()
+        }
+        val now = System.currentTimeMillis()
+        seedRecommendationsCache.entries.removeIf { (_, v) ->
+            (now - v.loadedAtMs) > HOME_CATEGORY_CACHE_TTL_MS
+        }
+    }
+
+    suspend fun fetchCategoryPage(
+        category: HomeCategoryType,
+        startPage: Int,
+        existingIds: Set<String>
+    ): HomeCategoryPageFetchResult {
+        return if (category.isPersonalized) {
+            fetchPersonalizedPage(category, startPage, existingIds)
+        } else {
+            fetchStandardDiscoverPage(category, startPage, existingIds)
+        }
+    }
+
+    private suspend fun fetchStandardDiscoverPage(
+        category: HomeCategoryType,
+        startPage: Int,
+        existingIds: Set<String>
+    ): HomeCategoryPageFetchResult = withContext(Dispatchers.IO) {
+        if (startPage > HOME_CATEGORY_MAX_PAGES) {
+            return@withContext HomeCategoryPageFetchResult(
+                items = emptyList(),
+                nextPageToLoad = startPage,
+                totalPages = HOME_CATEGORY_MAX_PAGES,
+                hasMore = false
+            )
+        }
+
+        val (hiddenItems, dismissedItems) = readFilterListsIo()
+        val dismissedKeys = dismissedItems.mapNotNull {
+            WatchProgressHelper.extractContentKey(it.detailUrl).takeIf { k -> k.isNotBlank() }
+        }.toSet()
+
+        val today = if (category.isNewRelease) HomeCategoryDateHelper.todayIso() else null
+        val fromDate = if (category.isNewRelease) HomeCategoryDateHelper.monthsAgoIso(category.newReleaseWindowMonths) else null
+        val origLang = if (category.isDomestic) "tr" else null
+        val watchRegion = if (category.isPlatformPopular) "TR" else null
+        val monetization = if (category.isPlatformPopular) "flatrate" else null
+        val useRelaxedVote = category in relaxedVoteThresholdCategories
+        val voteCountGte = if (useRelaxedVote) null else category.minVoteCount.takeIf { it > 0 }
+
+        val collected = ArrayList<ContentItem>(24)
+        val seenIds = HashSet<String>(existingIds.size + 32).apply { addAll(existingIds) }
+        val maxPagesToScan = if (category.isForeign) HOME_FOREIGN_MAX_BACKFILL_PAGES else 1
+        val targetMinItems = if (category.isForeign) 12 else 1
+
+        var currentPage = startPage
+        var pagesScanned = 0
+        var effectiveTotalPages = HOME_CATEGORY_MAX_PAGES
+        var lastError: String? = null
+
+        while (pagesScanned < maxPagesToScan && currentPage <= effectiveTotalPages && currentPage <= HOME_CATEGORY_MAX_PAGES) {
+            pagesScanned++
+            if (category.isSeries) {
+                val res = networkSemaphore.withPermit {
+                    tmdbClient.discoverTvShowsPage(
+                        watchRegion = watchRegion,
+                        withWatchMonetizationTypes = monetization,
+                        withOriginalLanguage = origLang,
+                        firstAirDateGte = fromDate,
+                        firstAirDateLte = today,
+                        voteCountGte = voteCountGte,
+                        page = currentPage,
+                        sortBy = "popularity.desc"
+                    )
+                }
+                val pageData = res.getOrNull()
+                if (pageData == null) {
+                    lastError = res.exceptionOrNull()?.message
+                    break
+                }
+                effectiveTotalPages = minOf(pageData.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                var rawResults = pageData.results
+
+                // Yerli yeni/platform kategorilerinde vote_count eşiği ilk sayfada çok dar gelirse gevşet
+                if (currentPage == 1 && category.isDomestic && voteCountGte != null && rawResults.size < 8) {
+                    val relaxedRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverTvShowsPage(
+                            watchRegion = watchRegion,
+                            withWatchMonetizationTypes = monetization,
+                            withOriginalLanguage = origLang,
+                            firstAirDateGte = fromDate,
+                            firstAirDateLte = today,
+                            voteCountGte = null,
+                            page = 1,
+                            sortBy = "popularity.desc"
+                        )
+                    }.getOrNull()
+                    if (relaxedRes != null && relaxedRes.results.size > rawResults.size) {
+                        relaxedVoteThresholdCategories.add(category)
+                        effectiveTotalPages = minOf(relaxedRes.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                        rawResults = relaxedRes.results
+                    }
+                }
+
+                for (tv in rawResults) {
+                    if (tv.name.isBlank() || tv.posterPath.isNullOrBlank()) continue
+                    if (category.isForeign && isTurkishTv(tv)) continue
+                    val item = tv.toHomeContentItem()
+                    if (!seenIds.add(item.id)) continue
+                    val contentKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+                    if (contentKey in dismissedKeys) continue
+                    if (HiddenContentHelper.isHidden(item, hiddenItems)) continue
+                    collected.add(item)
+                }
+            } else {
+                val res = networkSemaphore.withPermit {
+                    tmdbClient.discoverMoviesPage(
+                        watchRegion = watchRegion,
+                        withWatchMonetizationTypes = monetization,
+                        withOriginalLanguage = origLang,
+                        primaryReleaseDateGte = fromDate,
+                        primaryReleaseDateLte = today,
+                        voteCountGte = voteCountGte,
+                        page = currentPage,
+                        sortBy = "popularity.desc"
+                    )
+                }
+                val pageData = res.getOrNull()
+                if (pageData == null) {
+                    lastError = res.exceptionOrNull()?.message
+                    break
+                }
+                effectiveTotalPages = minOf(pageData.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                var rawResults = pageData.results
+
+                if (currentPage == 1 && category.isDomestic && voteCountGte != null && rawResults.size < 8) {
+                    val relaxedRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverMoviesPage(
+                            watchRegion = watchRegion,
+                            withWatchMonetizationTypes = monetization,
+                            withOriginalLanguage = origLang,
+                            primaryReleaseDateGte = fromDate,
+                            primaryReleaseDateLte = today,
+                            voteCountGte = null,
+                            page = 1,
+                            sortBy = "popularity.desc"
+                        )
+                    }.getOrNull()
+                    if (relaxedRes != null && relaxedRes.results.size > rawResults.size) {
+                        relaxedVoteThresholdCategories.add(category)
+                        effectiveTotalPages = minOf(relaxedRes.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                        rawResults = relaxedRes.results
+                    }
+                }
+
+                for (movie in rawResults) {
+                    if (movie.title.isBlank() || movie.posterPath.isNullOrBlank()) continue
+                    if (category.isForeign && isTurkishMovie(movie)) continue
+                    val item = movie.toHomeContentItem()
+                    if (!seenIds.add(item.id)) continue
+                    val contentKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+                    if (contentKey in dismissedKeys) continue
+                    if (HiddenContentHelper.isHidden(item, hiddenItems)) continue
+                    collected.add(item)
+                }
+            }
+
+            currentPage++
+            if (collected.size >= targetMinItems) break
+        }
+
+        val hasMore = currentPage <= effectiveTotalPages &&
+            currentPage <= HOME_CATEGORY_MAX_PAGES &&
+            (collected.isNotEmpty() || (category.isForeign && pagesScanned >= maxPagesToScan))
+
+        HomeCategoryPageFetchResult(
+            items = collected,
+            nextPageToLoad = currentPage,
+            totalPages = effectiveTotalPages,
+            hasMore = hasMore,
+            errorMessage = if (collected.isEmpty()) lastError else null
+        )
+    }
+
+    private suspend fun fetchPersonalizedPage(
+        category: HomeCategoryType,
+        pageToLoad: Int,
+        existingIds: Set<String>
+    ): HomeCategoryPageFetchResult {
+        if (pageToLoad > HOME_CATEGORY_MAX_PAGES) {
+            return HomeCategoryPageFetchResult(
+                items = emptyList(),
+                nextPageToLoad = pageToLoad,
+                totalPages = HOME_CATEGORY_MAX_PAGES,
+                hasMore = false
+            )
+        }
+
+        val isSeries = category.isSeries
+
+        // 1. Tüm SharedPreferences + Gson okumalarını Dispatchers.IO üzerinde gerçekleştir
+        val snapshot = withContext(Dispatchers.IO) {
+            UserSignalsSnapshot(
+                watchHistory = repository.getAllWatchProgress(),
+                favorites = repository.getFavoriteItems(),
+                savedItems = repository.getSavedItems(),
+                dismissed = repository.getDismissedRecommendations(),
+                hiddenItems = repository.getHiddenItems(),
+                favoriteAddedTs = repository.getFavoriteAddedTimestamps(),
+                savedAddedTs = repository.getSavedAddedTimestamps()
+            )
+        }
+
+        // 2. İlk profil hesaplaması (Dispatchers.Default)
+        var profile = RecommendationEngine.buildProfile(
+            watchHistory = snapshot.watchHistory,
+            favorites = snapshot.favorites,
+            savedItems = snapshot.savedItems,
+            dismissed = snapshot.dismissed,
+            hiddenItems = snapshot.hiddenItems,
+            favoriteAddedTs = snapshot.favoriteAddedTs,
+            savedAddedTs = snapshot.savedAddedTs,
+            seedEnrichments = seedEnrichmentCache.toMap()
+        )
+
+        // 3. En yüksek ağırlıklı EN FAZLA 3 tohum içerik için hafif TMDB detay önbellekleme
+        //    (Dizilerde son bölüm kontrolü de aynı max 3 kayıtla sınırlıdır; toplu istek atılmaz)
+        if (profile.hasPersonalSignals && pageToLoad == 1) {
+            val topSeeds = (if (isSeries) profile.topSeriesSeeds else profile.topMovieSeeds).take(3)
+            val targetsToEnrich = linkedMapOf<String, Pair<Boolean, Int>>()
+            topSeeds.forEach { seed ->
+                targetsToEnrich[seed.contentKey] = seed.isSeries to seed.tmdbId
+            }
+            if (isSeries) {
+                profile.recentWatchedSeriesTmdbIds.take(3).forEach { tvId ->
+                    val key = "tmdb://tv/$tvId"
+                    if (targetsToEnrich.size < 3) {
+                        targetsToEnrich.putIfAbsent(key, true to tvId)
+                    }
+                }
+            }
+            val missing = targetsToEnrich.entries.filter { (key, _) ->
+                !seedEnrichmentCache.containsKey(key)
+            }.take(3)
+
+            if (missing.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        missing.map { (key, ref) ->
+                            async {
+                                fetchAndCacheSeedEnrichment(key, ref.first, ref.second)
+                            }
+                        }.awaitAll()
+                    }
+                }
+                // Zenginleştirilmiş oyuncu/dil/sezon bilgisiyle profili yeniden hesapla
+                profile = RecommendationEngine.buildProfile(
+                    watchHistory = snapshot.watchHistory,
+                    favorites = snapshot.favorites,
+                    savedItems = snapshot.savedItems,
+                    dismissed = snapshot.dismissed,
+                    hiddenItems = snapshot.hiddenItems,
+                    favoriteAddedTs = snapshot.favoriteAddedTs,
+                    savedAddedTs = snapshot.savedAddedTs,
+                    seedEnrichments = seedEnrichmentCache.toMap()
+                )
+            }
+        }
+
+        // 4. Aday havuzu oluşturma (Dispatchers.IO, Semaphore(3) korumalı)
+        val candidates = ArrayList<RecommendationCandidate>(48)
+        var effectiveTotalPages = HOME_CATEGORY_MAX_PAGES
+
+        withContext(Dispatchers.IO) {
+            if (profile.hasPersonalSignals) {
+                val topSeeds = (if (isSeries) profile.topSeriesSeeds else profile.topMovieSeeds).take(3)
+                val topGenres = profile.topGenreIds(isSeries = isSeries, limit = 3)
+                val preferredLang = profile.preferredLanguageOrNull()
+
+                // Sayfa 1'de en güçlü 2-3 tohumdan TMDB /recommendations (bellekte 3 saat önbellekli)
+                if (pageToLoad == 1 && topSeeds.isNotEmpty()) {
+                    val recLists = coroutineScope {
+                        topSeeds.map { seed ->
+                            async {
+                                fetchCachedSeedRecommendations(seed)
+                            }
+                        }.awaitAll()
+                    }
+                    recLists.forEach { candidates.addAll(it) }
+                }
+
+                // Tür bazlı TMDB Discover (tüm sayfalar 1..10 için)
+                if (isSeries) {
+                    val discoverRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverTvShowsPage(
+                            genreIds = topGenres,
+                            withOriginalLanguage = if (pageToLoad <= 3) preferredLang else null,
+                            voteCountGte = if (preferredLang == "tr") 3 else 15,
+                            page = pageToLoad,
+                            sortBy = "popularity.desc"
+                        )
+                    }.getOrNull()
+                    if (discoverRes != null) {
+                        effectiveTotalPages = minOf(discoverRes.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                        discoverRes.results.forEach { tv ->
+                            if (tv.name.isNotBlank() && !tv.posterPath.isNullOrBlank()) {
+                                candidates.add(tv.toRecommendationCandidate())
+                            }
+                        }
+                    }
+                    // Tercih edilen dil dar geldiyse genel kaliteli dizilerle zenginleştir
+                    if (candidates.size < 14) {
+                        val fallbackRes = networkSemaphore.withPermit {
+                            tmdbClient.discoverTvShowsPage(
+                                genreIds = topGenres,
+                                voteCountGte = 20,
+                                page = pageToLoad,
+                                sortBy = "popularity.desc"
+                            )
+                        }.getOrNull()
+                        if (fallbackRes != null) {
+                            effectiveTotalPages = maxOf(
+                                effectiveTotalPages,
+                                minOf(fallbackRes.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                            )
+                            fallbackRes.results.forEach { tv ->
+                                if (tv.name.isNotBlank() && !tv.posterPath.isNullOrBlank()) {
+                                    candidates.add(tv.toRecommendationCandidate())
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val discoverRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverMoviesPage(
+                            genreIds = topGenres,
+                            withOriginalLanguage = if (pageToLoad <= 3) preferredLang else null,
+                            voteCountGte = if (preferredLang == "tr") 5 else 40,
+                            page = pageToLoad,
+                            sortBy = "popularity.desc"
+                        )
+                    }.getOrNull()
+                    if (discoverRes != null) {
+                        effectiveTotalPages = minOf(discoverRes.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                        discoverRes.results.forEach { m ->
+                            if (m.title.isNotBlank() && !m.posterPath.isNullOrBlank()) {
+                                candidates.add(m.toRecommendationCandidate())
+                            }
+                        }
+                    }
+                    // Oyuncu profili bonusu: ilk sayfada en yüksek puanlı 2 oyuncudan film keşfi
+                    val topActors = profile.topActorIds(limit = 2)
+                    if (pageToLoad == 1 && topActors.isNotEmpty()) {
+                        val actorRes = networkSemaphore.withPermit {
+                            tmdbClient.discoverMoviesPage(
+                                withCast = topActors,
+                                voteCountGte = 20,
+                                page = 1,
+                                sortBy = "popularity.desc"
+                            )
+                        }.getOrNull()
+                        actorRes?.results.orEmpty().forEach { m ->
+                            if (m.title.isNotBlank() && !m.posterPath.isNullOrBlank()) {
+                                candidates.add(m.toRecommendationCandidate(actorBoost = 1.05))
+                            }
+                        }
+                    }
+                    if (candidates.size < 14) {
+                        val fallbackRes = networkSemaphore.withPermit {
+                            tmdbClient.discoverMoviesPage(
+                                genreIds = topGenres,
+                                voteCountGte = 50,
+                                page = pageToLoad,
+                                sortBy = "popularity.desc"
+                            )
+                        }.getOrNull()
+                        if (fallbackRes != null) {
+                            effectiveTotalPages = maxOf(
+                                effectiveTotalPages,
+                                minOf(fallbackRes.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                            )
+                            fallbackRes.results.forEach { m ->
+                                if (m.title.isNotBlank() && !m.posterPath.isNullOrBlank()) {
+                                    candidates.add(m.toRecommendationCandidate())
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Soğuk başlangıç (henüz geçmiş/favori/kayıtlı yok): popüler ve yüksek puanlı kaliteli başlangıç tohumu
+                if (isSeries) {
+                    val starter = networkSemaphore.withPermit {
+                        tmdbClient.discoverTvShowsPage(
+                            voteCountGte = 40,
+                            voteAverageGte = 7.0,
+                            page = pageToLoad,
+                            sortBy = "popularity.desc"
+                        )
+                    }.getOrNull()
+                    if (starter != null) {
+                        effectiveTotalPages = minOf(starter.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                        starter.results.forEach { tv ->
+                            if (tv.name.isNotBlank() && !tv.posterPath.isNullOrBlank()) {
+                                candidates.add(tv.toRecommendationCandidate())
+                            }
+                        }
+                    }
+                } else {
+                    val starter = networkSemaphore.withPermit {
+                        tmdbClient.discoverMoviesPage(
+                            voteCountGte = 150,
+                            voteAverageGte = 7.0,
+                            page = pageToLoad,
+                            sortBy = "popularity.desc"
+                        )
+                    }.getOrNull()
+                    if (starter != null) {
+                        effectiveTotalPages = minOf(starter.totalPages.coerceAtLeast(1), HOME_CATEGORY_MAX_PAGES)
+                        starter.results.forEach { m ->
+                            if (m.title.isNotBlank() && !m.posterPath.isNullOrBlank()) {
+                                candidates.add(m.toRecommendationCandidate())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Yerel puanlama + sıralama + mevcut ID elemesi (Dispatchers.Default)
+        val ranked = RecommendationEngine.rankCandidates(
+            candidates = candidates,
+            profile = profile,
+            hiddenItems = snapshot.hiddenItems,
+            dismissedItems = snapshot.dismissed,
+            limit = if (pageToLoad == 1) 28 else 22
+        ).filter { it.id !in existingIds }
+
+        val nextPage = pageToLoad + 1
+        return HomeCategoryPageFetchResult(
+            items = ranked,
+            nextPageToLoad = nextPage,
+            totalPages = effectiveTotalPages,
+            hasMore = nextPage <= effectiveTotalPages && nextPage <= HOME_CATEGORY_MAX_PAGES && ranked.isNotEmpty()
+        )
+    }
+
+    private suspend fun fetchAndCacheSeedEnrichment(
+        contentKey: String,
+        isSeries: Boolean,
+        tmdbId: Int
+    ) {
+        if (tmdbId <= 0 || seedEnrichmentCache.containsKey(contentKey)) return
+        if (isSeries) {
+            val detail = networkSemaphore.withPermit {
+                tmdbClient.getTvDetails(tmdbId)
+            }.getOrNull() ?: return
+            val validSeasons = detail.seasons.orEmpty().filter { it.seasonNumber > 0 }
+            val lastSeason = validSeasons.maxByOrNull { it.seasonNumber }
+            seedEnrichmentCache[contentKey] = SeedEnrichment(
+                contentKey = contentKey,
+                tmdbId = tmdbId,
+                isSeries = true,
+                genreIds = detail.genres.orEmpty().map { it.id },
+                actorIds = detail.credits?.cast.orEmpty().take(6).map { it.id }.filter { it > 0 },
+                originalLanguage = detail.originalLanguage.orEmpty(),
+                releaseYear = RecommendationEngine.extractYearInt(detail.releaseYear),
+                lastSeasonNumber = lastSeason?.seasonNumber,
+                lastSeasonEpisodeCount = lastSeason?.episodeCount,
+                totalEpisodes = detail.numberOfEpisodes
+            )
+        } else {
+            val detail = networkSemaphore.withPermit {
+                tmdbClient.getMovieDetails(tmdbId)
+            }.getOrNull() ?: return
+            seedEnrichmentCache[contentKey] = SeedEnrichment(
+                contentKey = contentKey,
+                tmdbId = tmdbId,
+                isSeries = false,
+                genreIds = detail.genres.orEmpty().map { it.id },
+                actorIds = detail.credits?.cast.orEmpty().take(6).map { it.id }.filter { it > 0 },
+                originalLanguage = detail.originalLanguage.orEmpty(),
+                releaseYear = RecommendationEngine.extractYearInt(detail.releaseYear)
+            )
+        }
+    }
+
+    private suspend fun fetchCachedSeedRecommendations(seed: WeightedSeed): List<RecommendationCandidate> {
+        val cacheKey = "${if (seed.isSeries) "tv" else "movie"}:${seed.tmdbId}"
+        val now = System.currentTimeMillis()
+        seedRecommendationsCache[cacheKey]?.let { cached ->
+            if ((now - cached.loadedAtMs) < HOME_CATEGORY_CACHE_TTL_MS) {
+                return cached.candidates.map { it.copy(seedAffinityWeight = seed.weight) }
+            }
+        }
+        val fetched = if (seed.isSeries) {
+            networkSemaphore.withPermit {
+                tmdbClient.getTvRecommendations(seed.tmdbId, page = 1)
+            }.getOrDefault(emptyList())
+                .filter { it.name.isNotBlank() && !it.posterPath.isNullOrBlank() }
+                .take(15)
+                .map { it.toRecommendationCandidate(seedWeight = seed.weight) }
+        } else {
+            networkSemaphore.withPermit {
+                tmdbClient.getMovieRecommendations(seed.tmdbId, page = 1)
+            }.getOrDefault(emptyList())
+                .filter { it.title.isNotBlank() && !it.posterPath.isNullOrBlank() }
+                .take(15)
+                .map { it.toRecommendationCandidate(seedWeight = seed.weight) }
+        }
+        if (fetched.isNotEmpty()) {
+            seedRecommendationsCache[cacheKey] = CachedSeedRecs(now, fetched)
+        }
+        return fetched
+    }
+
+    private fun readFilterListsIo(): Pair<List<ContentItem>, List<DismissedItem>> {
+        return repository.getHiddenItems() to repository.getDismissedRecommendations()
+    }
+
+    private data class UserSignalsSnapshot(
+        val watchHistory: List<WatchProgress>,
+        val favorites: List<ContentItem>,
+        val savedItems: List<ContentItem>,
+        val dismissed: List<DismissedItem>,
+        val hiddenItems: List<ContentItem>,
+        val favoriteAddedTs: Map<String, Long>,
+        val savedAddedTs: Map<String, Long>
+    )
+
+    companion object {
+        private fun isTurkishMovie(m: TmdbMovie): Boolean {
+            if (m.originalLanguage.equals("tr", ignoreCase = true)) return true
+            if (m.originCountry.orEmpty().any { it.equals("TR", ignoreCase = true) }) return true
+            return false
+        }
+
+        private fun isTurkishTv(tv: TmdbTvShow): Boolean {
+            if (tv.originalLanguage.equals("tr", ignoreCase = true)) return true
+            if (tv.originCountry.orEmpty().any { it.equals("TR", ignoreCase = true) }) return true
+            return false
+        }
+
+        fun TmdbMovie.toHomeContentItem(): ContentItem {
+            val encodedTitle = URLEncoder.encode(title, "UTF-8")
+            val primaryGenre = DiscoveryCatalogs.resolveGenreName(genreIds, isMovie = true)
+            return ContentItem(
+                id = "tmdb_movie_$id",
+                title = title,
+                posterUrl = fullPosterUrl,
+                detailUrl = "tmdb://movie/$id?title=$encodedTitle",
+                category = primaryGenre,
+                providerName = "TMDb",
+                year = releaseYear,
+                rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
+                genreIds = genreIds
+            )
+        }
+
+        fun TmdbTvShow.toHomeContentItem(): ContentItem {
+            val encodedTitle = URLEncoder.encode(name, "UTF-8")
+            val primaryGenre = DiscoveryCatalogs.resolveGenreName(genreIds, isMovie = false)
+            return ContentItem(
+                id = "tmdb_tv_$id",
+                title = name,
+                posterUrl = fullPosterUrl,
+                detailUrl = "tmdb://tv/$id?title=$encodedTitle",
+                category = primaryGenre,
+                providerName = "TMDb",
+                year = releaseYear,
+                rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
+                genreIds = genreIds
+            )
+        }
+
+        private fun TmdbMovie.toRecommendationCandidate(
+            seedWeight: Double = 0.0,
+            actorBoost: Double = 0.0
+        ): RecommendationCandidate = RecommendationCandidate(
+            item = toHomeContentItem(),
+            tmdbId = id,
+            isSeries = false,
+            genreIds = genreIds.orEmpty(),
+            originalLanguage = originalLanguage.orEmpty(),
+            originCountry = originCountry.orEmpty(),
+            releaseYear = RecommendationEngine.extractYearInt(releaseYear),
+            voteAverage = voteAverage,
+            voteCount = voteCount,
+            popularity = popularity,
+            seedAffinityWeight = seedWeight,
+            actorAffinityBoost = actorBoost
+        )
+
+        private fun TmdbTvShow.toRecommendationCandidate(
+            seedWeight: Double = 0.0,
+            actorBoost: Double = 0.0
+        ): RecommendationCandidate = RecommendationCandidate(
+            item = toHomeContentItem(),
+            tmdbId = id,
+            isSeries = true,
+            genreIds = genreIds.orEmpty(),
+            originalLanguage = originalLanguage.orEmpty(),
+            originCountry = originCountry.orEmpty(),
+            releaseYear = RecommendationEngine.extractYearInt(releaseYear),
+            voteAverage = voteAverage,
+            voteCount = voteCount,
+            popularity = popularity,
+            seedAffinityWeight = seedWeight,
+            actorAffinityBoost = actorBoost
+        )
+    }
+}

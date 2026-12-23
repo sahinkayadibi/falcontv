@@ -1,0 +1,868 @@
+package com.example.falcontv.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Mail
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.falcontv.BuildConfig
+import com.example.falcontv.R
+import com.example.falcontv.data.model.AccountAuthMethod
+import com.example.falcontv.data.model.AccountSheetTab
+import com.example.falcontv.data.model.AppLanguage
+import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.model.AppSettings
+import com.example.falcontv.data.model.AppThemeMode
+import com.example.falcontv.data.model.AudioLanguagePreference
+import com.example.falcontv.data.model.MyListSection
+import com.example.falcontv.data.model.PairedDevice
+import com.example.falcontv.data.model.PlaybackSettings
+import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.SourceSelectionMode
+import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.SubtitleStyleDefaults
+import com.example.falcontv.data.model.UserAccount
+import com.example.falcontv.data.model.VideoQualityPreference
+import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.data.update.AppUpdateState
+import com.example.falcontv.ui.theme.LocalFalconStrings
+import kotlin.math.roundToInt
+
+private data class SettingsRowModel(
+    val id: String,
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String? = null,
+    val badgeText: String? = null,
+    val isDestructive: Boolean = false,
+    val onClick: () -> Unit
+)
+
+private data class SettingsCategoryModel(
+    val id: String,
+    val icon: ImageVector,
+    val title: String,
+    val badgeText: String? = null,
+    val rows: List<SettingsRowModel>,
+    val pairedDevicesPreview: List<PairedDevice> = emptyList(),
+    val onPairedDeviceClick: (() -> Unit)? = null
+)
+
+@Composable
+fun SettingsTabContent(
+    userAccount: UserAccount,
+    pairedDevices: List<PairedDevice>,
+    playbackSettings: PlaybackSettings,
+    appSettings: AppSettings,
+    appUpdateState: AppUpdateState,
+    activeProvider: SiteProvider?,
+    userM3uPlaylistsCount: Int,
+    savedCount: Int,
+    favoritesCount: Int,
+    downloadsCount: Int,
+    hiddenCount: Int,
+    searchQuery: String,
+    onOpenAccountDialog: (AccountSheetTab) -> Unit,
+    onSignOutAccount: () -> Unit,
+    onOpenPlaybackSettings: (String) -> Unit,
+    onOpenProviderManager: () -> Unit,
+    onOpenSourceDialog: () -> Unit,
+    onOpenM3uManager: () -> Unit,
+    onOpenMyListSection: (MyListSection) -> Unit,
+    onOpenAppSettings: (String) -> Unit,
+    contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onItemFocused: (FocusRequester) -> Unit = {},
+    onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
+    onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null,
+    onMoveUpToTopBar: (() -> Boolean)? = null,
+    onMoveLeftToSideRail: (() -> Boolean)? = null
+) {
+    val strings = LocalFalconStrings.current
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val listState = rememberLazyListState()
+    var lastFocusedRowRequester by remember { mutableStateOf<FocusRequester?>(null) }
+
+    val categories = remember(
+        strings,
+        userAccount,
+        pairedDevices,
+        playbackSettings,
+        appSettings,
+        appUpdateState,
+        activeProvider,
+        userM3uPlaylistsCount,
+        savedCount,
+        favoritesCount,
+        downloadsCount,
+        hiddenCount
+    ) {
+        val accountRows = buildList {
+            add(
+                SettingsRowModel(
+                    id = "account_email",
+                    icon = Icons.Default.Mail,
+                    title = strings.signInWithEmail,
+                    subtitle = if (userAccount.authMethod == AccountAuthMethod.EMAIL && userAccount.isSignedIn) {
+                        userAccount.email.ifBlank { userAccount.displayName }
+                    } else {
+                        "Hesabınızı cihazlar arasında eşitleyin"
+                    },
+                    badgeText = if (userAccount.authMethod == AccountAuthMethod.EMAIL && userAccount.isSignedIn) "Bağlı" else null,
+                    onClick = { onOpenAccountDialog(AccountSheetTab.EMAIL) }
+                )
+            )
+            add(
+                SettingsRowModel(
+                    id = "account_pairing",
+                    icon = Icons.Default.QrCode2,
+                    title = strings.signInWithPairingCode,
+                    subtitle = "TV veya mobil cihazınızı hızlıca bağlayın",
+                    badgeText = if (userAccount.authMethod == AccountAuthMethod.PAIRING_CODE && userAccount.isSignedIn) {
+                        userAccount.pairingCode.ifBlank { "Bağlı" }
+                    } else {
+                        null
+                    },
+                    onClick = { onOpenAccountDialog(AccountSheetTab.PAIRING_CODE) }
+                )
+            )
+            add(
+                SettingsRowModel(
+                    id = "account_devices",
+                    icon = Icons.Default.Devices,
+                    title = strings.pairedDevices,
+                    subtitle = "Senkronize edilmiş telefon ve TV cihazları",
+                    badgeText = "${pairedDevices.size}",
+                    onClick = { onOpenAccountDialog(AccountSheetTab.PAIRED_DEVICES) }
+                )
+            )
+            if (userAccount.isSignedIn) {
+                add(
+                    SettingsRowModel(
+                        id = "account_signout",
+                        icon = Icons.AutoMirrored.Filled.Logout,
+                        title = strings.signOut,
+                        subtitle = userAccount.displayName.ifBlank { null },
+                        isDestructive = true,
+                        onClick = onSignOutAccount
+                    )
+                )
+            }
+        }
+
+        val playbackRows = listOf(
+            SettingsRowModel(
+                id = "playback_source",
+                icon = Icons.Default.Link,
+                title = strings.sourceSelection,
+                subtitle = "Video akışı açılış kaynağını seçin",
+                badgeText = if (playbackSettings.sourceSelectionMode == SourceSelectionMode.AUTOMATIC) {
+                    strings.automatic
+                } else {
+                    "Son bağlantı"
+                },
+                onClick = { onOpenPlaybackSettings("source") }
+            ),
+            SettingsRowModel(
+                id = "playback_next",
+                icon = Icons.Default.SkipNext,
+                title = strings.upNext,
+                subtitle = "Bölüm bitince sıradaki bölüme geç",
+                badgeText = if (playbackSettings.autoPlayNextEpisode) "Açık" else "Kapalı",
+                onClick = { onOpenPlaybackSettings("next") }
+            ),
+            SettingsRowModel(
+                id = "playback_skip",
+                icon = Icons.Default.FastForward,
+                title = strings.skipIntrosCredits,
+                subtitle = "Giriş, özet ve jenerikleri atla",
+                badgeText = if (playbackSettings.skipIntrosAndCredits) "Açık" else "Kapalı",
+                onClick = { onOpenPlaybackSettings("skip") }
+            ),
+            SettingsRowModel(
+                id = "playback_video",
+                icon = Icons.Default.HighQuality,
+                title = strings.video,
+                subtitle = "Varsayılan video çözünürlüğü tercihi",
+                badgeText = when (playbackSettings.videoQuality) {
+                    VideoQualityPreference.AUTO -> strings.automatic
+                    VideoQualityPreference.HIGHEST -> "Yüksek"
+                    VideoQualityPreference.LOW -> strings.lowQuality
+                },
+                onClick = { onOpenPlaybackSettings("video") }
+            ),
+            SettingsRowModel(
+                id = "playback_audio",
+                icon = Icons.Default.Audiotrack,
+                title = strings.audio,
+                subtitle = "Tercih edilen ses parçası dili",
+                badgeText = if (playbackSettings.preferredAudioLanguage == AudioLanguagePreference.TURKISH) {
+                    strings.turkish
+                } else {
+                    strings.original
+                },
+                onClick = { onOpenPlaybackSettings("audio") }
+            ),
+            SettingsRowModel(
+                id = "playback_subtitle",
+                icon = Icons.Default.Subtitles,
+                title = strings.subtitle,
+                subtitle = "Varsayılan altyazı dili",
+                badgeText = if (playbackSettings.preferredSubtitleLanguage == SubtitleLanguagePreference.TURKISH) {
+                    strings.turkish
+                } else {
+                    strings.original
+                },
+                onClick = { onOpenPlaybackSettings("subtitle") }
+            ),
+            SettingsRowModel(
+                id = "playback_ext_sub",
+                icon = Icons.Default.ClosedCaption,
+                title = strings.externalSubtitle,
+                subtitle = "Harici altyazı boyutu, rengi ve arka planı",
+                badgeText = "%${(playbackSettings.subtitleTextSizeScale * 100f).roundToInt()} • ${SubtitleStyleDefaults.colorNameTr(playbackSettings.subtitleTextColorHex)}",
+                onClick = { onOpenPlaybackSettings("external_subtitle") }
+            )
+        )
+
+        val sourceRows = listOf(
+            SettingsRowModel(
+                id = "source_providers",
+                icon = Icons.Default.Extension,
+                title = strings.siteSources,
+                subtitle = "Site sağlayıcılarını yönetin, aktif edin veya domain güncelleyin",
+                badgeText = activeProvider?.name ?: "Tümü",
+                onClick = onOpenProviderManager
+            ),
+            SettingsRowModel(
+                id = "source_entry",
+                icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                title = strings.contentEntry,
+                subtitle = "Harici depo, kaynak veya doğrudan içerik adresi ekleyin",
+                onClick = onOpenSourceDialog
+            ),
+            SettingsRowModel(
+                id = "source_m3u",
+                icon = Icons.Default.LiveTv,
+                title = "Kişisel M3U / Canlı TV Listeleri",
+                subtitle = "IPTV M3U/M3U8 yayın listelerini ekleyin veya yenileyin",
+                badgeText = if (userM3uPlaylistsCount > 0) "$userM3uPlaylistsCount liste" else null,
+                onClick = onOpenM3uManager
+            )
+        )
+
+        val myListRows = listOf(
+            SettingsRowModel(
+                id = "mylist_saved",
+                icon = Icons.Default.BookmarkBorder,
+                title = strings.savedItems,
+                subtitle = "Daha sonra izlemek için kaydettiğiniz içerikler",
+                badgeText = "$savedCount",
+                onClick = { onOpenMyListSection(MyListSection.SAVED) }
+            ),
+            SettingsRowModel(
+                id = "mylist_favorites",
+                icon = Icons.Default.FavoriteBorder,
+                title = strings.favorites,
+                subtitle = "Beğendiğiniz film, dizi ve canlı TV kanalları",
+                badgeText = "$favoritesCount",
+                onClick = { onOpenMyListSection(MyListSection.FAVORITES) }
+            ),
+            SettingsRowModel(
+                id = "mylist_downloads",
+                icon = Icons.Default.FileDownload,
+                title = strings.downloads,
+                subtitle = "Cihaza kaydedilmiş çevrimdışı içerikler",
+                badgeText = "$downloadsCount",
+                onClick = { onOpenMyListSection(MyListSection.DOWNLOADS) }
+            ),
+            SettingsRowModel(
+                id = "mylist_hidden",
+                icon = Icons.Default.VisibilityOff,
+                title = strings.hiddenItems,
+                subtitle = "Gizlediğiniz içerikleri görüntüleyin veya tekrar görünür yapın",
+                badgeText = "$hiddenCount",
+                onClick = { onOpenMyListSection(MyListSection.HIDDEN) }
+            )
+        )
+
+        val systemRows = listOf(
+            SettingsRowModel(
+                id = "app_theme",
+                icon = Icons.Default.Palette,
+                title = strings.theme,
+                subtitle = "Uygulama görünüm temasını seçin",
+                badgeText = when (appSettings.themeMode) {
+                    AppThemeMode.DARK -> "Koyu"
+                    AppThemeMode.AMOLED -> "AMOLED"
+                    AppThemeMode.LIGHT -> "Açık"
+                    AppThemeMode.SYSTEM -> "Sistem"
+                },
+                onClick = { onOpenAppSettings("theme") }
+            ),
+            SettingsRowModel(
+                id = "app_language",
+                icon = Icons.Default.Language,
+                title = strings.appLanguage,
+                subtitle = "Arayüz dilini belirleyin",
+                badgeText = when (appSettings.language) {
+                    AppLanguage.TURKISH -> "TR"
+                    AppLanguage.ENGLISH -> "EN"
+                    AppLanguage.SYSTEM -> "Sistem"
+                },
+                onClick = { onOpenAppSettings("language") }
+            ),
+            SettingsRowModel(
+                id = "app_orientation",
+                icon = Icons.Default.ScreenRotation,
+                title = strings.screenOrientation,
+                subtitle = strings.screenOrientationDesc,
+                badgeText = when (appSettings.orientationMode) {
+                    AppOrientationMode.PORTRAIT -> strings.orientationPortrait
+                    AppOrientationMode.LANDSCAPE -> strings.orientationLandscape
+                    AppOrientationMode.AUTO -> strings.orientationAuto
+                },
+                onClick = { onOpenAppSettings("orientation") }
+            ),
+            SettingsRowModel(
+                id = "app_splash",
+                icon = Icons.Default.AutoAwesome,
+                title = strings.splashAnimation,
+                subtitle = strings.splashAnimationDesc,
+                badgeText = if (appSettings.showSplashAnimation) strings.enabledLabel else strings.disabledLabel,
+                onClick = { onOpenAppSettings("splash") }
+            ),
+            SettingsRowModel(
+                id = "app_ai_healing",
+                icon = Icons.Default.SmartToy,
+                title = "AI Kaynak Onarma (Gemini)",
+                subtitle = "Bozulan site kurallarını Gemini API anahtarınızla onarın",
+                onClick = { onOpenAppSettings("ai_healing") }
+            ),
+            SettingsRowModel(
+                id = "app_update",
+                icon = Icons.Default.SystemUpdate,
+                title = strings.appUpdate,
+                subtitle = "Uygulama içi güncelleme denetimi ve kaynak ayarları",
+                badgeText = when (appUpdateState) {
+                    is AppUpdateState.Available,
+                    is AppUpdateState.ReadyToInstall -> "Yeni!"
+                    is AppUpdateState.Downloading -> "İniyor..."
+                    else -> "v${BuildConfig.VERSION_NAME}"
+                },
+                onClick = { onOpenAppSettings("update") }
+            )
+        )
+
+        listOf(
+            SettingsCategoryModel(
+                id = "cat_account",
+                icon = Icons.Default.AccountCircle,
+                title = "Hesap & Senkronizasyon",
+                badgeText = if (userAccount.isSignedIn) userAccount.displayName.take(18) else strings.signedOut,
+                rows = accountRows,
+                pairedDevicesPreview = pairedDevices,
+                onPairedDeviceClick = { onOpenAccountDialog(AccountSheetTab.PAIRED_DEVICES) }
+            ),
+            SettingsCategoryModel(
+                id = "cat_playback",
+                icon = Icons.Default.PlayCircle,
+                title = "Oynatma Ayarları",
+                rows = playbackRows
+            ),
+            SettingsCategoryModel(
+                id = "cat_sources",
+                icon = Icons.Default.Extension,
+                title = "Kaynak Yönetimi",
+                badgeText = activeProvider?.name ?: "Tüm Kaynaklar",
+                rows = sourceRows
+            ),
+            SettingsCategoryModel(
+                id = "cat_mylist",
+                icon = Icons.Default.Bookmark,
+                title = "Listem & Gizlenen İçerikler",
+                badgeText = "${savedCount + favoritesCount + downloadsCount}",
+                rows = myListRows
+            ),
+            SettingsCategoryModel(
+                id = "cat_system",
+                icon = Icons.Default.Settings,
+                title = "Görünüm, Sistem & Güncelleme",
+                badgeText = "v${BuildConfig.VERSION_NAME}",
+                rows = systemRows
+            )
+        )
+    }
+
+    val normSearch = remember(searchQuery) { ProviderContentMatcher.normalizeForFilter(searchQuery) }
+    val filteredCategories = remember(categories, normSearch) {
+        if (normSearch.isBlank()) {
+            categories
+        } else {
+            categories.mapNotNull { category ->
+                val catMatches = ProviderContentMatcher.normalizeForFilter(category.title).contains(normSearch)
+                val matchingRows = if (catMatches) {
+                    category.rows
+                } else {
+                    category.rows.filter { row ->
+                        ProviderContentMatcher.normalizeForFilter(row.title).contains(normSearch) ||
+                            ProviderContentMatcher.normalizeForFilter(row.subtitle.orEmpty()).contains(normSearch)
+                    }
+                }
+                if (matchingRows.isEmpty()) null else category.copy(rows = matchingRows)
+            }
+        }
+    }
+
+    val firstRowId = filteredCategories.firstOrNull()?.rows?.firstOrNull()?.id
+
+    val focusTopAction by rememberUpdatedState(newValue = {
+        contentEntryFocusRequester.safeRequestFocus()
+    })
+    val restoreFocusAction by rememberUpdatedState(newValue = {
+        val restored = lastFocusedRowRequester?.safeRequestFocus() == true
+        if (restored) true else contentEntryFocusRequester.safeRequestFocus()
+    })
+
+    LaunchedEffect(Unit) {
+        onRegisterRestoreFocusTop?.invoke { focusTopAction() }
+        onRegisterRestoreFocus?.invoke { restoreFocusAction() }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = if (isTv) 20.dp else 16.dp,
+            end = if (isTv) 20.dp else 16.dp,
+            top = 12.dp,
+            bottom = 28.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Marka & Profil Üst Başlık Kartı
+        item(key = "settings_header_banner") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        contentDescription = "Falcon TV Logo",
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "FALCON",
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.settings,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontSize = 18.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (userAccount.isSignedIn) {
+                                "${userAccount.displayName} • v${BuildConfig.VERSION_NAME}"
+                            } else {
+                                "${strings.signedOut} • v${BuildConfig.VERSION_NAME}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filteredCategories.isEmpty()) {
+            item(key = "settings_empty_search") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "\"${searchQuery.trim()}\" için ayar bulunamadı.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            filteredCategories.forEach { category ->
+                item(key = category.id) {
+                    SettingsCategoryCard(
+                        category = category,
+                        firstRowId = firstRowId,
+                        contentEntryFocusRequester = contentEntryFocusRequester,
+                        isTv = isTv,
+                        onRowFocused = { requester ->
+                            lastFocusedRowRequester = requester
+                            onItemFocused(requester)
+                        },
+                        onMoveUpToTopBar = onMoveUpToTopBar,
+                        onMoveLeftToSideRail = onMoveLeftToSideRail
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryCard(
+    category: SettingsCategoryModel,
+    firstRowId: String?,
+    contentEntryFocusRequester: FocusRequester,
+    isTv: Boolean,
+    onRowFocused: (FocusRequester) -> Unit,
+    onMoveUpToTopBar: (() -> Boolean)?,
+    onMoveLeftToSideRail: (() -> Boolean)?
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF16161C),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Kategori Başlığı
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = category.icon,
+                        contentDescription = category.title,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = category.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!category.badgeText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = category.badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+
+            // Kategori Satırları
+            category.rows.forEach { row ->
+                val isFirstRow = row.id == firstRowId
+                val rowRequester = if (isFirstRow) {
+                    contentEntryFocusRequester
+                } else {
+                    remember(row.id) { FocusRequester() }
+                }
+
+                SettingsActionRow(
+                    row = row,
+                    focusRequester = rowRequester,
+                    isFirstRow = isFirstRow,
+                    isTv = isTv,
+                    onFocused = { onRowFocused(rowRequester) },
+                    onMoveUpToTopBar = onMoveUpToTopBar,
+                    onMoveLeftToSideRail = onMoveLeftToSideRail
+                )
+
+                // Eşleşmiş cihazlar önizlemesi (Account kategorisi)
+                if (row.id == "account_devices" && category.pairedDevicesPreview.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        category.pairedDevicesPreview.forEach { device ->
+                            val deviceRequester = remember(device.id) { FocusRequester() }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(deviceRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f)
+                                    .onFocusChanged { if (it.isFocused) onRowFocused(deviceRequester) }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { category.onPairedDeviceClick?.invoke() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (device.deviceType.contains("TV", ignoreCase = true)) {
+                                            Icons.Default.Tv
+                                        } else {
+                                            Icons.Default.PhoneAndroid
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = device.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (device.isCurrentDevice) {
+                                        Text(
+                                            text = "Bu Cihaz",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    row: SettingsRowModel,
+    focusRequester: FocusRequester,
+    isFirstRow: Boolean,
+    isTv: Boolean,
+    onFocused: () -> Unit,
+    onMoveUpToTopBar: (() -> Boolean)?,
+    onMoveLeftToSideRail: (() -> Boolean)?
+) {
+    Surface(
+        shape = RoundedCornerShape(13.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(13.dp),
+                borderColor = Color.White,
+                borderWidth = 2.dp,
+                scaleOnFocus = 1.015f
+            )
+            .onFocusChanged { if (it.isFocused) onFocused() }
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown) {
+                    when (ev.key) {
+                        Key.DirectionUp -> if (isTv && isFirstRow) onMoveUpToTopBar?.invoke() ?: false else false
+                        Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+            .clip(RoundedCornerShape(13.dp))
+            .clickable { row.onClick() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = row.icon,
+                contentDescription = row.title,
+                tint = if (row.isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = row.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (row.isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!row.subtitle.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = row.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (!row.badgeText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = row.badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
