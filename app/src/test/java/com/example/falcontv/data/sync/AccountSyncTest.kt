@@ -550,5 +550,148 @@ class AccountSyncTest {
         assertEquals("user@example.com", decrypted.sharedAccountEmail)
         assertNotNull(SyncCrypto.decodeKeyBase64(decrypted.sharedSecretKeyBase64))
     }
+
+    @Test
+    fun syncMerger_freshInstallDefaultsNeverOverwriteCloudSubtitleSettings() {
+        val cloudCustomSubtitles = com.example.falcontv.data.model.PlaybackSettings(
+            preferredSubtitleLanguage = com.example.falcontv.data.model.SubtitleLanguagePreference.ORIGINAL,
+            subtitleTextSizeScale = 1.60f,
+            subtitleBold = true,
+            subtitleTextColorHex = 0xFFFFEB3BL,
+            subtitleBackgroundStyle = com.example.falcontv.data.model.SubtitleBackgroundStyle.SOLID_BLACK,
+            subtitleEdgeStyle = com.example.falcontv.data.model.SubtitleEdgeStyle.OUTLINE
+        )
+
+        // Fresh install: updatedAt == 0L, playbackSettingsUpdatedAt == 0L, default PlaybackSettings
+        val freshLocal = SyncSnapshot(
+            deviceId = "dev_new_stable",
+            deviceName = "Amazon AFTMM",
+            deviceType = "Fire TV",
+            updatedAt = 0L,
+            playbackSettings = com.example.falcontv.data.model.PlaybackSettings(),
+            playbackSettingsUpdatedAt = 0L
+        )
+        // Legacy cloud record: playbackSettingsUpdatedAt == 0L, customized subtitles
+        val legacyCloud = SyncSnapshot(
+            deviceId = "dev_old_uuid",
+            deviceName = "Amazon AFTMM",
+            deviceType = "Fire TV",
+            updatedAt = 9_000L,
+            playbackSettings = cloudCustomSubtitles,
+            playbackSettingsUpdatedAt = 0L
+        )
+
+        val merged = SyncMerger.merge(
+            local = freshLocal,
+            remote = legacyCloud,
+            localDeviceId = "dev_new_stable",
+            retiredLocalDeviceIds = setOf("dev_old_uuid")
+        )
+
+        assertEquals(cloudCustomSubtitles.normalized(), merged.playbackSettings?.normalized())
+        assertTrue(merged.playbackSettingsUpdatedAt > 0L)
+    }
+
+    @Test
+    fun syncMerger_newerPlaybackSettingsTimestampAlwaysWinsRegardlessOfGeneralUpdatedAt() {
+        val localUpdatedSubtitles = com.example.falcontv.data.model.PlaybackSettings(
+            subtitleTextSizeScale = 1.75f,
+            subtitleTextColorHex = 0xFF80D8FFL,
+            subtitleBold = true
+        )
+        val olderCloudSubtitles = com.example.falcontv.data.model.PlaybackSettings(
+            subtitleTextSizeScale = 0.85f
+        )
+
+        val local = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 5_000L,
+            playbackSettings = localUpdatedSubtitles,
+            playbackSettingsUpdatedAt = 20_000L
+        )
+        val remote = SyncSnapshot(
+            deviceId = "dev_tv",
+            updatedAt = 50_000L, // Other data (e.g. favorites) updated more recently on TV
+            playbackSettings = olderCloudSubtitles,
+            playbackSettingsUpdatedAt = 10_000L
+        )
+
+        val merged = SyncMerger.merge(local = local, remote = remote, localDeviceId = "dev_phone")
+        assertEquals(localUpdatedSubtitles.normalized(), merged.playbackSettings?.normalized())
+        assertEquals(20_000L, merged.playbackSettingsUpdatedAt)
+    }
+
+    @Test
+    fun syncMerger_deduplicatesPairedDevicesByRetiredIdAndNormalizedModelName() {
+        val local = SyncSnapshot(
+            deviceId = "dev_stable_firetv",
+            deviceName = "Amazon AFTMM",
+            deviceType = "Fire TV",
+            pairedDevices = listOf(
+                PairedDevice(
+                    id = "dev_stable_firetv",
+                    name = "Amazon AFTMM",
+                    deviceType = "Fire TV",
+                    isCurrentDevice = true,
+                    lastSyncedAt = 15_000L
+                )
+            )
+        )
+        val remote = SyncSnapshot(
+            deviceId = "dev_phone_new",
+            deviceName = "Samsung SM-S918B",
+            deviceType = "Android",
+            pairedDevices = listOf(
+                // Old retired UUID for the exact same Fire TV
+                PairedDevice(
+                    id = "dev_old_random_uuid",
+                    name = "Amazon AFTMM",
+                    deviceType = "Fire TV",
+                    isCurrentDevice = false,
+                    lastSyncedAt = 12_000L
+                ),
+                // Another duplicate Fire TV entry with slightly different casing
+                PairedDevice(
+                    id = "dev_other_duplicate_tv",
+                    name = "amazon  aftmm",
+                    deviceType = "Fire TV",
+                    isCurrentDevice = false,
+                    lastSyncedAt = 10_000L
+                ),
+                // Two duplicate entries for the same phone model (keep newest)
+                PairedDevice(
+                    id = "dev_phone_old",
+                    name = "Samsung SM-S918B",
+                    deviceType = "Android",
+                    lastSyncedAt = 8_000L
+                ),
+                PairedDevice(
+                    id = "dev_phone_new",
+                    name = "Samsung SM-S918B",
+                    deviceType = "Android",
+                    lastSyncedAt = 18_000L,
+                    lastHost = "192.168.1.44"
+                )
+            )
+        )
+
+        val merged = SyncMerger.merge(
+            local = local,
+            remote = remote,
+            localDeviceId = "dev_stable_firetv",
+            retiredLocalDeviceIds = setOf("dev_old_random_uuid")
+        )
+
+        assertEquals(2, merged.pairedDevices.size)
+        val currentFireTv = merged.pairedDevices.first()
+        assertEquals("dev_stable_firetv", currentFireTv.id)
+        assertTrue(currentFireTv.isCurrentDevice)
+
+        val phone = merged.pairedDevices[1]
+        assertEquals("dev_phone_new", phone.id)
+        assertEquals("192.168.1.44", phone.lastHost)
+        assertFalse(phone.isCurrentDevice)
+    }
 }
+
 
