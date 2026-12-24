@@ -40,6 +40,7 @@ import com.example.falcontv.data.model.SubtitleBackgroundStyle
 import com.example.falcontv.data.model.SubtitleEdgeStyle
 import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.SubtitlePosition
 import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
@@ -1211,6 +1212,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPreferredSubtitleLanguage(language: SubtitleLanguagePreference) =
         updatePlaybackSettings { it.copy(preferredSubtitleLanguage = language) }
+
+    fun setSubtitlePosition(position: SubtitlePosition) =
+        updatePlaybackSettings { it.copy(subtitlePosition = position) }
 
     fun setSubtitleTextSizeScale(scale: Float) =
         updatePlaybackSettings {

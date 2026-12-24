@@ -32,7 +32,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -119,6 +121,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -146,6 +149,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -243,6 +247,7 @@ import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleEdgeStyle
 import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
+import com.example.falcontv.data.model.SubtitlePosition
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
@@ -333,8 +338,10 @@ internal object PlayerNetworkPool {
 }
 
 private enum class PlayerSettingsModal {
-    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO, CAST
+    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, SUBTITLE_HEIGHT, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO, CAST
 }
+
+private enum class PauseAmbientStage { NONE, LOGO, POSTER }
 
 private enum class PlayerGestureType {
     VOLUME, BRIGHTNESS
@@ -463,7 +470,7 @@ private fun applyVideoQualityPreference(
             paramsBuilder
                 .clearVideoSizeConstraints()
                 .setMaxVideoBitrate(Int.MAX_VALUE)
-                .setForceHighestSupportedBitrate(false)
+                .setForceHighestSupportedBitrate(true)
         }
     }
 }
@@ -712,6 +719,7 @@ fun VideoPlayerScreen(
     loadingStage: PlayerLoadingStage = PlayerLoadingStage.IDLE,
     playbackSettings: PlaybackSettings = PlaybackSettings(),
     onAspectRatioChanged: (VideoAspectRatio) -> Unit = {},
+    onSubtitlePositionChanged: (SubtitlePosition) -> Unit = {},
     appOrientationMode: AppOrientationMode = AppOrientationMode.AUTO,
     isSeries: Boolean = false,
     hasPreviousEpisode: Boolean = false,
@@ -781,6 +789,7 @@ fun VideoPlayerScreen(
     val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
     val latestOnBuildCastPayload by rememberUpdatedState(onBuildCastPayload)
     val latestOnAspectRatioChanged by rememberUpdatedState(onAspectRatioChanged)
+    val latestOnSubtitlePositionChanged by rememberUpdatedState(onSubtitlePositionChanged)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
     val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
     val latestOnSelectLiveTvChannel by rememberUpdatedState(onSelectLiveTvChannel)
@@ -887,6 +896,8 @@ fun VideoPlayerScreen(
     val upgradePromptFocusRequester = remember { FocusRequester() }
     val activeLiveChannelFocusRequester = remember { FocusRequester() }
     var requestLiveChannelListFocusOnOpen by remember { mutableStateOf(false) }
+    val seekBarFocusRequester = remember { FocusRequester() }
+    var requestSeekBarFocusOnOpen by remember { mutableStateOf(false) }
     val liveChannelListState = rememberLazyListState()
     var liveChannelDrawerBounds by remember { mutableStateOf<Rect?>(null) }
     val showLiveChannelDrawer = isLiveTv && liveTvChannels.isNotEmpty()
@@ -920,7 +931,19 @@ fun VideoPlayerScreen(
     var totalDurationMs by remember { mutableLongStateOf(0L) }
     var areControlsVisible by remember { mutableStateOf(true) }
     var activeModal by remember { mutableStateOf(PlayerSettingsModal.NONE) }
-    var isAmbientModeActive by remember { mutableStateOf(false) }
+    var ambientStage by remember { mutableStateOf(PauseAmbientStage.NONE) }
+    val isAmbientModeActive = ambientStage != PauseAmbientStage.NONE
+
+    var uiToastMessage by remember { mutableStateOf<String?>(null) }
+    var uiToastNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(uiToastMessage, uiToastNonce) {
+        if (uiToastMessage != null) {
+            delay(1200L)
+            uiToastMessage = null
+        }
+    }
+
+
 
     val ambientLogoUrl = remember(contentLogoUrl, pausedContentInfo?.logoUrl) {
         contentLogoUrl?.takeIf { it.isNotBlank() }
@@ -943,19 +966,12 @@ fun VideoPlayerScreen(
     
      
     var currentAspectRatio by remember(playbackSettings.aspectRatio) { mutableStateOf(playbackSettings.aspectRatio) }
-    var aspectToastMessage by remember { mutableStateOf<String?>(null) }
-    var aspectToastNonce by remember { mutableIntStateOf(0) }
-    LaunchedEffect(aspectToastMessage, aspectToastNonce) {
-        if (aspectToastMessage != null) {
-            delay(2000L)
-            aspectToastMessage = null
-        }
-    }
+
 
     fun applyAndPersistAspectRatio(nextRatio: VideoAspectRatio) {
         currentAspectRatio = nextRatio
-        aspectToastMessage = "Görüntü Boyutu: ${nextRatio.labelTr}"
-        aspectToastNonce++
+        uiToastMessage = "Görüntü: ${nextRatio.labelTr}"
+        uiToastNonce++
         latestOnAspectRatioChanged(nextRatio)
     }
 
@@ -2075,28 +2091,27 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 5-second inactivity ambient logo overlay timer when paused
+    // Ambient timer (10s Logo, 60s Poster)
     LaunchedEffect(
         isPlaying,
         isFillLoadingVisible,
         activeModal,
         errorMessage,
-        ambientLogoUrl,
-        ambientLogoLoadFailed,
         controlsInteractionNonce
     ) {
-        isAmbientModeActive = false
+        ambientStage = PauseAmbientStage.NONE
         val canTriggerAmbient = !isPlaying &&
             !isFillLoadingVisible &&
             activeModal == PlayerSettingsModal.NONE &&
-            errorMessage == null &&
-            !ambientLogoUrl.isNullOrBlank() &&
-            !ambientLogoLoadFailed
+            errorMessage == null
 
         if (canTriggerAmbient) {
-            delay(5000L)
+            delay(10_000L)
             areControlsVisible = false
-            isAmbientModeActive = true
+            ambientStage = PauseAmbientStage.LOGO
+            
+            delay(50_000L)
+            ambientStage = PauseAmbientStage.POSTER
         }
     }
 
@@ -2236,7 +2251,7 @@ fun VideoPlayerScreen(
                 activeModal = PlayerSettingsModal.NONE
             }
             isAmbientModeActive -> {
-                isAmbientModeActive = false
+                ambientStage = PauseAmbientStage.NONE
                 areControlsVisible = true
                 controlsInteractionNonce++
             }
@@ -2298,6 +2313,9 @@ fun VideoPlayerScreen(
                 if (requestLiveChannelListFocusOnOpen && showLiveChannelDrawer) {
                     requestLiveChannelListFocusOnOpen = false
                     activeLiveChannelFocusRequester.safeRequestFocus()
+                } else if (requestSeekBarFocusOnOpen) {
+                    requestSeekBarFocusOnOpen = false
+                    seekBarFocusRequester.safeRequestFocus()
                 } else {
                     requestLiveChannelListFocusOnOpen = false
                     playPauseFocusRequester.safeRequestFocus()
@@ -2371,6 +2389,14 @@ fun VideoPlayerScreen(
         errorMessage == null &&
         !isSwitchingSource
 
+    var seekDeltaAccumulator by remember { mutableStateOf(0L) }
+    LaunchedEffect(seekDeltaAccumulator) {
+        if (seekDeltaAccumulator != 0L) {
+            delay(1200L)
+            seekDeltaAccumulator = 0L
+        }
+    }
+
     fun seekByDeltaMs(deltaMs: Long) {
         activeExoPlayer?.let { p ->
             val dur = p.duration.coerceAtLeast(0L)
@@ -2378,6 +2404,12 @@ fun VideoPlayerScreen(
             val boundedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
             currentPositionMs = boundedTarget
             p.seekTo(boundedTarget)
+            
+            if (seekDeltaAccumulator * deltaMs < 0) {
+                seekDeltaAccumulator = deltaMs
+            } else {
+                seekDeltaAccumulator += deltaMs
+            }
         }
     }
 
@@ -2409,7 +2441,7 @@ fun VideoPlayerScreen(
                 }
 
                 if (isAmbientModeActive) {
-                    isAmbientModeActive = false
+                    ambientStage = PauseAmbientStage.NONE
                     areControlsVisible = true
                     if (keyEvent.key != Key.MediaPlayPause && keyEvent.key != Key.MediaPlay) {
                         return@onPreviewKeyEvent true
@@ -2519,6 +2551,7 @@ fun VideoPlayerScreen(
                                 controlsInteractionNonce++
                             } else {
                                 seekByDeltaMs(-10_000L)
+                                requestSeekBarFocusOnOpen = true
                                 areControlsVisible = true
                                 controlsInteractionNonce++
                             }
@@ -2534,6 +2567,7 @@ fun VideoPlayerScreen(
                                 controlsInteractionNonce++
                             } else {
                                 seekByDeltaMs(10_000L)
+                                requestSeekBarFocusOnOpen = true
                                 areControlsVisible = true
                                 controlsInteractionNonce++
                             }
@@ -2602,7 +2636,7 @@ fun VideoPlayerScreen(
                         if (!change.pressed) {
                             if (activeGesture == null && !canceledByChild && !change.isConsumed) {
                                 if (isAmbientModeActive) {
-                                    isAmbientModeActive = false
+                                    ambientStage = PauseAmbientStage.NONE
                                     areControlsVisible = true
                                     controlsInteractionNonce++
                                 } else {
@@ -3134,12 +3168,29 @@ fun VideoPlayerScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
-                            Text(
-                                text = if (totalDurationMs > 0) formatTime(totalDurationMs) else "CANLI YAYIN",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val endStr = if (totalDurationMs > 0) {
+                                    val remainingMs = (totalDurationMs - displayedPositionMs).coerceAtLeast(0)
+                                    val endCal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MILLISECOND, remainingMs.toInt()) }
+                                    val endFormatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                    "Bitiş ${endFormatter.format(endCal.time)}"
+                                } else null
+                                
+                                if (endStr != null) {
+                                    Text(
+                                        text = endStr,
+                                        color = Color.White.copy(alpha = 0.5f),
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (totalDurationMs > 0) formatTime(totalDurationMs) else "CANLI YAYIN",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
 
                         if (totalDurationMs > 0) {
@@ -3148,6 +3199,7 @@ fun VideoPlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
+                                    .focusRequester(seekBarFocusRequester)
                                     .tvFocusHighlight(
                                         shape = RoundedCornerShape(10.dp),
                                         scaleOnFocus = 1.0f,
@@ -3223,6 +3275,30 @@ fun VideoPlayerScreen(
                                             modifier = Modifier.size(32.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
+                                            // Floating Bubble
+                                            androidx.compose.animation.AnimatedVisibility(
+                                                visible = seekDeltaAccumulator != 0L,
+                                                enter = fadeIn() + slideInVertically(initialOffsetY = { 20 }),
+                                                exit = fadeOut() + slideOutVertically(targetOffsetY = { 20 }),
+                                                modifier = Modifier.offset(y = (-40).dp)
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = Color.Black.copy(alpha = 0.7f),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                                                ) {
+                                                    val sign = if (seekDeltaAccumulator > 0) "+" else ""
+                                                    val secs = seekDeltaAccumulator / 1000
+                                                    Text(
+                                                        text = "${formatTime(displayedPositionMs)} • $sign${secs} sn",
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+
                                             // Subtle radial glow behind the solid thumb dot
                                             Box(
                                                 modifier = Modifier
@@ -3383,6 +3459,46 @@ fun VideoPlayerScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Next Episode Card for Series (last 45 seconds)
+        val isNextEpisodeCardVisible = isSeries && latestHasNextEpisode && 
+                                       totalDurationMs > 0 && 
+                                       (totalDurationMs - currentPositionMs) <= 45_000L && 
+                                       errorMessage == null &&
+                                       !isSwitchingSource
+
+        AnimatedVisibility(
+            visible = isNextEpisodeCardVisible && activeModal == PlayerSettingsModal.NONE,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 3 }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 3 }),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(bottom = if (areControlsVisible) 130.dp else 40.dp, end = 32.dp)
+        ) {
+            Surface(
+                color = Color(0xD90A0C12),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { latestOnPlayNextEpisode() }
+                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp).width(200.dp)) {
+                    Text("Sonraki Bölüm", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val remainingSecs = ((totalDurationMs - currentPositionMs) / 1000L).coerceAtLeast(0)
+                    Text("$remainingSecs saniye", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { 1f - (remainingSecs / 45f).coerceIn(0f, 1f) },
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier.fillMaxWidth().height(4.dp)
+                    )
                 }
             }
         }
@@ -3826,44 +3942,95 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Ambient Pause TMDB Logo Overlay (Fades in after 5 seconds of inactivity when paused)
-        AnimatedVisibility(
-            visible = isAmbientModeActive && !ambientLogoUrl.isNullOrBlank() && !ambientLogoLoadFailed,
-            enter = fadeIn(animationSpec = tween(durationMillis = 800)),
-            exit = fadeOut(animationSpec = tween(durationMillis = 400)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            val ambientTransition = rememberInfiniteTransition(label = "ambientLogoBreathing")
-            val ambientAlpha by ambientTransition.animateFloat(
-                initialValue = 0.14f,
-                targetValue = 0.42f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "ambientAlpha"
-            )
-
-            val maxLogoWidth = if (isTv) 360.dp else 260.dp
-            val maxLogoHeight = if (isTv) 136.dp else 104.dp
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.28f)),
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = ambientLogoUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    onError = { ambientLogoLoadFailed = true },
-                    modifier = Modifier
-                        .widthIn(min = 140.dp, max = maxLogoWidth)
-                        .heightIn(min = 56.dp, max = maxLogoHeight)
-                        .alpha(ambientAlpha)
+        // Ambient Pause UI
+    AnimatedVisibility(
+        visible = ambientStage != PauseAmbientStage.NONE,
+        enter = fadeIn(animationSpec = tween(durationMillis = 800)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 400)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Backdrop dim
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)))
+            
+            if (ambientStage == PauseAmbientStage.POSTER && pausedContentInfo != null && pausedContentInfo.posterUrl.isNotBlank()) {
+                val kbTransition = rememberInfiniteTransition()
+                val kbScale by kbTransition.animateFloat(
+                    initialValue = 1.0f,
+                    targetValue = 1.08f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(20000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse
+                    )
                 )
+                AsyncImage(
+                    model = pausedContentInfo.posterUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().scale(kbScale)
+                )
+                // Vignette
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.radialGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                            radius = 1200f
+                        )
+                    )
+                )
+                
+                // Information
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(32.dp)
+                ) {
+                    if (pausedContentInfo.logoUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = pausedContentInfo.logoUrl,
+                            contentDescription = null,
+                            modifier = Modifier.widthIn(max = 240.dp).heightIn(max = 100.dp)
+                        )
+                    } else {
+                        Text(pausedContentInfo.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("${pausedContentInfo.year} • ${pausedContentInfo.rating} • ${pausedContentInfo.genresLabel}", color = Color.White.copy(alpha=0.7f), fontSize = 16.sp)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(pausedContentInfo.description, color = Color.White.copy(alpha=0.8f), fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 600.dp))
+                }
+            } else if (ambientStage == PauseAmbientStage.LOGO && !ambientLogoUrl.isNullOrBlank() && !ambientLogoLoadFailed) {
+                val ambientTransition = rememberInfiniteTransition(label = "ambientLogoBreathing")
+                val ambientAlpha by ambientTransition.animateFloat(
+                    initialValue = 0.85f,
+                    targetValue = 1.0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "ambientAlpha"
+                )
+                
+                val maxLogoWidth = if (isTv) 360.dp else 260.dp
+                val maxLogoHeight = if (isTv) 136.dp else 104.dp
+                
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = ambientLogoUrl,
+                        contentDescription = pausedContentInfo?.title ?: latestMediaItem.title,
+                        contentScale = ContentScale.Fit,
+                        onError = { ambientLogoLoadFailed = true },
+                        modifier = Modifier
+                            .widthIn(min = 140.dp, max = maxLogoWidth)
+                            .heightIn(min = 56.dp, max = maxLogoHeight)
+                            .alpha(ambientAlpha)
+                    )
+                }
             }
+        }
         }
 
         // Loading / Switching Source Indicator (One-way staged bottom-to-top progressive fill with TMDB logo or title)
@@ -3912,43 +4079,32 @@ fun VideoPlayerScreen(
             )
         }
 
-        // Aspect Ratio Toast Overlay (Top-center for 2 seconds)
-        AnimatedVisibility(
-            visible = aspectToastMessage != null && activeModal == PlayerSettingsModal.NONE,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
-                .padding(top = 64.dp)
+        // UI Toast Overlay (Top-center for 1.2 seconds)
+    AnimatedVisibility(
+        visible = uiToastMessage != null && activeModal == PlayerSettingsModal.NONE,
+        enter = fadeIn() + slideInVertically(initialOffsetY = { -50 }),
+        exit = fadeOut() + slideOutVertically(targetOffsetY = { -50 }),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+            .padding(top = 16.dp)
+    ) {
+        Surface(
+            color = Color(0x66000000), // Frosted/dark glass
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
         ) {
-            Surface(
-                color = Color(0xE012141E),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AspectRatio,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = aspectToastMessage.orEmpty(),
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
+            Text(
+                text = uiToastMessage.orEmpty(),
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
         }
+    }
 
         // Error Banner
         errorMessage?.let { err ->
@@ -4240,6 +4396,26 @@ fun VideoPlayerScreen(
                 }
             }
 
+            PlayerSettingsModal.SUBTITLE_HEIGHT -> {
+                PlayerSelectionDialog(
+                    title = "Altyazı Yüksekliği",
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                ) {
+                    SubtitlePosition.values().forEach { pos ->
+                        SelectionRow(
+                            label = pos.labelTr,
+                            selected = playbackSettings.subtitlePosition == pos,
+                            onClick = {
+                                    latestOnSubtitlePositionChanged(pos)
+                                activeModal = PlayerSettingsModal.NONE
+                                uiToastMessage = "Altyazı: ${pos.labelTr}"
+                                uiToastNonce++
+                            }
+                        )
+                    }
+                }
+            }
+
             PlayerSettingsModal.EXTERNAL_SUBTITLE -> {
                 ExternalSubtitlePickerDialog(
                     initialContext = subtitleSearchContext,
@@ -4464,8 +4640,8 @@ fun VideoPlayerScreen(
                         activeExoPlayer?.pause()
                         isPlaying = false
                         activeModal = PlayerSettingsModal.NONE
-                        aspectToastMessage = "${device.displayName} cihazında oynatılıyor"
-                        aspectToastNonce++
+                        uiToastMessage = "${device.displayName} cihazında oynatılıyor"
+                        uiToastNonce++
                     },
                     onFallbackToSystemCast = { autoFallback ->
                         activeModal = PlayerSettingsModal.NONE
@@ -4584,14 +4760,14 @@ private fun PlayerFillLoadingOverlay(
         initialValue = 0f,
         targetValue = (2f * Math.PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "wavePhase"
     )
 
     val density = LocalDensity.current
-    val amplitudePx = with(density) { 8.dp.toPx() }
+    val amplitudePx = with(density) { 3.5.dp.toPx() }
 
     var logoLoadFailed by remember(logoUrl) { mutableStateOf(false) }
     val showLogo = !logoUrl.isNullOrBlank() && !logoLoadFailed
@@ -4712,22 +4888,6 @@ private fun PlayerFillLoadingOverlay(
                                 amplitudePx = amplitudePx
                             )
                         )
-                    )
-                }
-            }
-
-            if (!statusMessage.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-                ) {
-                    Text(
-                        text = statusMessage,
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
             }

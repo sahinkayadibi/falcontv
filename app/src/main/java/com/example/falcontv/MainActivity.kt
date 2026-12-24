@@ -394,6 +394,7 @@ fun FalconTvApp(
                         loadingStage = playerLoadingStage,
                         playbackSettings = playbackSettings,
                         onAspectRatioChanged = { ratio -> viewModel.setVideoAspectRatio(ratio) },
+                        onSubtitlePositionChanged = { pos -> viewModel.setSubtitlePosition(pos) },
                         appOrientationMode = appSettings.orientationMode,
                         isSeries = isSeriesPlayback,
                         hasPreviousEpisode = adjacentEpisodes.previous != null,

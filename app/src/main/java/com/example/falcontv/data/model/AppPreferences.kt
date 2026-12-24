@@ -102,6 +102,13 @@ enum class VideoAspectRatio(val labelTr: String, val labelEn: String) {
     AR_1_1("1:1", "1:1")
 }
 
+enum class SubtitlePosition(val labelTr: String, val paddingFraction: Float) {
+    BOTTOM("Alt", 0.08f),
+    MIDDLE_BOTTOM("Orta-Alt", 0.14f),
+    HIGH("Yüksek", 0.22f),
+    VERY_HIGH("Çok Yüksek", 0.30f)
+}
+
 enum class SubtitleLanguagePreference {
     TURKISH,
     ORIGINAL
@@ -179,6 +186,7 @@ data class PlaybackSettings(
     val subtitleTextColorHex: Long = SubtitleStyleDefaults.DEFAULT_TEXT_COLOR_HEX,
     val subtitleBackgroundStyle: SubtitleBackgroundStyle = SubtitleBackgroundStyle.SEMI_TRANSPARENT,
     val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW,
+    val subtitlePosition: SubtitlePosition = SubtitlePosition.MIDDLE_BOTTOM,
     val aspectRatio: VideoAspectRatio = VideoAspectRatio.FIT
 ) {
     fun normalized(): PlaybackSettings {
