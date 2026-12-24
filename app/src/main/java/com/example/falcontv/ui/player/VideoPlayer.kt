@@ -2667,11 +2667,17 @@ fun VideoPlayerScreen(
                         .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onBack,
+                    Box(
                         modifier = Modifier
                             .size(if (isTv) 44.dp else 40.dp)
+                            .clip(CircleShape)
                             .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onBack
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -2807,14 +2813,19 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .size(64.dp)
                                 .focusRequester(playPauseFocusRequester)
+                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     borderWidth = 3.dp,
                                     scaleOnFocus = 1.10f
                                 )
-                                .clickable {
-                                    togglePlayPauseFromRemote()
-                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {
+                                        togglePlayPauseFromRemote()
+                                    }
+                                )
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -2862,16 +2873,22 @@ fun VideoPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(if (showEpisodeTransport) 16.dp else 24.dp)
                     ) {
                         if (showEpisodeTransport) {
-                            IconButton(
-                                onClick = { latestOnPlayPreviousEpisode() },
-                                enabled = hasPreviousEpisode && !isSwitchingSource,
+                            Box(
                                 modifier = Modifier
                                     .size(48.dp)
+                                    .clip(CircleShape)
                                     .tvFocusHighlight(
                                         shape = CircleShape,
                                         scaleOnFocus = 1.12f,
                                         focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
                                     )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        enabled = hasPreviousEpisode && !isSwitchingSource,
+                                        onClick = { latestOnPlayPreviousEpisode() }
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.SkipPrevious,
@@ -2882,15 +2899,21 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = { seekByDeltaMs(-10_000L) },
+                        Box(
                             modifier = Modifier
                                 .size(52.dp)
+                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     scaleOnFocus = 1.12f,
                                     focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
                                 )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { seekByDeltaMs(-10_000L) }
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Replay10,
@@ -2908,14 +2931,19 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .size(66.dp)
                                 .focusRequester(playPauseFocusRequester)
+                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     borderWidth = 3.dp,
                                     scaleOnFocus = 1.10f
                                 )
-                                .clickable {
-                                    togglePlayPauseFromRemote()
-                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {
+                                        togglePlayPauseFromRemote()
+                                    }
+                                )
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -2927,15 +2955,21 @@ fun VideoPlayerScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = { seekByDeltaMs(10_000L) },
+                        Box(
                             modifier = Modifier
                                 .size(52.dp)
+                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     scaleOnFocus = 1.12f,
                                     focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
                                 )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { seekByDeltaMs(10_000L) }
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Forward10,
@@ -2948,16 +2982,22 @@ fun VideoPlayerScreen(
                         }
 
                         if (showEpisodeTransport) {
-                            IconButton(
-                                onClick = { latestOnPlayNextEpisode() },
-                                enabled = hasNextEpisode && !isSwitchingSource,
+                            Box(
                                 modifier = Modifier
                                     .size(48.dp)
+                                    .clip(CircleShape)
                                     .tvFocusHighlight(
                                         shape = CircleShape,
                                         scaleOnFocus = 1.12f,
                                         focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
                                     )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        enabled = hasNextEpisode && !isSwitchingSource,
+                                        onClick = { latestOnPlayNextEpisode() }
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.SkipNext,
@@ -3165,8 +3205,12 @@ fun VideoPlayerScreen(
                             if (hasAdjacentLiveChannels) {
                                 Box(
                                     modifier = Modifier
+                                        .clip(CircleShape)
                                         .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                        .clickable {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
                                             controlsInteractionNonce++
                                             latestOnPlayPreviousLiveChannel()
                                         }
@@ -3176,8 +3220,12 @@ fun VideoPlayerScreen(
                                 }
                                 Box(
                                     modifier = Modifier
+                                        .clip(CircleShape)
                                         .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                        .clickable {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
                                             controlsInteractionNonce++
                                             latestOnPlayNextLiveChannel()
                                         }
@@ -3196,8 +3244,12 @@ fun VideoPlayerScreen(
                             if (!isLiveTv || subtitleTracks.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
+                                        .clip(CircleShape)
                                         .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                        .clickable { activeModal = PlayerSettingsModal.SUBTITLE }
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { activeModal = PlayerSettingsModal.SUBTITLE }
                                         .padding(8.dp)
                                 ) {
                                     Icon(Icons.Default.ClosedCaption, contentDescription = "Altyazı", tint = Color.White)
@@ -3205,8 +3257,12 @@ fun VideoPlayerScreen(
                             }
                             Box(
                                 modifier = Modifier
+                                    .clip(CircleShape)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                    .clickable {
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
                                         controlsInteractionNonce++
                                         val allModes = VideoAspectRatio.values()
                                         val nextIndex = (allModes.indexOf(currentAspectRatio) + 1) % allModes.size
@@ -3219,8 +3275,12 @@ fun VideoPlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .focusRequester(settingsIconFocusRequester)
+                                    .clip(CircleShape)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                    .clickable { activeModal = PlayerSettingsModal.MAIN_SETTINGS }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { activeModal = PlayerSettingsModal.MAIN_SETTINGS }
                                     .padding(8.dp)
                             ) {
                                 Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color.White)
@@ -3392,8 +3452,12 @@ fun VideoPlayerScreen(
                         }
                     ),
                     modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
                         .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
-                        .clickable {
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
                             activeModal = if (videoQualities.isNotEmpty()) {
                                 PlayerSettingsModal.QUALITY
                             } else {
@@ -3450,8 +3514,12 @@ fun VideoPlayerScreen(
                         modifier = Modifier
                             .focusRequester(skipPillFocusRequester)
                             .onFocusChanged { isSkipPillFocused = it.isFocused }
+                            .clip(RoundedCornerShape(16.dp))
                             .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.04f)
-                            .clickable {
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
                                 if (showSkipCreditsButton) {
                                     hasSkippedCredits = true
                                     latestOnPlayNextEpisode()
@@ -3463,17 +3531,23 @@ fun VideoPlayerScreen(
                             }
                             .padding(horizontal = 6.dp, vertical = 6.dp)
                     )
-                    IconButton(
-                        onClick = {
-                            if (showSkipCreditsButton) {
-                                hasSkippedCredits = true
-                            } else {
-                                hasSkippedIntro = true
-                            }
-                        },
+                    Box(
                         modifier = Modifier
                             .size(28.dp)
+                            .clip(CircleShape)
                             .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    if (showSkipCreditsButton) {
+                                        hasSkippedCredits = true
+                                    } else {
+                                        hasSkippedIntro = true
+                                    }
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -3543,8 +3617,12 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .focusRequester(upgradePromptFocusRequester)
                         .onFocusChanged { isUpgradePromptFocused = it.isFocused }
+                        .clip(RoundedCornerShape(18.dp))
                         .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.04f)
-                        .clickable {
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
                             val wasFocused = isUpgradePromptFocused
                             visibleUpgradePrompt = null
                             isUpgradePromptFocused = false
@@ -4631,12 +4709,18 @@ private fun PlayerSelectionDialog(
                             fontSize = if (isTv) 18.sp else 16.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        IconButton(
-                            onClick = onDismiss,
+                        Box(
                             modifier = Modifier
                                 .size(if (isTv) 32.dp else 28.dp)
                                 .focusRequester(closeFocusRequester)
+                                .clip(CircleShape)
                                 .tvFocusHighlight(shape = CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onDismiss
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -4711,13 +4795,18 @@ private fun SettingsMenuCardRow(
             .fillMaxWidth()
             .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
             .onFocusChanged { isFocused = it.isFocused }
+            .clip(rowShape)
             .tvFocusHighlight(
                 shape = rowShape,
                 borderWidth = 2.dp,
                 scaleOnFocus = 1.02f,
                 focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
             )
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -4805,13 +4894,18 @@ private fun SelectionRow(
             .fillMaxWidth()
             .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
             .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(12.dp))
             .tvFocusHighlight(
                 shape = RoundedCornerShape(12.dp),
                 borderWidth = 2.dp,
                 scaleOnFocus = 1.02f,
                 focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
             )
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -5066,11 +5160,17 @@ private fun ExternalSubtitlePickerDialog(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(
-                        onClick = onDismiss,
+                    Box(
                         modifier = Modifier
                             .size(30.dp)
+                            .clip(CircleShape)
                             .tvFocusHighlight(shape = CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -5116,8 +5216,12 @@ private fun ExternalSubtitlePickerDialog(
                                     if (index == 0) Modifier.focusRequester(firstTabFocusRequester)
                                     else Modifier
                                 )
+                                .clip(RoundedCornerShape(10.dp))
                                 .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
-                                .clickable {
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
                                     selectedTab = tab
                                     errorMessage = null
                                 }
@@ -5321,12 +5425,17 @@ private fun ExternalSubtitlePickerDialog(
                                                 color = Color.White.copy(alpha = 0.07f),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
                                                     .tvFocusHighlight(
                                                         shape = RoundedCornerShape(10.dp),
                                                         scaleOnFocus = 1.01f,
                                                         focusedBackgroundColor = Color.White.copy(alpha = 0.14f)
                                                     )
-                                                    .clickable(enabled = downloadingId == null) {
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null,
+                                                        enabled = downloadingId == null
+                                                    ) {
                                                         scope.launch {
                                                             downloadingId = item.id
                                                             errorMessage = null
@@ -5621,12 +5730,18 @@ private fun LiveChannelTransportButton(
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         modifier = Modifier
             .widthIn(max = 168.dp)
+            .clip(RoundedCornerShape(22.dp))
             .tvFocusHighlight(
                 shape = RoundedCornerShape(22.dp),
                 scaleOnFocus = 1.08f,
                 focusedBackgroundColor = Color.White.copy(alpha = 0.20f)
             )
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
@@ -5734,8 +5849,14 @@ private fun LiveTvPlayerChannelDrawer(
                             color = Color.White.copy(alpha = 0.12f),
                             modifier = Modifier
                                 .size(28.dp)
+                                .clip(CircleShape)
                                 .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
-                                .clickable(enabled = !isSwitching, onClick = onPreviousChannel)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = !isSwitching,
+                                    onClick = onPreviousChannel
+                                )
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -5751,6 +5872,7 @@ private fun LiveTvPlayerChannelDrawer(
                             color = Color.White.copy(alpha = 0.12f),
                             modifier = Modifier
                                 .size(28.dp)
+                                .clip(CircleShape)
                                 .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
@@ -5760,7 +5882,12 @@ private fun LiveTvPlayerChannelDrawer(
                                         false
                                     }
                                 }
-                                .clickable(enabled = !isSwitching, onClick = onNextChannel)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = !isSwitching,
+                                    onClick = onNextChannel
+                                )
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -5835,6 +5962,7 @@ private fun LiveTvPlayerChannelRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clip(rowShape)
             .tvFocusHighlight(
                 shape = rowShape,
                 scaleOnFocus = 1.02f,
@@ -5848,7 +5976,11 @@ private fun LiveTvPlayerChannelRow(
                     false
                 }
             }
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier

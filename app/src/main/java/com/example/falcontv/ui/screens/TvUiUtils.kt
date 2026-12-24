@@ -214,6 +214,7 @@ fun Modifier.tvFocusHighlight(
     this
         .onFocusChanged { isFocused = it.hasFocus }
         .scale(if (isFocused) scaleOnFocus else 1f)
+        .clip(shape)
         .then(
             if (isFocused && focusedBackgroundColor != Color.Transparent) {
                 Modifier.background(focusedBackgroundColor, shape)
