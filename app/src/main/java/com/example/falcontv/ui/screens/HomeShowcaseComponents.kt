@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -527,44 +528,53 @@ fun FalconSearchHistoryStrip(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                if (!isTv) {
-                    Text(
-                        text = "Geçmişi Temizle",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onClearAll() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
+                var clearFocused by remember { mutableStateOf(false) }
+                Text(
+                    text = "Geçmişi Temizle",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.05f)
+                        .onFocusChanged { state ->
+                            if (state.isFocused != clearFocused) {
+                                clearFocused = state.isFocused
+                                focusedItemCount = (focusedItemCount + if (state.isFocused) 1 else -1).coerceAtLeast(0)
+                            }
+                        }
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onClearAll() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
 
-            LazyRow(
+            LazyColumn(
                 state = listState,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp)
             ) {
                 itemsIndexed(
                     items = history,
                     key = { _, term -> "hist_${term.lowercase()}" }
                 ) { index, term ->
                     val isFirst = index == 0
+                    val isLast = index == history.size - 1
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         var queryFocused by remember { mutableStateOf(false) }
                         Surface(
-                            shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+                            shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 4.dp, bottomEnd = 4.dp),
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                             modifier = Modifier
+                                .weight(1f)
                                 .then(if (isFirst) Modifier.focusRequester(firstItemFocusRequester) else Modifier)
                                 .tvFocusHighlight(
-                                    shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
-                                    scaleOnFocus = 1.04f
+                                    shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 4.dp, bottomEnd = 4.dp),
+                                    scaleOnFocus = 1.02f
                                 )
                                 .onFocusChanged { state ->
                                     if (state.isFocused != queryFocused) {
@@ -575,16 +585,16 @@ fun FalconSearchHistoryStrip(
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown) {
                                         when (ev.key) {
-                                            Key.DirectionUp -> onMoveUpToSearchBar()
-                                            Key.DirectionDown -> onMoveDownToContent()
-                                            Key.DirectionLeft -> if (isFirst) onMoveLeftToSideRail?.invoke() ?: false else false
+                                            Key.DirectionUp -> if (isFirst) onMoveUpToSearchBar() else false
+                                            Key.DirectionDown -> if (isLast) onMoveDownToContent() else false
+                                            Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
                                             else -> false
                                         }
                                     } else {
                                         false
                                     }
                                 }
-                                .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp))
+                                .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 4.dp, bottomEnd = 4.dp))
                                 .clickable { onSelectQuery(term) }
                         ) {
                             Row(
@@ -592,32 +602,33 @@ fun FalconSearchHistoryStrip(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.History,
+                                    imageVector = Icons.Default.Search,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                                     modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = term,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 180.dp)
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
 
+                        Spacer(modifier = Modifier.width(4.dp))
+
                         var removeFocused by remember { mutableStateOf(false) }
                         Surface(
-                            shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
+                            shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp),
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .tvFocusHighlight(
-                                    shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
-                                    scaleOnFocus = 1.06f
+                                    shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp),
+                                    scaleOnFocus = 1.1f
                                 )
                                 .onFocusChanged { state ->
                                     if (state.isFocused != removeFocused) {
@@ -628,79 +639,28 @@ fun FalconSearchHistoryStrip(
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown) {
                                         when (ev.key) {
-                                            Key.DirectionUp -> onMoveUpToSearchBar()
-                                            Key.DirectionDown -> onMoveDownToContent()
+                                            Key.DirectionUp -> if (isFirst) onMoveUpToSearchBar() else false
+                                            Key.DirectionDown -> if (isLast) onMoveDownToContent() else false
                                             else -> false
                                         }
                                     } else {
                                         false
                                     }
                                 }
-                                .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp))
+                                .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp))
                                 .clickable { onRemoveQuery(term) }
                         ) {
                             Box(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Geçmişten sil",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
-                        }
-                    }
-                }
-
-                // TV'de tek yatay satırda ulaşılabilir "Geçmişi Temizle" butonu
-                item(key = "hist_clear_all") {
-                    var clearFocused by remember { mutableStateOf(false) }
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.04f)
-                            .onFocusChanged { state ->
-                                if (state.isFocused != clearFocused) {
-                                    clearFocused = state.isFocused
-                                    focusedItemCount = (focusedItemCount + if (state.isFocused) 1 else -1).coerceAtLeast(0)
-                                }
-                            }
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown) {
-                                    when (ev.key) {
-                                        Key.DirectionUp -> onMoveUpToSearchBar()
-                                        Key.DirectionDown -> onMoveDownToContent()
-                                        else -> false
-                                    }
-                                } else {
-                                    false
-                                }
-                            }
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable { onClearAll() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteSweep,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "Geçmişi Temizle",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 1
-                            )
                         }
                     }
                 }

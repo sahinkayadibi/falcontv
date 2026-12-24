@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -106,12 +107,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -198,6 +205,7 @@ import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
 import com.example.falcontv.DeviceMemoryProfile
@@ -302,7 +310,7 @@ internal object PlayerNetworkPool {
 }
 
 private enum class PlayerSettingsModal {
-    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, EXTERNAL_SUBTITLE, QUALITY, SPEED
+    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO
 }
 
 private enum class PlayerGestureType {
@@ -781,6 +789,8 @@ fun VideoPlayerScreen(
     // TV & D-Pad Focus Requesters + auto-hide interaction counter
     val rootPlayerFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val settingsIconFocusRequester = remember { FocusRequester() }
+     
     val retryButtonFocusRequester = remember { FocusRequester() }
     val skipPillFocusRequester = remember { FocusRequester() }
     val upgradePromptFocusRequester = remember { FocusRequester() }
@@ -832,6 +842,17 @@ fun VideoPlayerScreen(
     var visibleUpgradePrompt by remember(mediaItem.id) { mutableStateOf<PendingQualityUpgrade?>(null) }
     var activeUpgradeRollbackGuard by remember(mediaItem.id) { mutableStateOf<ActiveUpgradeRollbackGuard?>(null) }
     var rollbackExecutionSignal by remember(mediaItem.id) { mutableIntStateOf(0) }
+    
+     
+    var currentAspectRatio by remember(playbackSettings.aspectRatio) { mutableStateOf(playbackSettings.aspectRatio) }
+    var aspectToastMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(aspectToastMessage) {
+        if (aspectToastMessage != null) {
+            delay(2000)
+            aspectToastMessage = null
+        }
+    }
+
     var isAutoQuality by remember(playbackSettings.videoQuality) {
         mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
     }
@@ -2503,32 +2524,48 @@ fun VideoPlayerScreen(
         // Use hardware overlay SurfaceView on Android TV / Fire TV Stick for zero-copy decoding & lower RAM,
         // while preserving TextureView on mobile devices to avoid Samsung One UI SurfaceView hole-punching issues.
         val playerLayoutRes = if (isTv) R.layout.view_exo_player_tv else R.layout.view_exo_player
-        AndroidView(
-            factory = { ctx ->
-                val container = FrameLayout(ctx)
-                (LayoutInflater.from(ctx).inflate(playerLayoutRes, container, false) as PlayerView).apply {
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    player = activeExoPlayer
-                    keepScreenOn = shouldKeepScreenOn
-                    applySubtitleStyleToView(subtitleView, playbackSettings)
-                }
-            },
-            update = { view ->
-                if (view.player !== activeExoPlayer) {
-                    view.player = activeExoPlayer
-                }
-                if (view.keepScreenOn != shouldKeepScreenOn) {
-                    view.keepScreenOn = shouldKeepScreenOn
-                }
-                applySubtitleStyleToView(view.subtitleView, playbackSettings)
-            },
-            onRelease = { view ->
-                view.keepScreenOn = false
-                view.player = null
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        
+        val aspectRatioModifier = when (currentAspectRatio) {
+            com.example.falcontv.data.model.VideoAspectRatio.AR_16_9 -> Modifier.fillMaxSize().aspectRatio(16f/9f, matchHeightConstraintsFirst = false)
+            com.example.falcontv.data.model.VideoAspectRatio.AR_4_3 -> Modifier.fillMaxSize().aspectRatio(4f/3f, matchHeightConstraintsFirst = false)
+            com.example.falcontv.data.model.VideoAspectRatio.AR_1_1 -> Modifier.fillMaxSize().aspectRatio(1f/1f, matchHeightConstraintsFirst = false)
+            else -> Modifier.fillMaxSize()
+        }
+
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+            AndroidView(
+                factory = { ctx ->
+                    val container = FrameLayout(ctx)
+                    (LayoutInflater.from(ctx).inflate(playerLayoutRes, container, false) as PlayerView).apply {
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        player = activeExoPlayer
+                        keepScreenOn = shouldKeepScreenOn
+                        applySubtitleStyleToView(subtitleView, playbackSettings)
+                    }
+                },
+                update = { view ->
+                    if (view.player !== activeExoPlayer) {
+                        view.player = activeExoPlayer
+                    }
+                    if (view.keepScreenOn != shouldKeepScreenOn) {
+                        view.keepScreenOn = shouldKeepScreenOn
+                    }
+                    view.resizeMode = when (currentAspectRatio) {
+                        com.example.falcontv.data.model.VideoAspectRatio.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        com.example.falcontv.data.model.VideoAspectRatio.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        com.example.falcontv.data.model.VideoAspectRatio.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FILL // for fixed aspect ratios via Compose Modifier
+                    }
+                    applySubtitleStyleToView(view.subtitleView, playbackSettings)
+                },
+                onRelease = { view ->
+                    view.keepScreenOn = false
+                    view.player = null
+                },
+                modifier = aspectRatioModifier
+            )
+        }
 
         // HUD Controls Overlay
         AnimatedVisibility(
@@ -2909,6 +2946,15 @@ fun VideoPlayerScreen(
                                     }
                                     .padding(horizontal = 4.dp)
                             ) {
+                                val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                                val isDragged by interactionSource.collectIsDraggedAsState()
+                                val isPressed by interactionSource.collectIsPressedAsState()
+                                var isSliderFocused by remember { mutableStateOf(false) }
+                                val isSliderActive = isSliderFocused || isDragged || isPressed || (scrubPositionMs != null)
+                                val trackHeight by androidx.compose.animation.core.animateDpAsState(targetValue = if (isSliderActive) 6.dp else 3.dp, label = "trackHeight")
+                                val thumbSize by androidx.compose.animation.core.animateDpAsState(targetValue = if (isSliderActive) 16.dp else 0.dp, label = "thumbSize")
+
+                                @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
                                 Slider(
                                     value = displayedPositionMs.toFloat().coerceIn(0f, maxRange),
                                     onValueChange = { newValue ->
@@ -2923,11 +2969,39 @@ fun VideoPlayerScreen(
                                         }
                                     },
                                     valueRange = 0f..maxRange,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                    )
+                                    interactionSource = interactionSource,
+                                    modifier = Modifier
+                                        .onFocusChanged { isSliderFocused = it.isFocused }
+                                        .padding(horizontal = 4.dp),
+                                    thumb = {
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = isSliderActive,
+                                            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(),
+                                            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut()
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(thumbSize)
+                                                    .background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape)
+                                                    .shadow(
+                                                        elevation = 4.dp,
+                                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                                        ambientColor = MaterialTheme.colorScheme.primary,
+                                                        spotColor = MaterialTheme.colorScheme.primary
+                                                    )
+                                            )
+                                        }
+                                    },
+                                    track = { sliderState ->
+                                        SliderDefaults.Track(
+                                            sliderState = sliderState,
+                                            colors = SliderDefaults.colors(
+                                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                            ),
+                                            modifier = Modifier.height(trackHeight)
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -2953,70 +3027,83 @@ fun VideoPlayerScreen(
                         else -> ""
                     }
 
-                    // Feature Action Chips: Live TV Prev/Next Channel + Source, Audio/Language, Subtitles, Quality, Speed
+                    // Feature Action Chips: Minimalist Bottom Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
                             .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PlayerActionPill(
-                            icon = Icons.Default.Link,
-                            label = "$activeSourceLabel$countBadge",
-                            highlighted = sourceCount > 1,
-                            onClick = { activeModal = PlayerSettingsModal.SOURCE }
-                        )
-                        if (hasAdjacentLiveChannels) {
+                        // Left side: Source and Live TV
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             PlayerActionPill(
-                                icon = Icons.Default.SkipPrevious,
-                                label = "Önceki Kanal",
-                                highlighted = false,
-                                onClick = {
-                                    controlsInteractionNonce++
-                                    latestOnPlayPreviousLiveChannel()
+                                icon = Icons.Default.Link,
+                                label = "$activeSourceLabel$countBadge",
+                                highlighted = sourceCount > 1,
+                                onClick = { activeModal = PlayerSettingsModal.SOURCE }
+                            )
+                            if (hasAdjacentLiveChannels) {
+                                Box(
+                                    modifier = Modifier
+                                        .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                        .clickable {
+                                            controlsInteractionNonce++
+                                            latestOnPlayPreviousLiveChannel()
+                                        }
+                                        .padding(8.dp)
+                                ) {
+                                    androidx.compose.material3.Icon(Icons.Default.SkipPrevious, contentDescription = "Önceki Kanal", tint = Color.White)
                                 }
-                            )
-                            PlayerActionPill(
-                                icon = Icons.Default.SkipNext,
-                                label = "Sonraki Kanal",
-                                highlighted = false,
-                                onClick = {
-                                    controlsInteractionNonce++
-                                    latestOnPlayNextLiveChannel()
+                                Box(
+                                    modifier = Modifier
+                                        .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                        .clickable {
+                                            controlsInteractionNonce++
+                                            latestOnPlayNextLiveChannel()
+                                        }
+                                        .padding(8.dp)
+                                ) {
+                                    androidx.compose.material3.Icon(Icons.Default.SkipNext, contentDescription = "Sonraki Kanal", tint = Color.White)
                                 }
-                            )
+                            }
                         }
-                        PlayerActionPill(
-                            icon = Icons.Default.Audiotrack,
-                            label = "Dil: $activeAudioSummary",
-                            highlighted = audioTracks.size > 1,
-                            onClick = { activeModal = PlayerSettingsModal.AUDIO_LANGUAGE }
-                        )
-                        if (!isLiveTv || subtitleTracks.isNotEmpty()) {
-                            PlayerActionPill(
-                                icon = Icons.Default.Subtitles,
-                                label = "Altyazı: $activeSubtitleSummary",
-                                highlighted = !areSubtitlesOff && subtitleTracks.isNotEmpty(),
-                                onClick = { activeModal = PlayerSettingsModal.SUBTITLE }
-                            )
-                        }
-                        if (videoQualities.isNotEmpty()) {
-                            PlayerActionPill(
-                                icon = Icons.Default.HighQuality,
-                                label = "Kalite: $activeQualitySummary",
-                                highlighted = !isAutoQuality,
-                                onClick = { activeModal = PlayerSettingsModal.QUALITY }
-                            )
-                        }
-                        if (!isLiveTv) {
-                            PlayerActionPill(
-                                icon = Icons.Default.Speed,
-                                label = "${formatSpeed(playbackSpeed)}x",
-                                highlighted = playbackSpeed != 1.0f,
-                                onClick = { activeModal = PlayerSettingsModal.SPEED }
-                            )
+                        
+                        // Right side: CC, Aspect Ratio, Settings
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!isLiveTv || subtitleTracks.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                        .clickable { activeModal = PlayerSettingsModal.SUBTITLE }
+                                        .padding(8.dp)
+                                ) {
+                                    androidx.compose.material3.Icon(Icons.Default.ClosedCaption, contentDescription = "Altyazı", tint = Color.White)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                    .clickable { activeModal = PlayerSettingsModal.ASPECT_RATIO }
+                                    .padding(8.dp)
+                            ) {
+                                androidx.compose.material3.Icon(Icons.Default.AspectRatio, contentDescription = "Görüntü Boyutu", tint = Color.White)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .focusRequester(settingsIconFocusRequester)
+                                    .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                    .clickable { activeModal = PlayerSettingsModal.MAIN_SETTINGS }
+                                    .padding(8.dp)
+                            ) {
+                                androidx.compose.material3.Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color.White)
+                            }
                         }
                     }
                 }
@@ -3067,7 +3154,7 @@ fun VideoPlayerScreen(
                     info = pausedContentInfo,
                     isTv = isTv,
                     isCompactHorizontal = !isWidePausedLayout,
-                    modifier = if (isWidePausedLayout) Modifier.fillMaxHeight() else Modifier
+                    modifier = (if (isWidePausedLayout) Modifier.fillMaxHeight() else Modifier).padding(bottom = 60.dp)
                 )
             }
         }
@@ -3163,7 +3250,7 @@ fun VideoPlayerScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = if (qualityUpgradedHighlight) "↑ $badgeText" else badgeText,
+                        text = if (qualityUpgradedHighlight) "? $badgeText" else badgeText,
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -3407,6 +3494,27 @@ fun VideoPlayerScreen(
                 compact = true,
                 modifier = Modifier.align(Alignment.Center)
             )
+        }
+
+        // Aspect Ratio Toast Overlay
+        androidx.compose.animation.AnimatedVisibility(
+            visible = aspectToastMessage != null && activeModal == PlayerSettingsModal.NONE,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.9f),
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.9f),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.7f),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                modifier = Modifier.padding(16.dp)
+            ) {
+                Text(
+                    text = aspectToastMessage ?: "",
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
         }
 
         // Error Banner
@@ -3797,6 +3905,45 @@ fun VideoPlayerScreen(
                             }
                         )
                     }
+                }
+            }
+            
+            PlayerSettingsModal.ASPECT_RATIO -> {
+                PlayerSelectionDialog(
+                    title = "Görüntü Boyutu",
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                ) {
+                    com.example.falcontv.data.model.VideoAspectRatio.values().forEach { aspect ->
+                        SelectionRow(
+                            label = aspect.labelTr,
+                            selected = playbackSettings.aspectRatio == aspect,
+                            onClick = {
+                                aspectToastMessage = "G?r?nt? Boyutu: ${aspect.labelTr}"
+                                activeModal = PlayerSettingsModal.NONE
+                            }
+                        )
+                    }
+                }
+            }
+            
+            PlayerSettingsModal.MAIN_SETTINGS -> {
+                // Main Settings Dialog (Right panel equivalent)
+                PlayerSelectionDialog(
+                    title = "Ayarlar",
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                ) {
+                    val activeSourceLabel = mediaItem.category.ifBlank { mediaItem.sourceOptions.firstOrNull { it.id == mediaItem.activeSourceId }?.providerName.orEmpty().ifBlank { "Kaynak" } }; SelectionRow("Kaynak: `$activeSourceLabel", false) { activeModal = PlayerSettingsModal.SOURCE }
+                    SelectionRow("Dil: $activeAudioSummary", false) { activeModal = PlayerSettingsModal.AUDIO_LANGUAGE }
+                    if (!isLiveTv || subtitleTracks.isNotEmpty()) {
+                        SelectionRow("Altyazı: $activeSubtitleSummary", false) { activeModal = PlayerSettingsModal.SUBTITLE }
+                    }
+                    if (videoQualities.isNotEmpty()) {
+                        SelectionRow("Kalite: $activeQualitySummary", false) { activeModal = PlayerSettingsModal.QUALITY }
+                    }
+                    if (!isLiveTv) {
+                        SelectionRow("Hız: ${formatSpeed(playbackSpeed)}x", false) { activeModal = PlayerSettingsModal.SPEED }
+                    }
+                    SelectionRow("Görüntü Boyutu: ${playbackSettings.aspectRatio.labelTr}", false) { activeModal = PlayerSettingsModal.ASPECT_RATIO }
                 }
             }
 

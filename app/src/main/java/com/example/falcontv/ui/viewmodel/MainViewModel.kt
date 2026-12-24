@@ -4645,6 +4645,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     currentProviderFallback = "Dizibox"
                                 )
                                 return@launch
+                            } else {
+                                val remErr = diziboxRes.exceptionOrNull()
+                                android.util.Log.w("FalconTV", "Hatırlanan 1080p kaynağı Dizibox zaman aşımına uğradı/hatalı, atlanıyor. Hata: ${remErr?.message}")
+                                repository.removePreferred1080pProviderForContent(contentKey, "Dizibox")
                             }
                         }
                     } else {
@@ -4686,6 +4690,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         currentProviderFallback = rememberedProvider.name
                                     )
                                     return@launch
+                                } else {
+                                    val remErr = remRes.exceptionOrNull()
+                                    android.util.Log.w("FalconTV", "Hatırlanan 1080p kaynağı ${rememberedProvider.name} zaman aşımına uğradı/hatalı, atlanıyor. Hata: ${remErr?.message}")
+                                    repository.removePreferred1080pProviderForContent(contentKey, rememberedProvider.name)
                                 }
                             }
                         }

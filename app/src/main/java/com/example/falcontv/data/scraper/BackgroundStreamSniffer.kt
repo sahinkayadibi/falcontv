@@ -315,8 +315,9 @@ class BackgroundStreamSniffer(private val context: Context) {
             val effectiveUaRef = AtomicReference("")
             val collectedSubtitles = Collections.synchronizedList(mutableListOf<SubtitleTrack>())
 
-            lateinit var timeoutRunnable: Runnable
-            lateinit var jsProbeRunnable: Runnable
+            var timeoutRunnable: Runnable? = null
+            var jsProbeRunnable: Runnable? = null
+            var uaFallbackRunnable: Runnable? = null
             val pendingChildFallbackRef = AtomicReference<Runnable?>(null)
             data class DeferredCandidate(
                 val url: String,
@@ -343,8 +344,9 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             val cleanup = {
-                mainHandler.removeCallbacks(timeoutRunnable)
-                mainHandler.removeCallbacks(jsProbeRunnable)
+                timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                jsProbeRunnable?.let { mainHandler.removeCallbacks(it) }
+                uaFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
                 pendingChildFallbackRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
                 mainHandler.post {
                     try {
@@ -407,6 +409,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             timeoutRunnable = Runnable {
                 val deferred = bestDeferredCandidateRef.get()
                 if (deferred != null) {
+                    android.util.Log.w("FalconSniffer", "15sn zaman aşımına yaklaşıldı, ancak elimizde alternatif bir aday var. Aday döndürülüyor: ${deferred.url} (UA: ${deferred.userAgent})")
                     finishWithStream(
                         foundUrl = deferred.url,
                         reqReferer = deferred.referer,
@@ -420,6 +423,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                 if (isResumed.compareAndSet(false, true)) {
                     val currentActivePage = activePageUrlRef.get()
                     val timeoutEx = TimeoutException("Video akış adresi zaman aşımına uğradı (${timeoutMs / 1_000} sn).")
+                    android.util.Log.w("FalconSniffer", "Zaman Aşımı ($timeoutMs ms) - Provider: $referer, Embed: $currentActivePage, UA: ${effectiveUaRef.get()}")
                     StreamPlaybackUtils.logSourceFailure(
                         stage = "EmbedSniffer",
                         sourceLabel = "BackgroundStreamSniffer",
@@ -730,12 +734,12 @@ class BackgroundStreamSniffer(private val context: Context) {
                     } catch (_: Exception) {
                     }
                     if (!isResumed.get() && !isCapturingSubtitles.get()) {
-                        mainHandler.postDelayed(jsProbeRunnable, 200L)
+                        jsProbeRunnable?.let { mainHandler.postDelayed(it, 200L) }
                     }
                 }
             }
 
-            mainHandler.postDelayed(timeoutRunnable, timeoutMs)
+            timeoutRunnable?.let { mainHandler.postDelayed(it, timeoutMs) }
 
             try {
                 val cookieManager = CookieManager.getInstance()
@@ -751,6 +755,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        val nativeUa = userAgentString
                         // Use desktop Chrome User-Agent for embed sniffing so servers don't cap at mobile 720p,
                         // unless this exact embed host already holds a WebView-bound cf_clearance cookie.
                         val pageCookie = runCatching { cookieManager.getCookie(pageUrl) }.getOrNull().orEmpty()
@@ -758,6 +763,18 @@ class BackgroundStreamSniffer(private val context: Context) {
                             userAgentString = StreamPlaybackUtils.DEFAULT_USER_AGENT
                         }
                         effectiveUaRef.set(userAgentString)
+                        
+                        if (timeoutMs >= 15_000L) {
+                            uaFallbackRunnable = Runnable {
+                                if (!isResumed.get()) {
+                                    android.util.Log.w("FalconSniffer", "6.5sn içerisinde video akışı yakalanamadı. Native Mobil UA'ya dönüp sayfa yenileniyor: $pageUrl")
+                                    userAgentString = nativeUa
+                                    effectiveUaRef.set(nativeUa)
+                                    webView?.reload()
+                                }
+                            }
+                            mainHandler.postDelayed(uaFallbackRunnable!!, 6500L)
+                        }
                     }
 
                     cookieManager.setAcceptThirdPartyCookies(this, true)
@@ -772,8 +789,8 @@ class BackgroundStreamSniffer(private val context: Context) {
                             if (!url.isNullOrBlank()) activePageUrlRef.set(url)
                             super.onPageFinished(view, url)
                             if (!isResumed.get() && !isCapturingSubtitles.get()) {
-                                mainHandler.removeCallbacks(jsProbeRunnable)
-                                mainHandler.postDelayed(jsProbeRunnable, 120L)
+                                jsProbeRunnable?.let { mainHandler.removeCallbacks(it) }
+                                jsProbeRunnable?.let { mainHandler.postDelayed(it, 120L) }
                             }
                         }
 
@@ -841,7 +858,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     } else {
                         loadUrl(pageUrl)
                     }
-                    mainHandler.postDelayed(jsProbeRunnable, 400L)
+                    jsProbeRunnable?.let { mainHandler.postDelayed(it, 400L) }
                 }
             } catch (e: Exception) {
                 if (isResumed.compareAndSet(false, true)) {

@@ -43,10 +43,12 @@ fun AttachedSnifferWebView(
     val detectedOnce = remember(pageUrl) { AtomicBoolean(false) }
     val bestLowResRef = remember(pageUrl) { AtomicReference<Triple<String, String?, Int>?>(null) }
     val lowResTimerRef = remember(pageUrl) { AtomicReference<Runnable?>(null) }
+    val fallbackTimerRef = remember(pageUrl) { AtomicReference<Runnable?>(null) }
 
     DisposableEffect(pageUrl) {
         onDispose {
             lowResTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+            fallbackTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
         }
     }
 
@@ -62,6 +64,9 @@ fun AttachedSnifferWebView(
                         layoutParams = ViewGroup.LayoutParams(1, 1)
                         isFocusable = false
                         isFocusableInTouchMode = false
+                        
+                        val nativeUa = settings.userAgentString
+                        
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -71,6 +76,16 @@ fun AttachedSnifferWebView(
                             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             userAgentString = StreamPlaybackUtils.DEFAULT_USER_AGENT
                         }
+                        
+                        val fallbackTimer = Runnable {
+                            if (!detectedOnce.get()) {
+                                android.util.Log.w("FalconSniffer", "AttachedSnifferWebView 6.5sn içinde yayın bulamadı, Mobil Native UA'ya dönülüyor: $pageUrl")
+                                settings.userAgentString = nativeUa
+                                reload()
+                            }
+                        }
+                        fallbackTimerRef.set(fallbackTimer)
+                        mainHandler.postDelayed(fallbackTimer, 6500L)
 
                         val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull()
                         cookieManager?.setAcceptCookie(true)

@@ -93,6 +93,15 @@ enum class AudioLanguagePreference {
     ORIGINAL
 }
 
+enum class VideoAspectRatio(val labelTr: String, val labelEn: String) {
+    FIT("Sığdır", "Fit"),
+    ZOOM("Doldur", "Zoom"),
+    FILL("Geniş", "Fill"),
+    AR_16_9("16:9", "16:9"),
+    AR_4_3("4:3", "4:3"),
+    AR_1_1("1:1", "1:1")
+}
+
 enum class SubtitleLanguagePreference {
     TURKISH,
     ORIGINAL
@@ -169,7 +178,8 @@ data class PlaybackSettings(
     val subtitleBold: Boolean = false,
     val subtitleTextColorHex: Long = SubtitleStyleDefaults.DEFAULT_TEXT_COLOR_HEX,
     val subtitleBackgroundStyle: SubtitleBackgroundStyle = SubtitleBackgroundStyle.SEMI_TRANSPARENT,
-    val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW
+    val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW,
+    val aspectRatio: VideoAspectRatio = VideoAspectRatio.FIT
 ) {
     fun normalized(): PlaybackSettings {
         val defaults = PlaybackSettings()
@@ -197,7 +207,8 @@ data class PlaybackSettings(
             subtitleFontFamily = subtitleFontFamily ?: defaults.subtitleFontFamily,
             subtitleTextColorHex = safeColor,
             subtitleBackgroundStyle = subtitleBackgroundStyle ?: defaults.subtitleBackgroundStyle,
-            subtitleEdgeStyle = subtitleEdgeStyle ?: defaults.subtitleEdgeStyle
+            subtitleEdgeStyle = subtitleEdgeStyle ?: defaults.subtitleEdgeStyle,
+            aspectRatio = aspectRatio ?: defaults.aspectRatio
         )
     }
 
@@ -209,7 +220,8 @@ data class PlaybackSettings(
             subtitleBold = defaults.subtitleBold,
             subtitleTextColorHex = defaults.subtitleTextColorHex,
             subtitleBackgroundStyle = defaults.subtitleBackgroundStyle,
-            subtitleEdgeStyle = defaults.subtitleEdgeStyle
+            subtitleEdgeStyle = defaults.subtitleEdgeStyle,
+            aspectRatio = defaults.aspectRatio
         )
     }
 
@@ -285,7 +297,8 @@ data class PlaybackSettings(
                 subtitleBold = bool("subtitleBold", d.subtitleBold),
                 subtitleTextColorHex = long("subtitleTextColorHex", d.subtitleTextColorHex),
                 subtitleBackgroundStyle = enumOf("subtitleBackgroundStyle", SubtitleBackgroundStyle.values(), d.subtitleBackgroundStyle),
-                subtitleEdgeStyle = enumOf("subtitleEdgeStyle", SubtitleEdgeStyle.values(), d.subtitleEdgeStyle)
+                subtitleEdgeStyle = enumOf("subtitleEdgeStyle", SubtitleEdgeStyle.values(), d.subtitleEdgeStyle),
+                aspectRatio = enumOf("aspectRatio", VideoAspectRatio.values(), d.aspectRatio)
             ).normalized()
         }
     }
