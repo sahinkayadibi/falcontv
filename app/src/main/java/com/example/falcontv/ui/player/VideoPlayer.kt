@@ -15,6 +15,7 @@ import android.util.Log
 import android.view.LayoutInflater
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -120,6 +121,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -224,6 +226,8 @@ import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
 import com.example.falcontv.DeviceMemoryProfile
 import com.example.falcontv.R
+import com.example.falcontv.data.cast.CastPlaybackPayload
+import com.example.falcontv.data.cast.SystemCastFallback
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.DiscoveryCatalogs
@@ -324,7 +328,7 @@ internal object PlayerNetworkPool {
 }
 
 private enum class PlayerSettingsModal {
-    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO
+    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO, CAST
 }
 
 private enum class PlayerGestureType {
@@ -750,6 +754,8 @@ fun VideoPlayerScreen(
         currentPosMs: Long
     ) -> Result<SubtitleTrack> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("Harici altyazı desteği aktif değil.")) },
     onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
+    remoteCastSeekRequest: Pair<Long, Long>? = null,
+    onBuildCastPayload: ((activeStreamUrl: String, positionMs: Long, durationMs: Long) -> CastPlaybackPayload?)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -759,6 +765,7 @@ fun VideoPlayerScreen(
     val activity = remember(context) { context.findPlayerActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
+    val latestOnBuildCastPayload by rememberUpdatedState(onBuildCastPayload)
     val latestOnAspectRatioChanged by rememberUpdatedState(onAspectRatioChanged)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
     val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
@@ -1519,6 +1526,17 @@ fun VideoPlayerScreen(
     // Active ExoPlayer state so seamless background quality upgrades can swap instances in 1 frame
     var activeExoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var activeStreamUrl by remember { mutableStateOf("") }
+    var lastAppliedRemoteCastSeekNonce by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(remoteCastSeekRequest, activeExoPlayer) {
+        val req = remoteCastSeekRequest ?: return@LaunchedEffect
+        val player = activeExoPlayer ?: return@LaunchedEffect
+        if (req.first <= lastAppliedRemoteCastSeekNonce) return@LaunchedEffect
+        lastAppliedRemoteCastSeekNonce = req.first
+        val targetPos = req.second.coerceAtLeast(0L)
+        currentPositionMs = targetPos
+        player.seekTo(targetPos)
+        player.playWhenReady = true
+    }
     var lastAppliedRetry by remember { mutableIntStateOf(-1) }
     var lastAppliedBackgroundRestore by remember { mutableIntStateOf(0) }
     var lastAppliedSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
@@ -2624,7 +2642,16 @@ fun VideoPlayerScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    val titleEndPadding = when {
+                        isTv -> 0.dp
+                        topRightQualityBadgeText != null -> 146.dp
+                        else -> 50.dp
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = titleEndPadding)
+                    ) {
                         Text(
                             text = mediaItem.title,
                             color = Color.White,
@@ -3253,64 +3280,103 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Top-right Video Quality Badge: shown when Play is pressed, when Paused, while HUD is open,
-        // or briefly when a higher-resolution source seamlessly upgrades in the background.
-        AnimatedVisibility(
-            visible = topRightQualityBadgeText != null &&
-                errorMessage == null &&
-                (!isPlaying || showQualityPulse || areControlsVisible),
-            enter = fadeIn(),
-            exit = fadeOut(),
+        // Top-right cluster:
+        // - Left: Cast / Screen Share icon (Icons.Rounded.Cast) — visible ONLY on phone/tablet, hidden on TV.
+        // - Right: Video Quality Badge (e.g., 1080p FHD).
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
-                .padding(top = 14.dp, end = if (areControlsVisible && !isTv) 60.dp else 16.dp)
+                .padding(top = 14.dp, end = if (areControlsVisible && !isTv) 60.dp else 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val badgeText = topRightQualityBadgeText.orEmpty()
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (qualityUpgradedHighlight) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
-                } else {
-                    Color(0xCC12141C)
-                },
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (qualityUpgradedHighlight) {
-                        Color.White.copy(alpha = 0.85f)
-                    } else {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                    }
-                ),
-                modifier = Modifier
-                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
-                    .clickable {
-                        activeModal = if (videoQualities.isNotEmpty()) {
-                            PlayerSettingsModal.QUALITY
-                        } else {
-                            PlayerSettingsModal.SOURCE
+            if (!isTv) {
+                AnimatedVisibility(
+                    visible = errorMessage == null && (areControlsVisible || !isPlaying),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xCC12141C),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier.clickable {
+                            controlsInteractionNonce++
+                            activeModal = PlayerSettingsModal.CAST
+                        }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cast,
+                                contentDescription = "TV'ye Yayınla",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = topRightQualityBadgeText != null &&
+                    errorMessage == null &&
+                    (!isPlaying || showQualityPulse || areControlsVisible),
+                enter = fadeIn(),
+                exit = fadeOut()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                val badgeText = topRightQualityBadgeText.orEmpty()
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (qualityUpgradedHighlight) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                    } else {
+                        Color(0xCC12141C)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (qualityUpgradedHighlight) {
+                            Color.White.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+                        .clickable {
+                            activeModal = if (videoQualities.isNotEmpty()) {
+                                PlayerSettingsModal.QUALITY
+                            } else {
+                                PlayerSettingsModal.SOURCE
+                            }
+                        }
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.HighQuality,
-                        contentDescription = "Video Kalitesi",
-                        tint = if (qualityUpgradedHighlight) Color.White else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = if (qualityUpgradedHighlight) "? $badgeText" else badgeText,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.HighQuality,
+                            contentDescription = "Video Kalitesi",
+                            tint = if (qualityUpgradedHighlight) Color.White else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (qualityUpgradedHighlight) "? $badgeText" else badgeText,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -4075,6 +4141,82 @@ fun VideoPlayerScreen(
                         onClick = { activeModal = PlayerSettingsModal.ASPECT_RATIO }
                     )
                 }
+            }
+
+            PlayerSettingsModal.CAST -> {
+                val livePosMs = activeExoPlayer?.currentPosition?.coerceAtLeast(0L)
+                    ?: currentPositionMs.coerceAtLeast(0L)
+                val liveDurMs = activeExoPlayer?.duration?.takeIf { it > 0L }
+                    ?: totalDurationMs.coerceAtLeast(0L)
+                val liveUrl = activeStreamUrl.ifBlank { resolvedStreamUrl }.ifBlank { latestMediaItem.streamUrl }
+
+                FalconCastPickerDialog(
+                    contentTitle = pausedContentInfo?.title?.takeIf { it.isNotBlank() } ?: latestMediaItem.title,
+                    episodeLabel = pausedContentInfo?.episodeLabel.orEmpty(),
+                    positionMs = livePosMs,
+                    isLiveTv = isLiveTv,
+                    onBuildPayload = {
+                        val currentLivePos = activeExoPlayer?.currentPosition?.coerceAtLeast(0L)
+                            ?: currentPositionMs.coerceAtLeast(0L)
+                        val currentLiveDur = activeExoPlayer?.duration?.takeIf { it > 0L }
+                            ?: totalDurationMs.coerceAtLeast(0L)
+                        val currentLiveUrl = activeStreamUrl
+                            .ifBlank { resolvedStreamUrl }
+                            .ifBlank { latestMediaItem.streamUrl }
+
+                        latestOnBuildCastPayload?.invoke(currentLiveUrl, currentLivePos, currentLiveDur)
+                            ?: currentLiveUrl.takeIf { it.isNotBlank() }?.let { url ->
+                                CastPlaybackPayload(
+                                    contentId = latestMediaItem.id,
+                                    title = pausedContentInfo?.title?.takeIf { it.isNotBlank() } ?: latestMediaItem.title,
+                                    streamUrl = url,
+                                    episodeLabel = pausedContentInfo?.episodeLabel.orEmpty(),
+                                    posterUrl = pausedContentInfo?.posterUrl?.takeIf { it.isNotBlank() }
+                                        ?: latestMediaItem.posterUrl,
+                                    category = latestMediaItem.category,
+                                    positionMs = if (isLiveTv) 0L else currentLivePos,
+                                    durationMs = if (isLiveTv) 0L else currentLiveDur,
+                                    isSeries = isSeries,
+                                    isLiveTv = isLiveTv,
+                                    headers = latestMediaItem.headers,
+                                    userAgent = latestMediaItem.userAgent,
+                                    referer = latestMediaItem.referer,
+                                    origin = latestMediaItem.origin,
+                                    subtitles = latestMediaItem.subtitles,
+                                    sourcePageUrl = latestMediaItem.sourcePageUrl
+                                )
+                            }
+                    },
+                    onCastSuccess = { device ->
+                        activeExoPlayer?.pause()
+                        isPlaying = false
+                        activeModal = PlayerSettingsModal.NONE
+                        aspectToastMessage = "${device.displayName} cihazında oynatılıyor"
+                        aspectToastNonce++
+                    },
+                    onFallbackToSystemCast = { autoFallback ->
+                        activeModal = PlayerSettingsModal.NONE
+                        val opened = SystemCastFallback.openSystemCastSettings(context)
+                        if (autoFallback && opened) {
+                            runCatching {
+                                Toast.makeText(
+                                    context,
+                                    "Ağda FALCON TV bulunamadı, ekran paylaşımı açılıyor",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        } else if (!opened) {
+                            runCatching {
+                                Toast.makeText(
+                                    context,
+                                    "Ekran paylaşımı ayarları bu cihazda açılamadı",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                )
             }
 
             PlayerSettingsModal.NONE -> Unit

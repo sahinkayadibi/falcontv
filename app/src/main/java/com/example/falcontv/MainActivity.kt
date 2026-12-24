@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,6 +47,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.falcontv.data.cast.FalconCastTvAdvertiser
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.HiddenContentHelper
@@ -170,6 +172,8 @@ fun FalconTvApp(
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val activeLiveTvChannelId by viewModel.activeLiveTvChannelId.collectAsState()
+    val remoteCastSeekRequest by viewModel.remoteCastSeekRequest.collectAsState()
+    val lastCastReceivedNotice by viewModel.lastCastReceivedNotice.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
     var showSplashOverlay by rememberSaveable {
@@ -211,6 +215,51 @@ fun FalconTvApp(
     }
 
     val isTvDevice = remember(context) { isTelevisionDevice(context) }
+
+    // TV modunda yerel ağda NSD ("_falcontv._tcp.") + port 8989 HTTP Cast alıcısı yayınla
+    val tvCastAdvertiser = remember(context, isTvDevice) {
+        if (isTvDevice) {
+            FalconCastTvAdvertiser(
+                context = context,
+                onCastPlaybackReceived = { payload ->
+                    viewModel.playIncomingCastPayload(payload)
+                }
+            )
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(tvCastAdvertiser, lifecycleOwner) {
+        val advertiser = tvCastAdvertiser
+        if (advertiser == null) {
+            onDispose {}
+        } else {
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                advertiser.start()
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> advertiser.start()
+                    Lifecycle.Event.ON_STOP -> advertiser.stop()
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                advertiser.stop()
+            }
+        }
+    }
+
+    LaunchedEffect(lastCastReceivedNotice) {
+        val notice = lastCastReceivedNotice ?: return@LaunchedEffect
+        showSplashOverlay = false
+        runCatching {
+            Toast.makeText(context, notice.second, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     ForceHideImeOnPauseEffect()
 
@@ -426,6 +475,10 @@ fun FalconTvApp(
                         },
                         onProgressUpdate = { posMs, durMs ->
                             viewModel.onPlaybackProgress(posMs, durMs)
+                        },
+                        remoteCastSeekRequest = remoteCastSeekRequest,
+                        onBuildCastPayload = { streamUrl, posMs, durMs ->
+                            viewModel.buildCastPayloadForCurrentPlayback(streamUrl, posMs, durMs)
                         },
                         onBack = { viewModel.dismissPlayer() }
                     )

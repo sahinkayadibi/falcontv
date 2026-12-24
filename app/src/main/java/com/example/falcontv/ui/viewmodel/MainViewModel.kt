@@ -1,9 +1,12 @@
 package com.example.falcontv.ui.viewmodel
 
 import android.app.Application
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.falcontv.BuildConfig
+import com.example.falcontv.data.cast.CastPlaybackPayload
+import com.example.falcontv.data.cast.FalconCastProtocol
 import com.example.falcontv.data.model.AccountSheetTab
 import com.example.falcontv.data.model.AppLanguage
 import com.example.falcontv.data.model.AppOrientationMode
@@ -246,6 +249,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _playingMedia = MutableStateFlow<MediaItem?>(null)
     val playingMedia: StateFlow<MediaItem?> = _playingMedia.asStateFlow()
+
+    private val _remoteCastSeekRequest = MutableStateFlow<Pair<Long, Long>?>(null)
+    val remoteCastSeekRequest: StateFlow<Pair<Long, Long>?> = _remoteCastSeekRequest.asStateFlow()
+
+    private val _lastCastReceivedNotice = MutableStateFlow<Pair<Long, String>?>(null)
+    val lastCastReceivedNotice: StateFlow<Pair<Long, String>?> = _lastCastReceivedNotice.asStateFlow()
 
     private val _activeLiveTvChannelId = MutableStateFlow<String?>(null)
     val activeLiveTvChannelId: StateFlow<String?> = _activeLiveTvChannelId.asStateFlow()
@@ -6145,6 +6154,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
         _cloudflareUrlToResolve.value = null
+    }
+
+    fun buildCastPayloadForCurrentPlayback(
+        activeStreamUrl: String,
+        positionMs: Long,
+        durationMs: Long
+    ): CastPlaybackPayload? {
+        val playing = _playingMedia.value ?: return null
+        val targetStreamUrl = activeStreamUrl.trim().ifBlank { playing.streamUrl.trim() }
+        if (targetStreamUrl.isBlank()) return null
+
+        val detail = _selectedContentDetail.value
+        val progress = activeWatchProgressMeta
+        val isLiveTvPlayback = _activeLiveTvChannelId.value != null
+        val pausedInfo = if (isLiveTvPlayback) null else buildPausedContentInfoForCurrentPlayback()
+        val isSeriesPlayback = !isLiveTvPlayback && (
+            isCurrentPlaybackSeries() ||
+                progress?.isSeries == true ||
+                detail?.isSeries == true
+            )
+
+        val mainTitle = pausedInfo?.title?.takeIf { it.isNotBlank() }
+            ?: detail?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: progress?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: playing.title.trim()
+
+        val episodeLabel = if (isSeriesPlayback) {
+            pausedInfo?.episodeLabel?.takeIf { it.isNotBlank() }
+                ?: listOf(
+                    progress?.episodeCode.orEmpty().trim(),
+                    progress?.episodeTitle.orEmpty().trim()
+                ).filter { it.isNotBlank() }.joinToString(" • ")
+        } else {
+            ""
+        }
+
+        val senderModel = listOf(Build.MANUFACTURER.orEmpty().trim(), Build.MODEL.orEmpty().trim())
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
+            .ifBlank { "Telefon" }
+
+        return CastPlaybackPayload(
+            contentId = playing.id,
+            title = mainTitle,
+            streamUrl = targetStreamUrl,
+            episodeLabel = episodeLabel,
+            episodeUrl = progress?.episodeUrl.orEmpty(),
+            contentDetailUrl = progress?.contentDetailUrl.orEmpty().ifBlank { currentContentDetailUrl },
+            posterUrl = pausedInfo?.posterUrl?.takeIf { it.isNotBlank() } ?: playing.posterUrl,
+            category = playing.category,
+            positionMs = if (isLiveTvPlayback) 0L else positionMs.coerceAtLeast(0L),
+            durationMs = if (isLiveTvPlayback) 0L else durationMs.coerceAtLeast(0L),
+            isSeries = isSeriesPlayback,
+            isLiveTv = isLiveTvPlayback,
+            headers = playing.headers,
+            userAgent = playing.userAgent,
+            referer = playing.referer,
+            origin = playing.origin,
+            subtitles = playing.subtitles,
+            sourcePageUrl = playing.sourcePageUrl,
+            senderDeviceName = senderModel
+        )
+    }
+
+    fun playIncomingCastPayload(payload: CastPlaybackPayload) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            PlayerNetworkPool.prewarmUrl(payload.streamUrl)
+            cancelExtraction()
+            activeSwitchSourceJob?.cancel()
+            activeSwitchSourceJob = null
+            resetBackgroundQualityUpgradeState(cancelEnrichment = true)
+            resetPlaybackRecoverySession()
+
+            _playingWebPage.value = null
+            _isSwitchingSource.value = false
+            _streamExtractError.value = null
+            _isExtractingStream.value = false
+            _isProviderManagerVisible.value = false
+            _isSourceDialogVisible.value = false
+            _accountDialogMode.value = null
+            _playbackSettingsSection.value = null
+            _appSettingsSection.value = null
+            _isUpdateDialogVisible.value = false
+            _showM3uManagerSheet.value = false
+            _selectedContentDetail.value = null
+            _selectedContentDetailUrl.value = ""
+            _isLoadingDetail.value = false
+
+            val castMedia = FalconCastProtocol.toMediaItem(payload)
+            val matchedLiveChannelId = if (payload.isLiveTv) {
+                _liveTvChannels.value.firstOrNull { ch ->
+                    ch.id == payload.contentId || ch.streamUrl == payload.streamUrl
+                }?.id ?: payload.contentId.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            _activeLiveTvChannelId.value = matchedLiveChannelId
+
+            if (!payload.isLiveTv && (payload.episodeUrl.isNotBlank() || payload.contentDetailUrl.isNotBlank())) {
+                val epUrl = payload.episodeUrl.ifBlank { payload.contentDetailUrl }
+                val detailUrl = payload.contentDetailUrl.ifBlank { epUrl }
+                val epKey = WatchProgressHelper.normalizeEpisodeKey(epUrl)
+                val cKey = WatchProgressHelper.extractContentKey(epUrl, detailUrl)
+                currentContentDetailUrl = detailUrl
+                activeWatchProgressMeta = WatchProgress(
+                    episodeKey = epKey,
+                    contentKey = cKey,
+                    title = payload.title.ifBlank { castMedia.title },
+                    episodeTitle = if (payload.isSeries) payload.episodeLabel else "",
+                    episodeCode = "",
+                    posterUrl = payload.posterUrl,
+                    contentDetailUrl = detailUrl,
+                    episodeUrl = epUrl,
+                    category = payload.category,
+                    isSeries = payload.isSeries,
+                    positionMs = payload.positionMs.coerceAtLeast(0L),
+                    durationMs = payload.durationMs.coerceAtLeast(0L)
+                )
+            } else {
+                activeWatchProgressMeta = null
+            }
+
+            pendingResumePositionMs = castMedia.startPositionMs
+            _currentPlayingEpisodeTitle.value = castMedia.title
+
+            val existing = _playingMedia.value
+            val nowNonce = System.currentTimeMillis()
+            if (existing != null && existing.streamUrl == castMedia.streamUrl && !payload.isLiveTv) {
+                _playingMedia.value = castMedia
+                _remoteCastSeekRequest.value = nowNonce to castMedia.startPositionMs
+            } else {
+                _remoteCastSeekRequest.value = null
+                _playingMedia.value = castMedia
+            }
+
+            val timeHint = if (!payload.isLiveTv && castMedia.startPositionMs >= 1_000L) {
+                " (${FalconCastProtocol.formatPosition(castMedia.startPositionMs)})"
+            } else {
+                ""
+            }
+            _lastCastReceivedNotice.value = nowNonce to "Yayın alındı: ${castMedia.title}$timeHint"
+        }
     }
 
     override fun onCleared() {
