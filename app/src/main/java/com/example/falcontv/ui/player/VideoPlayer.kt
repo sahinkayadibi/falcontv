@@ -21,8 +21,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -141,16 +146,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -171,6 +178,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -263,6 +272,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import android.graphics.Color as AndroidColor
 import androidx.media3.common.MediaItem as ExoMediaItem
 
@@ -2647,9 +2657,52 @@ fun VideoPlayerScreen(
             )
         }
 
+        // Loading / Switching Source Indicator State
+        val isInitialOrSwitchLoading = errorMessage == null && (
+            resolvedStreamUrl.isBlank() ||
+                isSwitchingSource ||
+                !hasRenderedFirstFrame ||
+                isBuffering
+            )
+        val effectiveLoadingStage = when {
+            errorMessage != null -> PlayerLoadingStage.IDLE
+            !isInitialOrSwitchLoading -> PlayerLoadingStage.READY
+            resolvedStreamUrl.isBlank() -> {
+                when (loadingStage) {
+                    PlayerLoadingStage.RESOLVING_STREAM -> PlayerLoadingStage.RESOLVING_STREAM
+                    else -> PlayerLoadingStage.SEARCHING_SOURCE
+                }
+            }
+            isSwitchingSource -> {
+                when (loadingStage) {
+                    PlayerLoadingStage.SEARCHING_SOURCE -> PlayerLoadingStage.SEARCHING_SOURCE
+                    PlayerLoadingStage.BUFFERING -> PlayerLoadingStage.BUFFERING
+                    else -> PlayerLoadingStage.RESOLVING_STREAM
+                }
+            }
+            else -> PlayerLoadingStage.BUFFERING
+        }
+        var showFillLoadingOverlay by remember { mutableStateOf(isInitialOrSwitchLoading) }
+        var fillLoadingSessionId by remember { mutableIntStateOf(0) }
+        LaunchedEffect(isInitialOrSwitchLoading, errorMessage) {
+            if (errorMessage != null) {
+                showFillLoadingOverlay = false
+            } else if (isInitialOrSwitchLoading) {
+                if (!showFillLoadingOverlay) {
+                    fillLoadingSessionId++
+                }
+                showFillLoadingOverlay = true
+            } else if (showFillLoadingOverlay) {
+                // Keep overlay briefly while progress completes smoothly to 100% before fading out
+                delay(360L)
+                showFillLoadingOverlay = false
+            }
+        }
+        val isFillLoadingVisible = showFillLoadingOverlay && errorMessage == null
+
         // HUD Controls Overlay
         AnimatedVisibility(
-            visible = areControlsVisible,
+            visible = areControlsVisible && !isFillLoadingVisible,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -2670,7 +2723,6 @@ fun VideoPlayerScreen(
                     Box(
                         modifier = Modifier
                             .size(if (isTv) 44.dp else 40.dp)
-                            .clip(CircleShape)
                             .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -2813,7 +2865,6 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .size(64.dp)
                                 .focusRequester(playPauseFocusRequester)
-                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     borderWidth = 3.dp,
@@ -2857,7 +2908,8 @@ fun VideoPlayerScreen(
                         !isBuffering &&
                         !isSwitchingSource &&
                         errorMessage == null &&
-                        activeModal == PlayerSettingsModal.NONE
+                        activeModal == PlayerSettingsModal.NONE &&
+                        !isFillLoadingVisible
                     val pausedSideOffset = if (showPausedSideCard && (isLandscape || isTv)) {
                         val cardW = if (isTv) 304.dp else 264.dp
                         (cardW / 2) + 10.dp
@@ -2876,7 +2928,6 @@ fun VideoPlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clip(CircleShape)
                                     .tvFocusHighlight(
                                         shape = CircleShape,
                                         scaleOnFocus = 1.12f,
@@ -2902,7 +2953,6 @@ fun VideoPlayerScreen(
                         Box(
                             modifier = Modifier
                                 .size(52.dp)
-                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     scaleOnFocus = 1.12f,
@@ -2931,7 +2981,6 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .size(66.dp)
                                 .focusRequester(playPauseFocusRequester)
-                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     borderWidth = 3.dp,
@@ -2958,7 +3007,6 @@ fun VideoPlayerScreen(
                         Box(
                             modifier = Modifier
                                 .size(52.dp)
-                                .clip(CircleShape)
                                 .tvFocusHighlight(
                                     shape = CircleShape,
                                     scaleOnFocus = 1.12f,
@@ -2985,7 +3033,6 @@ fun VideoPlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clip(CircleShape)
                                     .tvFocusHighlight(
                                         shape = CircleShape,
                                         scaleOnFocus = 1.12f,
@@ -3205,7 +3252,6 @@ fun VideoPlayerScreen(
                             if (hasAdjacentLiveChannels) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(CircleShape)
                                         .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
@@ -3220,7 +3266,6 @@ fun VideoPlayerScreen(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .clip(CircleShape)
                                         .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
@@ -3244,7 +3289,6 @@ fun VideoPlayerScreen(
                             if (!isLiveTv || subtitleTracks.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(CircleShape)
                                         .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
@@ -3257,7 +3301,6 @@ fun VideoPlayerScreen(
                             }
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -3275,7 +3318,6 @@ fun VideoPlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .focusRequester(settingsIconFocusRequester)
-                                    .clip(CircleShape)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -3299,7 +3341,8 @@ fun VideoPlayerScreen(
             !isBuffering &&
             !isSwitchingSource &&
             errorMessage == null &&
-            activeModal == PlayerSettingsModal.NONE
+            activeModal == PlayerSettingsModal.NONE &&
+            !isFillLoadingVisible
         val isWidePausedLayout = isLandscape || isTv
         AnimatedVisibility(
             visible = showPausedContentOverlay,
@@ -3397,7 +3440,7 @@ fun VideoPlayerScreen(
         ) {
             if (!isTv) {
                 AnimatedVisibility(
-                    visible = errorMessage == null && (areControlsVisible || !isPlaying),
+                    visible = errorMessage == null && !isFillLoadingVisible && (areControlsVisible || !isPlaying),
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -3431,6 +3474,7 @@ fun VideoPlayerScreen(
             AnimatedVisibility(
                 visible = topRightQualityBadgeText != null &&
                     errorMessage == null &&
+                    !isFillLoadingVisible &&
                     (!isPlaying || showQualityPulse || areControlsVisible),
                 enter = fadeIn(),
                 exit = fadeOut()
@@ -3534,7 +3578,6 @@ fun VideoPlayerScreen(
                     Box(
                         modifier = Modifier
                             .size(28.dp)
-                            .clip(CircleShape)
                             .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -3729,49 +3772,8 @@ fun VideoPlayerScreen(
         }
 
         // Loading / Switching Source Indicator (One-way staged bottom-to-top progressive fill with TMDB logo or title)
-        val isInitialOrSwitchLoading = errorMessage == null && (
-            resolvedStreamUrl.isBlank() ||
-                isSwitchingSource ||
-                !hasRenderedFirstFrame ||
-                isBuffering
-            )
-        val effectiveLoadingStage = when {
-            errorMessage != null -> PlayerLoadingStage.IDLE
-            !isInitialOrSwitchLoading -> PlayerLoadingStage.READY
-            resolvedStreamUrl.isBlank() -> {
-                when (loadingStage) {
-                    PlayerLoadingStage.RESOLVING_STREAM -> PlayerLoadingStage.RESOLVING_STREAM
-                    else -> PlayerLoadingStage.SEARCHING_SOURCE
-                }
-            }
-            isSwitchingSource -> {
-                when (loadingStage) {
-                    PlayerLoadingStage.SEARCHING_SOURCE -> PlayerLoadingStage.SEARCHING_SOURCE
-                    PlayerLoadingStage.BUFFERING -> PlayerLoadingStage.BUFFERING
-                    else -> PlayerLoadingStage.RESOLVING_STREAM
-                }
-            }
-            else -> PlayerLoadingStage.BUFFERING
-        }
-        var showFillLoadingOverlay by remember { mutableStateOf(isInitialOrSwitchLoading) }
-        var fillLoadingSessionId by remember { mutableIntStateOf(0) }
-        LaunchedEffect(isInitialOrSwitchLoading, errorMessage) {
-            if (errorMessage != null) {
-                showFillLoadingOverlay = false
-            } else if (isInitialOrSwitchLoading) {
-                if (!showFillLoadingOverlay) {
-                    fillLoadingSessionId++
-                }
-                showFillLoadingOverlay = true
-            } else if (showFillLoadingOverlay) {
-                // Keep overlay briefly while progress completes smoothly to 100% before fading out
-                delay(360L)
-                showFillLoadingOverlay = false
-            }
-        }
-
         AnimatedVisibility(
-            visible = showFillLoadingOverlay && errorMessage == null,
+            visible = isFillLoadingVisible,
             enter = fadeIn(animationSpec = tween(durationMillis = 150)),
             exit = fadeOut(animationSpec = tween(durationMillis = 360)),
             modifier = Modifier.fillMaxSize()
@@ -4482,6 +4484,20 @@ private fun PlayerFillLoadingOverlay(
         label = "videoProgressiveFill"
     )
 
+    val infiniteTransition = rememberInfiniteTransition(label = "waveTransition")
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wavePhase"
+    )
+
+    val density = LocalDensity.current
+    val amplitudePx = with(density) { 8.dp.toPx() }
+
     var logoLoadFailed by remember(logoUrl) { mutableStateOf(false) }
     val showLogo = !logoUrl.isNullOrBlank() && !logoLoadFailed
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -4495,22 +4511,20 @@ private fun PlayerFillLoadingOverlay(
         )
     }
 
-    val backdropColor = when {
-        opaqueBackdrop -> Color(0xEE05070E)
-        dimBackground -> Color.Black.copy(alpha = 0.62f)
-        else -> Color.Transparent
-    }
+    val backdropColor = Color(0xFF0A0A0F)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .then(
-                if (backdropColor != Color.Transparent) {
-                    Modifier.background(backdropColor)
+            .background(backdropColor)
+            .pointerInput(Unit) {}
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.key == Key.Back || keyEvent.key == Key.Escape) {
+                    false
                 } else {
-                    Modifier
+                    true
                 }
-            ),
+            },
         contentAlignment = Alignment.Center
     ) {
         if (onBackClick != null) {
@@ -4549,7 +4563,7 @@ private fun PlayerFillLoadingOverlay(
                             .heightIn(min = 56.dp, max = maxLogoHeight)
                             .alpha(0.25f)
                     )
-                    // Top layer: vivid full-color logo clipped from bottom up
+                    // Top layer: vivid full-color logo with liquid wave fill effect
                     AsyncImage(
                         model = logoUrl,
                         contentDescription = null,
@@ -4557,18 +4571,13 @@ private fun PlayerFillLoadingOverlay(
                         onError = { logoLoadFailed = true },
                         modifier = Modifier
                             .matchParentSize()
-                            .drawWithContent {
-                                val clamped = fillProgress.coerceIn(0f, 1f)
-                                val clipTop = size.height * (1f - clamped)
-                                clipRect(
-                                    left = 0f,
-                                    top = clipTop,
-                                    right = size.width,
-                                    bottom = size.height
-                                ) {
-                                    this@drawWithContent.drawContent()
-                                }
-                            }
+                            .clip(
+                                WaveFillShape(
+                                    progress = fillProgress,
+                                    wavePhase = wavePhase,
+                                    amplitudePx = amplitudePx
+                                )
+                            )
                     )
                 }
             } else {
@@ -4588,7 +4597,7 @@ private fun PlayerFillLoadingOverlay(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    // Top layer: vivid colorful bold title filling smoothly from bottom up
+                    // Top layer: vivid colorful bold title with liquid wave fill effect
                     Text(
                         text = displayText,
                         style = TextStyle(
@@ -4601,18 +4610,13 @@ private fun PlayerFillLoadingOverlay(
                         ),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.drawWithContent {
-                            val clamped = fillProgress.coerceIn(0f, 1f)
-                            val clipTop = size.height * (1f - clamped)
-                            clipRect(
-                                left = 0f,
-                                top = clipTop,
-                                right = size.width,
-                                bottom = size.height
-                            ) {
-                                this@drawWithContent.drawContent()
-                            }
-                        }
+                        modifier = Modifier.clip(
+                            WaveFillShape(
+                                progress = fillProgress,
+                                wavePhase = wavePhase,
+                                amplitudePx = amplitudePx
+                            )
+                        )
                     )
                 }
             }
@@ -4633,6 +4637,50 @@ private fun PlayerFillLoadingOverlay(
                 }
             }
         }
+    }
+}
+
+private class WaveFillShape(
+    private val progress: Float,
+    private val wavePhase: Float,
+    private val amplitudePx: Float,
+    private val waveCount: Float = 1.6f
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= 0f) {
+            return Outline.Generic(Path())
+        }
+        if (p >= 1f) {
+            return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
+        }
+
+        val width = size.width
+        val height = size.height
+        val baseWaterY = height * (1f - p)
+
+        val path = Path().apply {
+            moveTo(0f, height)
+            val startY = (baseWaterY + sin(wavePhase) * amplitudePx).coerceIn(0f, height)
+            lineTo(0f, startY)
+
+            val steps = 40
+            for (i in 1..steps) {
+                val x = (width * i) / steps
+                val angle = wavePhase + (i.toFloat() / steps) * (2f * Math.PI.toFloat() * waveCount)
+                val y = (baseWaterY + sin(angle) * amplitudePx).coerceIn(0f, height)
+                lineTo(x, y)
+            }
+
+            lineTo(width, height)
+            close()
+        }
+
+        return Outline.Generic(path)
     }
 }
 
