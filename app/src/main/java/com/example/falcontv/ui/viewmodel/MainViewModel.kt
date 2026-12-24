@@ -71,6 +71,7 @@ import com.example.falcontv.data.update.UpdateWorkScheduler
 import com.example.falcontv.ui.player.AdjacentEpisodes
 import com.example.falcontv.ui.player.PendingQualityUpgrade
 import com.example.falcontv.ui.player.PlaybackRecoveryResult
+import com.example.falcontv.ui.player.PlayerLoadingStage
 import com.example.falcontv.ui.player.PlayerNetworkPool
 import com.example.falcontv.ui.player.PlayerPausedContentInfo
 import com.example.falcontv.ui.player.PlayerPlaybackHelper
@@ -264,6 +265,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isSwitchingSource = MutableStateFlow(false)
     val isSwitchingSource: StateFlow<Boolean> = _isSwitchingSource.asStateFlow()
+
+    private val _playerLoadingStage = MutableStateFlow(PlayerLoadingStage.IDLE)
+    val playerLoadingStage: StateFlow<PlayerLoadingStage> = _playerLoadingStage.asStateFlow()
+
+    private fun startImmediatePlayerLoading(
+        title: String,
+        posterUrl: String = "",
+        category: String = "",
+        startPositionMs: Long = 0L
+    ) {
+        _activeLiveTvChannelId.value = null
+        _streamExtractError.value = null
+        _playingWebPage.value = null
+        _isExtractingStream.value = true
+        _playerLoadingStage.value = PlayerLoadingStage.SEARCHING_SOURCE
+        val existingPendingId = _playingMedia.value?.takeIf { it.streamUrl.isBlank() }?.id
+        _playingMedia.value = MediaItem(
+            id = existingPendingId ?: java.util.UUID.randomUUID().toString(),
+            title = title,
+            posterUrl = posterUrl,
+            streamUrl = "",
+            category = category,
+            startPositionMs = startPositionMs
+        )
+    }
+
+    private fun clearPreparingPlayerIfStillLoading() {
+        if (_playingMedia.value?.streamUrl?.isBlank() == true) {
+            _playingMedia.value = null
+        }
+        _playerLoadingStage.value = PlayerLoadingStage.IDLE
+    }
 
     private val qualityUpgradeLock = Any()
     private var activePlaybackVideoWidth: Int = 0
@@ -668,10 +701,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (targetDetailItem != null) {
             continueWatchingDetailPreloadJob = viewModelScope.launch {
                 combine(_playingMedia, _playingWebPage) { media, web ->
-                    media != null || web != null
+                    media?.streamUrl?.isNotBlank() == true || web != null
                 }.first { it }
                 delay(1_200L)
-                if ((_playingMedia.value != null || _playingWebPage.value != null) &&
+                if ((_playingMedia.value?.streamUrl?.isNotBlank() == true || _playingWebPage.value != null) &&
                     _selectedContentDetail.value == null &&
                     returnDetailOnPlayerDismiss?.detailUrl == targetDetailItem.detailUrl
                 ) {
@@ -685,6 +718,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             url = progress.episodeUrl,
             episodeCode = progress.episodeCode,
             thumbnailUrl = progress.posterUrl
+        )
+
+        val immediateTitle = if (progress.episodeTitle.isNotBlank() &&
+            !progress.episodeTitle.equals(progress.title, ignoreCase = true) &&
+            !progress.episodeTitle.equals("OYNAT", ignoreCase = true)
+        ) {
+            "${progress.title} - ${progress.episodeTitle}"
+        } else {
+            progress.title
+        }
+        startImmediatePlayerLoading(
+            title = immediateTitle,
+            posterUrl = progress.posterUrl,
+            category = progress.category,
+            startPositionMs = pendingResumePositionMs
         )
 
         // Ensure detail metadata (including originalTitle for TMDb matching) is ready before playing
@@ -705,6 +753,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                if (_playingMedia.value == null && !_isExtractingStream.value) return@launch
                 playEpisodeInternal(
                     episode = episode,
                     overrideTitle = progress.title,
@@ -2238,6 +2287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isSwitchingSource.value = false
         _streamExtractError.value = null
         _isExtractingStream.value = false
+        _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
         _activeLiveTvChannelId.value = channel.id
         _playingMedia.value = MediaItem(
             id = channel.id,
@@ -3308,21 +3358,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingResumePositionMs = 0L
 
             activePlayJob = viewModelScope.launch {
-                _isExtractingStream.value = true
-                _streamExtractError.value = null
+                startImmediatePlayerLoading(
+                    title = contentItem.title,
+                    posterUrl = contentItem.posterUrl,
+                    category = _activeProvider.value?.name ?: "Video"
+                )
+                _playerLoadingStage.value = PlayerLoadingStage.RESOLVING_STREAM
 
                 val result = repository.extractEpisodeStream(episode.url)
                 result.onSuccess { media ->
                     _isExtractingStream.value = false
                     _sniffingPageUrl.value = null
                     _activeLiveTvChannelId.value = null
+                    _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
+                    val preservedId = _playingMedia.value?.takeIf { it.streamUrl.isBlank() }?.id
                     _playingMedia.value = media.copy(
+                        id = preservedId ?: media.id,
                         title = contentItem.title,
                         category = _activeProvider.value?.name ?: "Video"
                     )
                 }.onFailure {
                     _isExtractingStream.value = false
                     _sniffingPageUrl.value = null
+                    clearPreparingPlayerIfStillLoading()
                     _playingWebPage.value = contentItem.title to episode.url
                 }
             }
@@ -4393,15 +4451,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (msg.startsWith("CLOUDFLARE_REQUIRED:")) {
             val cfUrl = msg.substringAfter("CLOUDFLARE_REQUIRED:")
             _isExtractingStream.value = false
+            clearPreparingPlayerIfStillLoading()
             if (!requestCloudflareDialog(cfUrl, retryAction)) {
                 _playingWebPage.value = null
                 _streamExtractError.value = "Kaynak site güvenlik doğrulaması otomatik geçilemedi. Lütfen başka bir kaynak deneyin."
             }
         } else if (allowWebFallback && !msg.startsWith("NO_VIDEO_AVAILABLE:")) {
             _isExtractingStream.value = false
+            clearPreparingPlayerIfStillLoading()
             _playingWebPage.value = displayTitle to pageUrl
         } else {
             _isExtractingStream.value = false
+            clearPreparingPlayerIfStillLoading()
             _playingWebPage.value = null
             _streamExtractError.value = formatStreamError(msg)
         }
@@ -4428,6 +4489,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         forceRefresh: Boolean = false,
         retryAction: () -> Unit
     ): Result<MediaItem> {
+        _playerLoadingStage.value = PlayerLoadingStage.RESOLVING_STREAM
         if (forceRefresh) {
             preExtractedStreamCache.remove(pageUrl)
             if (activePreExtractUrl == pageUrl) {
@@ -4474,6 +4536,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isExtractingStream.value = false
             _sniffingPageUrl.value = null
             _playingWebPage.value = null
+            _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
             if (providerName.isNotBlank()) {
                 updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = providerName) }
             }
@@ -4482,7 +4545,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val resumeMs = pendingResumePositionMs.coerceAtLeast(0L)
             _activeLiveTvChannelId.value = null
+            val preservedId = _playingMedia.value?.takeIf { it.streamUrl.isBlank() }?.id
             _playingMedia.value = media.copy(
+                id = preservedId ?: media.id,
                 title = displayTitle,
                 category = providerName,
                 sourceOptions = taggedOptions,
@@ -4541,10 +4606,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resetPlaybackRecoverySession()
         activePlaybackOriginalTitle = overrideOriginalTitle
         activePlayJob = viewModelScope.launch {
-            _isExtractingStream.value = true
-            _streamExtractError.value = null
-            _playingWebPage.value = null
-
             val baseTitle = overrideTitle.ifBlank {
                 episode.title.takeUnless { it.equals("OYNAT", ignoreCase = true) } ?: "Video"
             }
@@ -4584,6 +4645,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             _currentPlayingEpisodeTitle.value = title
+            startImmediatePlayerLoading(
+                title = title,
+                posterUrl = overridePosterUrl.ifBlank { episode.thumbnailUrl },
+                category = overrideCategory,
+                startPositionMs = pendingResumePositionMs
+            )
             android.util.Log.d(
                 "FalconTV",
                 "playEpisode started for: $title, url: ${episode.url}, resumeMs=$pendingResumePositionMs"
@@ -5152,6 +5219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val deferredMsg = deferredFailure!!.first.message.orEmpty()
                     if (deferredMsg.startsWith("CLOUDFLARE_REQUIRED:")) {
                         _isExtractingStream.value = false
+                        clearPreparingPlayerIfStillLoading()
                         _playingWebPage.value = null
                         _streamExtractError.value = if (isTv) {
                             "Bu bölüm için oynatılabilir kaynak bulunamadı."
@@ -5177,6 +5245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 _isExtractingStream.value = false
+                clearPreparingPlayerIfStillLoading()
                 _streamExtractError.value = if (isTv) {
                     "Bu bölüm için oynatılabilir kaynak bulunamadı."
                 } else {
@@ -5326,9 +5395,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _providerPlaybackOptions.value = null
         val episodeTitle = _currentPlayingEpisodeTitle.value.ifBlank { "Video" }
         viewModelScope.launch {
-            _isExtractingStream.value = true
-            _streamExtractError.value = null
-            _playingWebPage.value = null
+            startImmediatePlayerLoading(
+                title = episodeTitle,
+                category = option.providerName
+            )
             extractAndPlayDirect(
                 pageUrl = option.pageUrl,
                 providerName = option.providerName,
@@ -5343,6 +5413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
         _playingWebPage.value = null
+        _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
 
         val headers = mutableMapOf<String, String>()
         cookieHeader?.let { headers["Cookie"] = it }
@@ -5350,7 +5421,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _playingWebPage.value = null
         _activeLiveTvChannelId.value = null
+        val preservedId = _playingMedia.value?.takeIf { it.streamUrl.isBlank() }?.id
         _playingMedia.value = MediaItem(
+            id = preservedId ?: java.util.UUID.randomUUID().toString(),
             title = _currentPlayingEpisodeTitle.value.ifBlank { "Video" },
             streamUrl = streamUrl,
             headers = headers,
@@ -5608,6 +5681,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         activeSwitchSourceJob = viewModelScope.launch {
             _isSwitchingSource.value = true
+            _playerLoadingStage.value = PlayerLoadingStage.RESOLVING_STREAM
             try {
                 val result = repository.extractStreamForSourceOption(option, current.sourceOptions)
                 if (_playingMedia.value?.id != current.id) return@launch
@@ -5616,6 +5690,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (providerLabel.isNotBlank()) {
                         updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = providerLabel) }
                     }
+                    _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
                     _playingMedia.value = newMedia.copy(
                         id = current.id,
                         title = current.title,
@@ -5625,6 +5700,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isFromCache = false
                     )
                 }.onFailure { err ->
+                    _playerLoadingStage.value = PlayerLoadingStage.IDLE
                     StreamPlaybackUtils.logSourceFailure(
                         stage = "ManualSwitchSource",
                         sourceLabel = option.providerName.ifBlank { option.label },
@@ -6113,6 +6189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playingMedia.value = null
         _playingWebPage.value = null
         _isSwitchingSource.value = false
+        _playerLoadingStage.value = PlayerLoadingStage.IDLE
         _streamExtractError.value = null
         pendingResumePositionMs = 0L
         cancelExtraction()
@@ -6154,6 +6231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isExtractingStream.value = false
         _sniffingPageUrl.value = null
         _cloudflareUrlToResolve.value = null
+        clearPreparingPlayerIfStillLoading()
     }
 
     fun buildCastPayloadForCurrentPlayback(
@@ -6287,6 +6365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _remoteCastSeekRequest.value = nowNonce to castMedia.startPositionMs
             } else {
                 _remoteCastSeekRequest.value = null
+                _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
                 _playingMedia.value = castMedia
             }
 

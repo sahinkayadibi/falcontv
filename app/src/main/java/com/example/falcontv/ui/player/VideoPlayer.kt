@@ -21,12 +21,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -38,8 +35,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,9 +45,9 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -78,6 +76,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
@@ -85,6 +84,7 @@ import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
@@ -97,6 +97,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
@@ -104,6 +105,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -118,19 +120,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -148,6 +142,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -219,9 +214,9 @@ import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleExtractor
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
 import com.example.falcontv.DeviceMemoryProfile
@@ -690,12 +685,21 @@ data class PlayerPausedContentInfo(
     val smartSigns: List<SmartSign> = emptyList()
 )
 
+enum class PlayerLoadingStage {
+    IDLE,
+    SEARCHING_SOURCE,
+    RESOLVING_STREAM,
+    BUFFERING,
+    READY
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(
     mediaItem: MediaItem,
     resolvedStreamUrl: String,
     isSwitchingSource: Boolean = false,
+    loadingStage: PlayerLoadingStage = PlayerLoadingStage.IDLE,
     playbackSettings: PlaybackSettings = PlaybackSettings(),
     onAspectRatioChanged: (VideoAspectRatio) -> Unit = {},
     appOrientationMode: AppOrientationMode = AppOrientationMode.AUTO,
@@ -791,7 +795,16 @@ fun VideoPlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var hasReachedReady by remember { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    // Fallback safety if onRenderedFirstFrame does not fire (e.g., audio-only or reused surface)
+    LaunchedEffect(hasReachedReady, isBuffering, isSwitchingSource, resolvedStreamUrl, hasRenderedFirstFrame) {
+        if (hasReachedReady && !isBuffering && !isSwitchingSource && resolvedStreamUrl.isNotBlank() && !hasRenderedFirstFrame) {
+            delay(250L)
+            hasRenderedFirstFrame = true
+        }
+    }
     var retryTrigger by remember { mutableIntStateOf(0) }
     var autoRetryAttemptedForUrl by remember(mediaItem.id) { mutableStateOf("") }
     var autoFailoverBanner by remember(mediaItem.id) { mutableStateOf<String?>(null) }
@@ -1165,6 +1178,10 @@ fun VideoPlayerScreen(
                         selectedAudioLabel
                     )
                 }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -1553,7 +1570,21 @@ fun VideoPlayerScreen(
         backgroundRestoreTrigger,
         isStoppedInBackground
     ) {
-        if (isStoppedInBackground || resolvedStreamUrl.isBlank()) {
+        if (isStoppedInBackground) {
+            return@LaunchedEffect
+        }
+        if (resolvedStreamUrl.isBlank()) {
+            hasReachedReady = false
+            hasRenderedFirstFrame = false
+            isBuffering = true
+            errorMessage = null
+            activeExoPlayer?.let { p ->
+                activeListener?.let { p.removeListener(it) }
+                activeListener = null
+                p.stop()
+                p.clearMediaItems()
+            }
+            activeStreamUrl = ""
             return@LaunchedEffect
         }
         val isRestoringFromBackground = activeExoPlayer == null &&
@@ -1578,6 +1609,7 @@ fun VideoPlayerScreen(
         val isExplicitRetry = retryTrigger != lastAppliedRetry && lastAppliedRetry >= 0
 
         hasReachedReady = false
+        hasRenderedFirstFrame = false
         isBuffering = true
         errorMessage = null
         activeVideoWidth = 0
@@ -2110,11 +2142,15 @@ fun VideoPlayerScreen(
     }
 
     // Layered Back Button flow:
-    // 1) Close open settings modal -> 2) Close visible HUD controls -> 3) Exit player
+    // 1) Close open settings modal -> 2) Exit immediately if still loading initial stream ->
+    // 3) Close visible HUD controls -> 4) Exit player
     BackHandler(enabled = true) {
         when {
             activeModal != PlayerSettingsModal.NONE -> {
                 activeModal = PlayerSettingsModal.NONE
+            }
+            resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame -> {
+                onBack()
             }
             areControlsVisible && errorMessage == null -> {
                 areControlsVisible = false
@@ -2627,13 +2663,15 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
+                        .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                        modifier = Modifier
+                            .size(if (isTv) 44.dp else 40.dp)
+                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -2641,7 +2679,7 @@ fun VideoPlayerScreen(
                             tint = Color.White
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     val titleEndPadding = when {
                         isTv -> 0.dp
                         topRightQualityBadgeText != null -> 146.dp
@@ -2670,7 +2708,8 @@ fun VideoPlayerScreen(
                                 } else {
                                     ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                                 }
-                            }
+                            },
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ScreenRotation,
@@ -3211,11 +3250,15 @@ fun VideoPlayerScreen(
                     .align(Alignment.CenterStart)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
                     .padding(
                         start = 14.dp,
-                        top = if (isTv) 64.dp else 58.dp,
-                        bottom = if (isTv) 76.dp else 72.dp
+                        top = if (isTv) 52.dp else 44.dp,
+                        bottom = if (areControlsVisible) {
+                            if (isTv) 128.dp else 118.dp
+                        } else {
+                            if (isTv) 20.dp else 16.dp
+                        }
                     )
                     .width(if (isTv) 344.dp else 304.dp)
                     .fillMaxHeight()
@@ -3226,7 +3269,7 @@ fun VideoPlayerScreen(
                     .padding(
                         start = 12.dp,
                         end = 12.dp,
-                        bottom = if (areControlsVisible) 114.dp else 26.dp
+                        bottom = if (areControlsVisible) 118.dp else 24.dp
                     )
                     .fillMaxWidth()
             }
@@ -3236,7 +3279,7 @@ fun VideoPlayerScreen(
                     info = pausedContentInfo,
                     isTv = isTv,
                     isCompactHorizontal = !isWidePausedLayout,
-                    modifier = (if (isWidePausedLayout) Modifier.fillMaxHeight() else Modifier).padding(bottom = 60.dp)
+                    modifier = if (isWidePausedLayout) Modifier.fillMaxHeight() else Modifier
                 )
             }
         }
@@ -3287,8 +3330,8 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
-                .padding(top = 14.dp, end = if (areControlsVisible && !isTv) 60.dp else 16.dp),
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
+                .padding(top = 6.dp, end = if (areControlsVisible && !isTv) 54.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -3451,8 +3494,8 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
-                .padding(top = 54.dp, end = 16.dp)
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
+                .padding(top = 44.dp, end = 16.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -3489,8 +3532,8 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
-                .padding(top = 56.dp, end = 16.dp)
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
+                .padding(top = 46.dp, end = 16.dp)
         ) {
             visibleUpgradePrompt?.let { prompt ->
                 Surface(
@@ -3607,8 +3650,54 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Loading / Switching Source Indicator (Two-layer bottom-to-top fill effect with TMDB logo or title)
-        if ((isBuffering || isSwitchingSource) && errorMessage == null) {
+        // Loading / Switching Source Indicator (One-way staged bottom-to-top progressive fill with TMDB logo or title)
+        val isInitialOrSwitchLoading = errorMessage == null && (
+            resolvedStreamUrl.isBlank() ||
+                isSwitchingSource ||
+                !hasRenderedFirstFrame ||
+                isBuffering
+            )
+        val effectiveLoadingStage = when {
+            errorMessage != null -> PlayerLoadingStage.IDLE
+            !isInitialOrSwitchLoading -> PlayerLoadingStage.READY
+            resolvedStreamUrl.isBlank() -> {
+                when (loadingStage) {
+                    PlayerLoadingStage.RESOLVING_STREAM -> PlayerLoadingStage.RESOLVING_STREAM
+                    else -> PlayerLoadingStage.SEARCHING_SOURCE
+                }
+            }
+            isSwitchingSource -> {
+                when (loadingStage) {
+                    PlayerLoadingStage.SEARCHING_SOURCE -> PlayerLoadingStage.SEARCHING_SOURCE
+                    PlayerLoadingStage.BUFFERING -> PlayerLoadingStage.BUFFERING
+                    else -> PlayerLoadingStage.RESOLVING_STREAM
+                }
+            }
+            else -> PlayerLoadingStage.BUFFERING
+        }
+        var showFillLoadingOverlay by remember { mutableStateOf(isInitialOrSwitchLoading) }
+        var fillLoadingSessionId by remember { mutableIntStateOf(0) }
+        LaunchedEffect(isInitialOrSwitchLoading, errorMessage) {
+            if (errorMessage != null) {
+                showFillLoadingOverlay = false
+            } else if (isInitialOrSwitchLoading) {
+                if (!showFillLoadingOverlay) {
+                    fillLoadingSessionId++
+                }
+                showFillLoadingOverlay = true
+            } else if (showFillLoadingOverlay) {
+                // Keep overlay briefly while progress completes smoothly to 100% before fading out
+                delay(360L)
+                showFillLoadingOverlay = false
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showFillLoadingOverlay && errorMessage == null,
+            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 360)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             val effectiveLogoUrl = remember(
                 contentLogoUrl,
                 pausedContentInfo?.logoUrl,
@@ -3628,14 +3717,23 @@ fun VideoPlayerScreen(
                 pausedContentInfo?.title?.trim()?.takeIf { it.isNotBlank() }
                     ?: mediaItem.title.substringBefore(" - ").trim().ifBlank { mediaItem.title.trim() }
             }
+            val loadingStatusText = autoFailoverBanner ?: when (effectiveLoadingStage) {
+                PlayerLoadingStage.SEARCHING_SOURCE -> "Kaynak aranıyor..."
+                PlayerLoadingStage.RESOLVING_STREAM -> "Bağlantı doğrulanıyor..."
+                PlayerLoadingStage.BUFFERING -> if (isSwitchingSource) "Kaynak yükleniyor..." else null
+                else -> null
+            }
             PlayerFillLoadingOverlay(
                 logoUrl = effectiveLogoUrl,
                 title = displayTitle,
-                statusMessage = autoFailoverBanner
-                    ?: if (isSwitchingSource) "Kaynak yükleniyor..." else null,
+                loadingStage = effectiveLoadingStage,
+                sessionId = fillLoadingSessionId,
+                statusMessage = loadingStatusText,
                 isTv = isTv,
-                dimBackground = !hasReachedReady,
-                modifier = Modifier.align(Alignment.Center)
+                dimBackground = !hasRenderedFirstFrame,
+                opaqueBackdrop = resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame,
+                onBackClick = if (!isTv && (resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame)) onBack else null,
+                modifier = Modifier.fillMaxSize()
             )
         }
 
@@ -4228,26 +4326,82 @@ fun VideoPlayerScreen(
 private fun PlayerFillLoadingOverlay(
     logoUrl: String?,
     title: String,
+    loadingStage: PlayerLoadingStage,
+    sessionId: Int,
     statusMessage: String?,
     isTv: Boolean,
     dimBackground: Boolean,
+    opaqueBackdrop: Boolean = false,
+    onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "videoFillLoading")
-    val fillProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 2100
-                0.04f at 0 using FastOutSlowInEasing
-                1.0f at 1550 using FastOutSlowInEasing
-                1.0f at 1880
-                0.04f at 2100
-            },
-            repeatMode = RepeatMode.Restart
+    var targetProgress by remember(sessionId) {
+        mutableFloatStateOf(
+            when (loadingStage) {
+                PlayerLoadingStage.SEARCHING_SOURCE -> 0.15f
+                PlayerLoadingStage.RESOLVING_STREAM -> 0.45f
+                PlayerLoadingStage.BUFFERING -> 0.68f
+                PlayerLoadingStage.READY -> 1.0f
+                PlayerLoadingStage.IDLE -> 0.15f
+            }
+        )
+    }
+
+    LaunchedEffect(sessionId, loadingStage) {
+        when (loadingStage) {
+            PlayerLoadingStage.SEARCHING_SOURCE -> {
+                targetProgress = maxOf(targetProgress, 0.15f)
+                val milestones = listOf(
+                    0.22f to 420L,
+                    0.30f to 650L,
+                    0.37f to 900L,
+                    0.42f to 1200L,
+                    0.45f to 1500L
+                )
+                for ((value, waitMs) in milestones) {
+                    delay(waitMs)
+                    targetProgress = maxOf(targetProgress, value)
+                }
+            }
+            PlayerLoadingStage.RESOLVING_STREAM -> {
+                targetProgress = maxOf(targetProgress, 0.52f)
+                val milestones = listOf(
+                    0.60f to 450L,
+                    0.66f to 700L,
+                    0.70f to 1000L
+                )
+                for ((value, waitMs) in milestones) {
+                    delay(waitMs)
+                    targetProgress = maxOf(targetProgress, value)
+                }
+            }
+            PlayerLoadingStage.BUFFERING -> {
+                targetProgress = maxOf(targetProgress, 0.74f)
+                val milestones = listOf(
+                    0.81f to 420L,
+                    0.87f to 680L,
+                    0.90f to 950L,
+                    0.92f to 1300L
+                )
+                for ((value, waitMs) in milestones) {
+                    delay(waitMs)
+                    targetProgress = maxOf(targetProgress, value)
+                }
+            }
+            PlayerLoadingStage.READY -> {
+                targetProgress = 1.0f
+            }
+            PlayerLoadingStage.IDLE -> Unit
+        }
+    }
+
+    val fillProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(
+            durationMillis = if (loadingStage == PlayerLoadingStage.READY) 260 else 650,
+            easing = FastOutSlowInEasing
         ),
-        label = "fillProgress"
+        label = "videoProgressiveFill"
     )
 
     var logoLoadFailed by remember(logoUrl) { mutableStateOf(false) }
@@ -4263,16 +4417,40 @@ private fun PlayerFillLoadingOverlay(
         )
     }
 
+    val backdropColor = when {
+        opaqueBackdrop -> Color(0xEE05070E)
+        dimBackground -> Color.Black.copy(alpha = 0.62f)
+        else -> Color.Transparent
+    }
+
     Box(
-        modifier = if (dimBackground) {
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f))
-        } else {
-            modifier
-        },
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (backdropColor != Color.Transparent) {
+                    Modifier.background(backdropColor)
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
+        if (onBackClick != null) {
+            IconButton(
+                onClick = onBackClick,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 10.dp, top = 4.dp)
+                    .size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Geri",
+                    tint = Color.White.copy(alpha = 0.85f)
+                )
+            }
+        }
         Column(
             modifier = Modifier.padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -4388,6 +4566,8 @@ private fun PlayerSelectionDialog(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     val firstRowFocusRequester = remember { FocusRequester() }
     val closeFocusRequester = remember { FocusRequester() }
     var assignedFirstRow = false
@@ -4413,7 +4593,7 @@ private fun PlayerSelectionDialog(
                 )
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(if (isTv) 20.dp else 16.dp),
                 color = Color(0xE610121C),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 tonalElevation = 10.dp,
@@ -4421,16 +4601,25 @@ private fun PlayerSelectionDialog(
                     .align(Alignment.CenterEnd)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(end = 14.dp, top = 12.dp, bottom = 12.dp)
-                    .fillMaxHeight(0.92f)
-                    .widthIn(min = 300.dp, max = 370.dp)
+                    .padding(
+                        end = if (isTv) 14.dp else 10.dp,
+                        top = if (isTv) 8.dp else 4.dp,
+                        bottom = if (isTv) 8.dp else 4.dp
+                    )
+                    .fillMaxHeight(if (isTv) 0.94f else 0.98f)
+                    .width(if (isTv) 348.dp else 298.dp)
                     .clickable(
                         indication = null,
                         interactionSource = remember { MutableInteractionSource() },
                         onClick = {}
                     )
             ) {
-                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+                Column(
+                    modifier = Modifier.padding(
+                        horizontal = if (isTv) 16.dp else 13.dp,
+                        vertical = if (isTv) 12.dp else 9.dp
+                    )
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -4439,26 +4628,30 @@ private fun PlayerSelectionDialog(
                         Text(
                             text = title,
                             color = Color.White,
-                            fontSize = 18.sp,
+                            fontSize = if (isTv) 18.sp else 16.sp,
                             fontWeight = FontWeight.Bold
                         )
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(if (isTv) 32.dp else 28.dp)
                                 .focusRequester(closeFocusRequester)
                                 .tvFocusHighlight(shape = CircleShape)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Kapat",
-                                tint = Color.White.copy(alpha = 0.78f)
+                                tint = Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.size(if (isTv) 20.dp else 18.dp)
                             )
                         }
                     }
                     HorizontalDivider(
                         color = Color.White.copy(alpha = 0.12f),
-                        modifier = Modifier.padding(vertical = 10.dp)
+                        modifier = Modifier.padding(
+                            top = if (isTv) 8.dp else 5.dp,
+                            bottom = if (isTv) 8.dp else 6.dp
+                        )
                     )
                     CompositionLocalProvider(
                         LocalSelectionDialogInitialFocus provides {
@@ -4475,7 +4668,7 @@ private fun PlayerSelectionDialog(
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
                                 .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (isTv) 7.dp else 5.dp),
                             content = content
                         )
                     }
@@ -4492,6 +4685,8 @@ private fun SettingsMenuCardRow(
     value: String,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
     val initialFocusProvider = LocalSelectionDialogInitialFocus.current
     val rowFocusRequester = remember { initialFocusProvider?.invoke() }
     var isFocused by remember { mutableStateOf(false) }
@@ -4506,9 +4701,10 @@ private fun SettingsMenuCardRow(
     } else {
         Color.White.copy(alpha = 0.14f)
     }
+    val rowShape = RoundedCornerShape(if (isTv) 14.dp else 11.dp)
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = rowShape,
         color = cardBg,
         border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
         modifier = Modifier
@@ -4516,7 +4712,7 @@ private fun SettingsMenuCardRow(
             .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusHighlight(
-                shape = RoundedCornerShape(14.dp),
+                shape = rowShape,
                 borderWidth = 2.dp,
                 scaleOnFocus = 1.02f,
                 focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
@@ -4526,41 +4722,44 @@ private fun SettingsMenuCardRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 13.dp),
+                .padding(
+                    horizontal = if (isTv) 13.dp else 11.dp,
+                    vertical = if (isTv) 10.dp else 8.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
                 tint = if (isFocused) Color.White else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(if (isTv) 20.dp else 18.dp)
             )
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(if (isTv) 12.dp else 9.dp))
             Text(
                 text = title,
                 color = Color.White,
-                fontSize = 14.sp,
+                fontSize = if (isTv) 14.sp else 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = value,
                 color = if (isFocused) Color.White else Color.White.copy(alpha = 0.72f),
-                fontSize = 13.sp,
+                fontSize = if (isTv) 13.sp else 12.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 130.dp)
+                modifier = Modifier.widthIn(max = if (isTv) 136.dp else 118.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,
                 tint = if (isFocused) Color.White else Color.White.copy(alpha = 0.55f),
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(if (isTv) 18.dp else 16.dp)
             )
         }
     }
@@ -5761,8 +5960,8 @@ private fun PausedContentSideCard(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF0A0E1A).copy(alpha = 0.58f),
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF0A0E1A).copy(alpha = 0.62f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
     ) {
         Box {
@@ -5777,133 +5976,153 @@ private fun PausedContentSideCard(
                 )
             }
             Column(
-                modifier = Modifier.padding(if (isTv) 14.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(if (isTv) 13.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp)
             ) {
-                // Top row: Poster thumbnail + Title / Episode / Metadata badges
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (info.posterUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = info.posterUrl,
-                        contentDescription = info.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(if (isTv) 62.dp else 54.dp)
-                            .height(if (isTv) 90.dp else 78.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                // Top row: Poster thumbnail + Type/Genre badges + Title / Episode / Metadata
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                    if (info.posterUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = info.posterUrl,
+                            contentDescription = info.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(if (isTv) 62.dp else 48.dp)
+                                .height(if (isTv) 90.dp else 68.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Text(
-                            text = if (info.isSeries) "DURAKLATILDI • DİZİ" else "DURAKLATILDI • FİLM",
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.4.sp,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-
-                    Text(
-                        text = info.title,
-                        color = Color.White,
-                        fontSize = if (isTv) 15.sp else 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = if (isTv) 19.sp else 17.sp
-                    )
-
-                    if (info.episodeLabel.isNotBlank()) {
-                        Text(
-                            text = info.episodeLabel,
-                            color = Color(0xFF93C5FD),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    val metaTokens = remember(info.year, info.duration) {
-                        buildList {
-                            if (info.year.isNotBlank()) add(info.year)
-                            if (info.duration.isNotBlank()) add(info.duration)
-                        }
-                    }
-                    if (info.rating.isNotBlank() || metaTokens.isNotEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (info.rating.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                            ) {
+                                Text(
+                                    text = if (info.isSeries) "DİZİ" else "FİLM",
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.4.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+
+                            if (info.genresLabel.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color.White.copy(alpha = 0.10f),
+                                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                                    modifier = Modifier.weight(1f, fill = false)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = null,
-                                        tint = Color(0xFFFBBF24),
-                                        modifier = Modifier.size(12.dp)
-                                    )
                                     Text(
-                                        text = info.rating,
-                                        color = Color(0xFFFBBF24),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        text = info.genresLabel,
+                                        color = Color.White.copy(alpha = 0.86f),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
-                            if (metaTokens.isNotEmpty()) {
-                                Text(
-                                    text = metaTokens.joinToString(" • "),
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        }
+
+                        Text(
+                            text = info.title,
+                            color = Color.White,
+                            fontSize = if (isTv) 15.sp else 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = if (isTv) 19.sp else 16.sp
+                        )
+
+                        if (info.episodeLabel.isNotBlank()) {
+                            Text(
+                                text = info.episodeLabel,
+                                color = Color(0xFF93C5FD),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        val metaTokens = remember(info.year, info.duration) {
+                            buildList {
+                                if (info.year.isNotBlank()) add(info.year)
+                                if (info.duration.isNotBlank()) add(info.duration)
+                            }
+                        }
+                        if (info.rating.isNotBlank() || metaTokens.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (info.rating.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Star,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFBBF24),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = info.rating,
+                                            color = Color(0xFFFBBF24),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (metaTokens.isNotEmpty()) {
+                                    Text(
+                                        text = metaTokens.joinToString(" • "),
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (info.genresLabel.isNotBlank()) {
-                Text(
-                    text = info.genresLabel,
-                    color = Color.White.copy(alpha = 0.74f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (info.description.isNotBlank()) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                    Text(
+                        text = info.description,
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = if (isTv) 12.sp else 11.sp,
+                        lineHeight = if (isTv) 17.sp else 14.5.sp,
+                        maxLines = when {
+                            isTv -> 16
+                            isCompactHorizontal -> 5
+                            else -> 8
+                        },
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (!isCompactHorizontal) Modifier.weight(1f, fill = false) else Modifier
+                    )
+                }
             }
-
-            if (info.description.isNotBlank()) {
-                HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
-                Text(
-                    text = info.description,
-                    color = Color.White.copy(alpha = 0.84f),
-                    fontSize = if (isTv) 12.sp else 11.sp,
-                    lineHeight = if (isTv) 17.sp else 15.sp,
-                    maxLines = if (isCompactHorizontal) 2 else 14,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
         }
     }
 }

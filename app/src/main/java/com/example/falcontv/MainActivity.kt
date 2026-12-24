@@ -142,6 +142,7 @@ fun FalconTvApp(
     val streamExtractError by viewModel.streamExtractError.collectAsState()
     val playingMedia by viewModel.playingMedia.collectAsState()
     val isSwitchingSource by viewModel.isSwitchingSource.collectAsState()
+    val playerLoadingStage by viewModel.playerLoadingStage.collectAsState()
     val playingWebPage by viewModel.playingWebPage.collectAsState()
     val savedRepositories by viewModel.savedRepositories.collectAsState()
     val favoriteItems by viewModel.favoriteItems.collectAsState()
@@ -390,6 +391,7 @@ fun FalconTvApp(
                         mediaItem = currentPlaying,
                         resolvedStreamUrl = currentPlaying.streamUrl,
                         isSwitchingSource = isSwitchingSource || isExtractingStream,
+                        loadingStage = playerLoadingStage,
                         playbackSettings = playbackSettings,
                         onAspectRatioChanged = { ratio -> viewModel.setVideoAspectRatio(ratio) },
                         appOrientationMode = appSettings.orientationMode,
