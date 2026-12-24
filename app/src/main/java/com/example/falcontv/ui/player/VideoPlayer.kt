@@ -834,6 +834,49 @@ fun VideoPlayerScreen(
     var savedBackgroundPositionMs by remember(mediaItem.id) { mutableLongStateOf(mediaItem.startPositionMs) }
     var wasPlayingBeforeBackground by remember { mutableStateOf(true) }
 
+    // Loading / Switching Source Indicator State
+    val isInitialOrSwitchLoading = errorMessage == null && (
+        resolvedStreamUrl.isBlank() ||
+            isSwitchingSource ||
+            !hasRenderedFirstFrame ||
+            isBuffering
+        )
+    val effectiveLoadingStage = when {
+        errorMessage != null -> PlayerLoadingStage.IDLE
+        !isInitialOrSwitchLoading -> PlayerLoadingStage.READY
+        resolvedStreamUrl.isBlank() -> {
+            when (loadingStage) {
+                PlayerLoadingStage.RESOLVING_STREAM -> PlayerLoadingStage.RESOLVING_STREAM
+                else -> PlayerLoadingStage.SEARCHING_SOURCE
+            }
+        }
+        isSwitchingSource -> {
+            when (loadingStage) {
+                PlayerLoadingStage.SEARCHING_SOURCE -> PlayerLoadingStage.SEARCHING_SOURCE
+                PlayerLoadingStage.BUFFERING -> PlayerLoadingStage.BUFFERING
+                else -> PlayerLoadingStage.RESOLVING_STREAM
+            }
+        }
+        else -> PlayerLoadingStage.BUFFERING
+    }
+    var showFillLoadingOverlay by remember { mutableStateOf(isInitialOrSwitchLoading) }
+    var fillLoadingSessionId by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isInitialOrSwitchLoading, errorMessage) {
+        if (errorMessage != null) {
+            showFillLoadingOverlay = false
+        } else if (isInitialOrSwitchLoading) {
+            if (!showFillLoadingOverlay) {
+                fillLoadingSessionId++
+            }
+            showFillLoadingOverlay = true
+        } else if (showFillLoadingOverlay) {
+            // Keep overlay briefly while progress completes smoothly to 100% before fading out
+            delay(360L)
+            showFillLoadingOverlay = false
+        }
+    }
+    val isFillLoadingVisible = showFillLoadingOverlay && errorMessage == null
+
     // TV & D-Pad Focus Requesters + auto-hide interaction counter
     val rootPlayerFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -877,6 +920,13 @@ fun VideoPlayerScreen(
     var totalDurationMs by remember { mutableLongStateOf(0L) }
     var areControlsVisible by remember { mutableStateOf(true) }
     var activeModal by remember { mutableStateOf(PlayerSettingsModal.NONE) }
+    var isAmbientModeActive by remember { mutableStateOf(false) }
+
+    val ambientLogoUrl = remember(contentLogoUrl, pausedContentInfo?.logoUrl) {
+        contentLogoUrl?.takeIf { it.isNotBlank() }
+            ?: pausedContentInfo?.logoUrl?.takeIf { it.isNotBlank() }
+    }
+    var ambientLogoLoadFailed by remember(ambientLogoUrl) { mutableStateOf(false) }
 
     var audioTracks by remember { mutableStateOf<List<AudioTrackUi>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<SubtitleTrackUi>>(emptyList()) }
@@ -2025,6 +2075,31 @@ fun VideoPlayerScreen(
         }
     }
 
+    // 5-second inactivity ambient logo overlay timer when paused
+    LaunchedEffect(
+        isPlaying,
+        isFillLoadingVisible,
+        activeModal,
+        errorMessage,
+        ambientLogoUrl,
+        ambientLogoLoadFailed,
+        controlsInteractionNonce
+    ) {
+        isAmbientModeActive = false
+        val canTriggerAmbient = !isPlaying &&
+            !isFillLoadingVisible &&
+            activeModal == PlayerSettingsModal.NONE &&
+            errorMessage == null &&
+            !ambientLogoUrl.isNullOrBlank() &&
+            !ambientLogoLoadFailed
+
+        if (canTriggerAmbient) {
+            delay(5000L)
+            areControlsVisible = false
+            isAmbientModeActive = true
+        }
+    }
+
     // Keep TV / phone screen awake while actively playing, buffering, or switching stream source
     val shouldKeepScreenOn = !isStoppedInBackground &&
         errorMessage == null &&
@@ -2152,12 +2227,18 @@ fun VideoPlayerScreen(
     }
 
     // Layered Back Button flow:
-    // 1) Close open settings modal -> 2) Exit immediately if still loading initial stream ->
-    // 3) Close visible HUD controls -> 4) Exit player
+    // 1) Close open settings modal -> 2) Exit ambient logo overlay ->
+    // 3) Exit immediately if still loading initial stream ->
+    // 4) Close visible HUD controls -> 5) Exit player
     BackHandler(enabled = true) {
         when {
             activeModal != PlayerSettingsModal.NONE -> {
                 activeModal = PlayerSettingsModal.NONE
+            }
+            isAmbientModeActive -> {
+                isAmbientModeActive = false
+                areControlsVisible = true
+                controlsInteractionNonce++
             }
             resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame -> {
                 onBack()
@@ -2323,8 +2404,16 @@ fun VideoPlayerScreen(
                 if (activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
 
                 // Reset auto-hide timer whenever user navigates with remote while HUD is visible
-                if (areControlsVisible) {
+                if (areControlsVisible || isAmbientModeActive) {
                     controlsInteractionNonce++
+                }
+
+                if (isAmbientModeActive) {
+                    isAmbientModeActive = false
+                    areControlsVisible = true
+                    if (keyEvent.key != Key.MediaPlayPause && keyEvent.key != Key.MediaPlay) {
+                        return@onPreviewKeyEvent true
+                    }
                 }
 
                 when (keyEvent.key) {
@@ -2512,7 +2601,13 @@ fun VideoPlayerScreen(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
                             if (activeGesture == null && !canceledByChild && !change.isConsumed) {
-                                areControlsVisible = !areControlsVisible
+                                if (isAmbientModeActive) {
+                                    isAmbientModeActive = false
+                                    areControlsVisible = true
+                                    controlsInteractionNonce++
+                                } else {
+                                    areControlsVisible = !areControlsVisible
+                                }
                             }
                             if (activeGesture != null) {
                                 isGestureDragging = false
@@ -2657,48 +2752,7 @@ fun VideoPlayerScreen(
             )
         }
 
-        // Loading / Switching Source Indicator State
-        val isInitialOrSwitchLoading = errorMessage == null && (
-            resolvedStreamUrl.isBlank() ||
-                isSwitchingSource ||
-                !hasRenderedFirstFrame ||
-                isBuffering
-            )
-        val effectiveLoadingStage = when {
-            errorMessage != null -> PlayerLoadingStage.IDLE
-            !isInitialOrSwitchLoading -> PlayerLoadingStage.READY
-            resolvedStreamUrl.isBlank() -> {
-                when (loadingStage) {
-                    PlayerLoadingStage.RESOLVING_STREAM -> PlayerLoadingStage.RESOLVING_STREAM
-                    else -> PlayerLoadingStage.SEARCHING_SOURCE
-                }
-            }
-            isSwitchingSource -> {
-                when (loadingStage) {
-                    PlayerLoadingStage.SEARCHING_SOURCE -> PlayerLoadingStage.SEARCHING_SOURCE
-                    PlayerLoadingStage.BUFFERING -> PlayerLoadingStage.BUFFERING
-                    else -> PlayerLoadingStage.RESOLVING_STREAM
-                }
-            }
-            else -> PlayerLoadingStage.BUFFERING
-        }
-        var showFillLoadingOverlay by remember { mutableStateOf(isInitialOrSwitchLoading) }
-        var fillLoadingSessionId by remember { mutableIntStateOf(0) }
-        LaunchedEffect(isInitialOrSwitchLoading, errorMessage) {
-            if (errorMessage != null) {
-                showFillLoadingOverlay = false
-            } else if (isInitialOrSwitchLoading) {
-                if (!showFillLoadingOverlay) {
-                    fillLoadingSessionId++
-                }
-                showFillLoadingOverlay = true
-            } else if (showFillLoadingOverlay) {
-                // Keep overlay briefly while progress completes smoothly to 100% before fading out
-                delay(360L)
-                showFillLoadingOverlay = false
-            }
-        }
-        val isFillLoadingVisible = showFillLoadingOverlay && errorMessage == null
+
 
         // HUD Controls Overlay
         AnimatedVisibility(
@@ -3342,7 +3396,8 @@ fun VideoPlayerScreen(
             !isSwitchingSource &&
             errorMessage == null &&
             activeModal == PlayerSettingsModal.NONE &&
-            !isFillLoadingVisible
+            !isFillLoadingVisible &&
+            !isAmbientModeActive
         val isWidePausedLayout = isLandscape || isTv
         AnimatedVisibility(
             visible = showPausedContentOverlay,
@@ -3768,6 +3823,46 @@ fun VideoPlayerScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Ambient Pause TMDB Logo Overlay (Fades in after 5 seconds of inactivity when paused)
+        AnimatedVisibility(
+            visible = isAmbientModeActive && !ambientLogoUrl.isNullOrBlank() && !ambientLogoLoadFailed,
+            enter = fadeIn(animationSpec = tween(durationMillis = 800)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 400)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val ambientTransition = rememberInfiniteTransition(label = "ambientLogoBreathing")
+            val ambientAlpha by ambientTransition.animateFloat(
+                initialValue = 0.14f,
+                targetValue = 0.42f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "ambientAlpha"
+            )
+
+            val maxLogoWidth = if (isTv) 360.dp else 260.dp
+            val maxLogoHeight = if (isTv) 136.dp else 104.dp
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f)),
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = ambientLogoUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    onError = { ambientLogoLoadFailed = true },
+                    modifier = Modifier
+                        .widthIn(min = 140.dp, max = maxLogoWidth)
+                        .heightIn(min = 56.dp, max = maxLogoHeight)
+                        .alpha(ambientAlpha)
+                )
             }
         }
 
