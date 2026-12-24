@@ -40,6 +40,7 @@ import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
+import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
@@ -1143,6 +1144,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVideoQualityPreference(quality: VideoQualityPreference) =
         updatePlaybackSettings { it.copy(videoQuality = quality) }
+
+    fun setVideoAspectRatio(aspectRatio: VideoAspectRatio) =
+        updatePlaybackSettings { it.copy(aspectRatio = aspectRatio) }
 
     fun setPreferredAudioLanguage(language: AudioLanguagePreference) =
         updatePlaybackSettings { it.copy(preferredAudioLanguage = language) }
@@ -5952,6 +5956,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             title = mainTitle,
             episodeLabel = episodeLabel,
             posterUrl = posterUrl,
+            logoUrl = detail?.logoUrl?.takeIf { it.isNotBlank() }.orEmpty(),
             year = year,
             rating = rating,
             duration = duration,

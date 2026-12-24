@@ -19,17 +19,26 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,6 +82,7 @@ import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Favorite
@@ -135,6 +145,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -142,6 +153,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -156,9 +168,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -222,13 +236,13 @@ import com.example.falcontv.data.model.SubtitleEdgeStyle
 import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleTrack
+import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.scraper.ResilientDns
 import com.example.falcontv.data.scraper.StreamPlaybackUtils
 import com.example.falcontv.data.subtitle.ExternalSubtitleResult
 import com.example.falcontv.data.subtitle.SubtitleSearchContext
 import com.example.falcontv.data.subtitle.SubtitleSearchLanguage
-import com.example.falcontv.ui.screens.FalconLoadingBadge
 import com.example.falcontv.ui.screens.SmartSignBadgesRow
 import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
@@ -662,6 +676,7 @@ data class PlayerPausedContentInfo(
     val title: String,
     val episodeLabel: String = "",
     val posterUrl: String = "",
+    val logoUrl: String = "",
     val year: String = "",
     val rating: String = "",
     val duration: String = "",
@@ -678,11 +693,13 @@ fun VideoPlayerScreen(
     resolvedStreamUrl: String,
     isSwitchingSource: Boolean = false,
     playbackSettings: PlaybackSettings = PlaybackSettings(),
+    onAspectRatioChanged: (VideoAspectRatio) -> Unit = {},
     appOrientationMode: AppOrientationMode = AppOrientationMode.AUTO,
     isSeries: Boolean = false,
     hasPreviousEpisode: Boolean = false,
     hasNextEpisode: Boolean = false,
     pausedContentInfo: PlayerPausedContentInfo? = null,
+    contentLogoUrl: String? = null,
     isLiveTv: Boolean = false,
     liveTvChannels: List<LiveTvChannel> = emptyList(),
     activeLiveTvChannelId: String? = null,
@@ -742,6 +759,7 @@ fun VideoPlayerScreen(
     val activity = remember(context) { context.findPlayerActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnProgressUpdate by rememberUpdatedState(onProgressUpdate)
+    val latestOnAspectRatioChanged by rememberUpdatedState(onAspectRatioChanged)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
     val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
     val latestOnSelectLiveTvChannel by rememberUpdatedState(onSelectLiveTvChannel)
@@ -846,11 +864,19 @@ fun VideoPlayerScreen(
      
     var currentAspectRatio by remember(playbackSettings.aspectRatio) { mutableStateOf(playbackSettings.aspectRatio) }
     var aspectToastMessage by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(aspectToastMessage) {
+    var aspectToastNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(aspectToastMessage, aspectToastNonce) {
         if (aspectToastMessage != null) {
-            delay(2000)
+            delay(2000L)
             aspectToastMessage = null
         }
+    }
+
+    fun applyAndPersistAspectRatio(nextRatio: VideoAspectRatio) {
+        currentAspectRatio = nextRatio
+        aspectToastMessage = "Görüntü Boyutu: ${nextRatio.labelTr}"
+        aspectToastNonce++
+        latestOnAspectRatioChanged(nextRatio)
     }
 
     var isAutoQuality by remember(playbackSettings.videoQuality) {
@@ -2946,13 +2972,25 @@ fun VideoPlayerScreen(
                                     }
                                     .padding(horizontal = 4.dp)
                             ) {
-                                val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                                val interactionSource = remember { MutableInteractionSource() }
                                 val isDragged by interactionSource.collectIsDraggedAsState()
                                 val isPressed by interactionSource.collectIsPressedAsState()
                                 var isSliderFocused by remember { mutableStateOf(false) }
                                 val isSliderActive = isSliderFocused || isDragged || isPressed || (scrubPositionMs != null)
-                                val trackHeight by androidx.compose.animation.core.animateDpAsState(targetValue = if (isSliderActive) 6.dp else 3.dp, label = "trackHeight")
-                                val thumbSize by androidx.compose.animation.core.animateDpAsState(targetValue = if (isSliderActive) 16.dp else 0.dp, label = "thumbSize")
+                                val trackHeight by animateDpAsState(
+                                    targetValue = if (isSliderActive) 6.dp else 4.dp,
+                                    label = "trackHeight"
+                                )
+                                val thumbDiameter by animateDpAsState(
+                                    targetValue = if (isSliderActive) 21.dp else 15.dp,
+                                    label = "thumbDiameter"
+                                )
+                                val thumbGlowSize by animateDpAsState(
+                                    targetValue = if (isSliderActive) 32.dp else 22.dp,
+                                    label = "thumbGlowSize"
+                                )
+                                val primaryColor = MaterialTheme.colorScheme.primary
+                                val accentPurple = Color(0xFFA855F7)
 
                                 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
                                 Slider(
@@ -2974,33 +3012,69 @@ fun VideoPlayerScreen(
                                         .onFocusChanged { isSliderFocused = it.isFocused }
                                         .padding(horizontal = 4.dp),
                                     thumb = {
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = isSliderActive,
-                                            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(),
-                                            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut()
+                                        Box(
+                                            modifier = Modifier.size(32.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
+                                            // Subtle radial glow behind the solid thumb dot
                                             Box(
                                                 modifier = Modifier
-                                                    .size(thumbSize)
-                                                    .background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape)
+                                                    .size(thumbGlowSize)
+                                                    .background(
+                                                        brush = Brush.radialGradient(
+                                                            colors = listOf(
+                                                                accentPurple.copy(alpha = if (isSliderActive) 0.55f else 0.34f),
+                                                                Color.Transparent
+                                                            )
+                                                        ),
+                                                        shape = CircleShape
+                                                    )
+                                            )
+                                            // Prominent solid white circle with purple border
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(thumbDiameter)
                                                     .shadow(
-                                                        elevation = 4.dp,
-                                                        shape = androidx.compose.foundation.shape.CircleShape,
-                                                        ambientColor = MaterialTheme.colorScheme.primary,
-                                                        spotColor = MaterialTheme.colorScheme.primary
+                                                        elevation = if (isSliderActive) 8.dp else 4.dp,
+                                                        shape = CircleShape,
+                                                        ambientColor = accentPurple,
+                                                        spotColor = accentPurple
+                                                    )
+                                                    .background(Color.White, CircleShape)
+                                                    .border(
+                                                        width = if (isSliderActive) 3.dp else 2.5.dp,
+                                                        color = primaryColor,
+                                                        shape = CircleShape
                                                     )
                                             )
                                         }
                                     },
                                     track = { sliderState ->
-                                        SliderDefaults.Track(
-                                            sliderState = sliderState,
-                                            colors = SliderDefaults.colors(
-                                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                            ),
-                                            modifier = Modifier.height(trackHeight)
-                                        )
+                                        val rangeSpan = (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
+                                        val progressFraction = if (rangeSpan > 0f) {
+                                            ((sliderState.value - sliderState.valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+                                        } else {
+                                            0f
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(trackHeight)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.28f))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(progressFraction)
+                                                    .fillMaxHeight()
+                                                    .background(
+                                                        brush = Brush.horizontalGradient(
+                                                            colors = listOf(primaryColor, accentPurple)
+                                                        ),
+                                                        shape = CircleShape
+                                                    )
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -3009,25 +3083,7 @@ fun VideoPlayerScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                     }
 
-                    val activeSourceLabel = mediaItem.category.ifBlank {
-                        mediaItem.sourceOptions.firstOrNull { it.id == mediaItem.activeSourceId }
-                            ?.providerName
-                            .orEmpty()
-                            .ifBlank { "Kaynak Seç" }
-                    }
-                    val sourceCount = mediaItem.sourceOptions.size
-                    val providerCount = mediaItem.sourceOptions
-                        .map { it.providerName }
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                        .size
-                    val countBadge = when {
-                        providerCount > 1 -> " • $providerCount site"
-                        sourceCount > 1 -> " • $sourceCount kaynak"
-                        else -> ""
-                    }
-
-                    // Feature Action Chips: Minimalist Bottom Bar
+                    // Minimalist Bottom Bar (left side clean; Live TV channel prev/next when applicable)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3035,44 +3091,38 @@ fun VideoPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left side: Source and Live TV
+                        // Left side: clean & empty for VOD; Live TV prev/next channel buttons if applicable
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            PlayerActionPill(
-                                icon = Icons.Default.Link,
-                                label = "$activeSourceLabel$countBadge",
-                                highlighted = sourceCount > 1,
-                                onClick = { activeModal = PlayerSettingsModal.SOURCE }
-                            )
                             if (hasAdjacentLiveChannels) {
                                 Box(
                                     modifier = Modifier
-                                        .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                         .clickable {
                                             controlsInteractionNonce++
                                             latestOnPlayPreviousLiveChannel()
                                         }
                                         .padding(8.dp)
                                 ) {
-                                    androidx.compose.material3.Icon(Icons.Default.SkipPrevious, contentDescription = "Önceki Kanal", tint = Color.White)
+                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Önceki Kanal", tint = Color.White)
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                         .clickable {
                                             controlsInteractionNonce++
                                             latestOnPlayNextLiveChannel()
                                         }
                                         .padding(8.dp)
                                 ) {
-                                    androidx.compose.material3.Icon(Icons.Default.SkipNext, contentDescription = "Sonraki Kanal", tint = Color.White)
+                                    Icon(Icons.Default.SkipNext, contentDescription = "Sonraki Kanal", tint = Color.White)
                                 }
                             }
                         }
-                        
-                        // Right side: CC, Aspect Ratio, Settings
+
+                        // Right side: CC, Aspect Ratio (direct cycle), Settings
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -3080,29 +3130,34 @@ fun VideoPlayerScreen(
                             if (!isLiveTv || subtitleTracks.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
-                                        .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                         .clickable { activeModal = PlayerSettingsModal.SUBTITLE }
                                         .padding(8.dp)
                                 ) {
-                                    androidx.compose.material3.Icon(Icons.Default.ClosedCaption, contentDescription = "Altyazı", tint = Color.White)
+                                    Icon(Icons.Default.ClosedCaption, contentDescription = "Altyazı", tint = Color.White)
                                 }
                             }
                             Box(
                                 modifier = Modifier
-                                    .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
-                                    .clickable { activeModal = PlayerSettingsModal.ASPECT_RATIO }
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
+                                    .clickable {
+                                        controlsInteractionNonce++
+                                        val allModes = VideoAspectRatio.values()
+                                        val nextIndex = (allModes.indexOf(currentAspectRatio) + 1) % allModes.size
+                                        applyAndPersistAspectRatio(allModes[nextIndex])
+                                    }
                                     .padding(8.dp)
                             ) {
-                                androidx.compose.material3.Icon(Icons.Default.AspectRatio, contentDescription = "Görüntü Boyutu", tint = Color.White)
+                                Icon(Icons.Default.AspectRatio, contentDescription = "Görüntü Boyutu", tint = Color.White)
                             }
                             Box(
                                 modifier = Modifier
                                     .focusRequester(settingsIconFocusRequester)
-                                    .tvFocusHighlight(shape = androidx.compose.foundation.shape.CircleShape, scaleOnFocus = 1.1f)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable { activeModal = PlayerSettingsModal.MAIN_SETTINGS }
                                     .padding(8.dp)
                             ) {
-                                androidx.compose.material3.Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color.White)
+                                Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color.White)
                             }
                         }
                     }
@@ -3486,34 +3541,73 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Loading / Switching Source Indicator (Hafif GPU Falcon animasyonu)
+        // Loading / Switching Source Indicator (Two-layer bottom-to-top fill effect with TMDB logo or title)
         if ((isBuffering || isSwitchingSource) && errorMessage == null) {
-            FalconLoadingBadge(
-                message = autoFailoverBanner
-                    ?: if (isSwitchingSource) "Kaynak yükleniyor..." else "Video yükleniyor...",
-                compact = true,
+            val effectiveLogoUrl = remember(
+                contentLogoUrl,
+                pausedContentInfo?.logoUrl,
+                isLiveTv,
+                liveTvChannels,
+                activeLiveChannelIndex
+            ) {
+                contentLogoUrl?.takeIf { it.isNotBlank() }
+                    ?: pausedContentInfo?.logoUrl?.takeIf { it.isNotBlank() }
+                    ?: if (isLiveTv && activeLiveChannelIndex in liveTvChannels.indices) {
+                        liveTvChannels[activeLiveChannelIndex].logoUrl.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+            }
+            val displayTitle = remember(pausedContentInfo?.title, mediaItem.title) {
+                pausedContentInfo?.title?.trim()?.takeIf { it.isNotBlank() }
+                    ?: mediaItem.title.substringBefore(" - ").trim().ifBlank { mediaItem.title.trim() }
+            }
+            PlayerFillLoadingOverlay(
+                logoUrl = effectiveLogoUrl,
+                title = displayTitle,
+                statusMessage = autoFailoverBanner
+                    ?: if (isSwitchingSource) "Kaynak yükleniyor..." else null,
+                isTv = isTv,
+                dimBackground = !hasReachedReady,
                 modifier = Modifier.align(Alignment.Center)
             )
         }
 
-        // Aspect Ratio Toast Overlay
-        androidx.compose.animation.AnimatedVisibility(
+        // Aspect Ratio Toast Overlay (Top-center for 2 seconds)
+        AnimatedVisibility(
             visible = aspectToastMessage != null && activeModal == PlayerSettingsModal.NONE,
-            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.9f),
-            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.9f),
-            modifier = Modifier.align(Alignment.Center)
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                .padding(top = 64.dp)
         ) {
             Surface(
-                color = Color.Black.copy(alpha = 0.7f),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                modifier = Modifier.padding(16.dp)
+                color = Color(0xE012141E),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
             ) {
-                Text(
-                    text = aspectToastMessage ?: "",
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AspectRatio,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = aspectToastMessage.orEmpty(),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -3913,37 +4007,73 @@ fun VideoPlayerScreen(
                     title = "Görüntü Boyutu",
                     onDismiss = { activeModal = PlayerSettingsModal.NONE }
                 ) {
-                    com.example.falcontv.data.model.VideoAspectRatio.values().forEach { aspect ->
+                    VideoAspectRatio.values().forEach { aspect ->
                         SelectionRow(
                             label = aspect.labelTr,
-                            selected = playbackSettings.aspectRatio == aspect,
+                            selected = currentAspectRatio == aspect,
                             onClick = {
-                                aspectToastMessage = "G?r?nt? Boyutu: ${aspect.labelTr}"
+                                applyAndPersistAspectRatio(aspect)
                                 activeModal = PlayerSettingsModal.NONE
                             }
                         )
                     }
                 }
             }
-            
+
             PlayerSettingsModal.MAIN_SETTINGS -> {
-                // Main Settings Dialog (Right panel equivalent)
+                val activeSourceLabel = mediaItem.category.ifBlank {
+                    mediaItem.sourceOptions.firstOrNull { it.id == mediaItem.activeSourceId }
+                        ?.providerName
+                        .orEmpty()
+                        .ifBlank { "Kaynak" }
+                }.replace("`", "").trim()
+
                 PlayerSelectionDialog(
                     title = "Ayarlar",
                     onDismiss = { activeModal = PlayerSettingsModal.NONE }
                 ) {
-                    val activeSourceLabel = mediaItem.category.ifBlank { mediaItem.sourceOptions.firstOrNull { it.id == mediaItem.activeSourceId }?.providerName.orEmpty().ifBlank { "Kaynak" } }; SelectionRow("Kaynak: `$activeSourceLabel", false) { activeModal = PlayerSettingsModal.SOURCE }
-                    SelectionRow("Dil: $activeAudioSummary", false) { activeModal = PlayerSettingsModal.AUDIO_LANGUAGE }
+                    SettingsMenuCardRow(
+                        icon = Icons.Default.Link,
+                        title = "Kaynak",
+                        value = activeSourceLabel,
+                        onClick = { activeModal = PlayerSettingsModal.SOURCE }
+                    )
+                    SettingsMenuCardRow(
+                        icon = Icons.Default.Audiotrack,
+                        title = "Dil",
+                        value = activeAudioSummary,
+                        onClick = { activeModal = PlayerSettingsModal.AUDIO_LANGUAGE }
+                    )
                     if (!isLiveTv || subtitleTracks.isNotEmpty()) {
-                        SelectionRow("Altyazı: $activeSubtitleSummary", false) { activeModal = PlayerSettingsModal.SUBTITLE }
+                        SettingsMenuCardRow(
+                            icon = Icons.Default.Subtitles,
+                            title = "Altyazı",
+                            value = activeSubtitleSummary,
+                            onClick = { activeModal = PlayerSettingsModal.SUBTITLE }
+                        )
                     }
                     if (videoQualities.isNotEmpty()) {
-                        SelectionRow("Kalite: $activeQualitySummary", false) { activeModal = PlayerSettingsModal.QUALITY }
+                        SettingsMenuCardRow(
+                            icon = Icons.Default.HighQuality,
+                            title = "Kalite",
+                            value = activeQualitySummary,
+                            onClick = { activeModal = PlayerSettingsModal.QUALITY }
+                        )
                     }
                     if (!isLiveTv) {
-                        SelectionRow("Hız: ${formatSpeed(playbackSpeed)}x", false) { activeModal = PlayerSettingsModal.SPEED }
+                        SettingsMenuCardRow(
+                            icon = Icons.Default.Speed,
+                            title = "Hız",
+                            value = "${formatSpeed(playbackSpeed)}x",
+                            onClick = { activeModal = PlayerSettingsModal.SPEED }
+                        )
                     }
-                    SelectionRow("Görüntü Boyutu: ${playbackSettings.aspectRatio.labelTr}", false) { activeModal = PlayerSettingsModal.ASPECT_RATIO }
+                    SettingsMenuCardRow(
+                        icon = Icons.Default.AspectRatio,
+                        title = "Görüntü Boyutu",
+                        value = currentAspectRatio.labelTr,
+                        onClick = { activeModal = PlayerSettingsModal.ASPECT_RATIO }
+                    )
                 }
             }
 
@@ -3953,46 +4083,157 @@ fun VideoPlayerScreen(
 }
 
 @Composable
-private fun PlayerActionPill(
-    icon: ImageVector,
-    label: String,
-    highlighted: Boolean,
-    onClick: () -> Unit
+private fun PlayerFillLoadingOverlay(
+    logoUrl: String?,
+    title: String,
+    statusMessage: String?,
+    isTv: Boolean,
+    dimBackground: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    val bgColor = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-    } else {
-        Color.White.copy(alpha = 0.14f)
+    val infiniteTransition = rememberInfiniteTransition(label = "videoFillLoading")
+    val fillProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 2100
+                0.04f at 0 using FastOutSlowInEasing
+                1.0f at 1550 using FastOutSlowInEasing
+                1.0f at 1880
+                0.04f at 2100
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "fillProgress"
+    )
+
+    var logoLoadFailed by remember(logoUrl) { mutableStateOf(false) }
+    val showLogo = !logoUrl.isNullOrBlank() && !logoLoadFailed
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val vividBrush = remember(primaryColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White,
+                Color(0xFFD8B4FE),
+                primaryColor
+            )
+        )
     }
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = bgColor,
-        modifier = Modifier
-            .tvFocusHighlight(
-                shape = RoundedCornerShape(20.dp),
-                scaleOnFocus = 1.05f,
-                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
-            )
-            .clickable(onClick = onClick)
+
+    Box(
+        modifier = if (dimBackground) {
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+        } else {
+            modifier
+        },
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
+            if (showLogo) {
+                val maxLogoWidth = if (isTv) 360.dp else 260.dp
+                val maxLogoHeight = if (isTv) 136.dp else 104.dp
+                Box(contentAlignment = Alignment.Center) {
+                    // Bottom layer: 25% transparent muted logo
+                    AsyncImage(
+                        model = logoUrl,
+                        contentDescription = title,
+                        contentScale = ContentScale.Fit,
+                        onError = { logoLoadFailed = true },
+                        modifier = Modifier
+                            .widthIn(min = 140.dp, max = maxLogoWidth)
+                            .heightIn(min = 56.dp, max = maxLogoHeight)
+                            .alpha(0.25f)
+                    )
+                    // Top layer: vivid full-color logo clipped from bottom up
+                    AsyncImage(
+                        model = logoUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        onError = { logoLoadFailed = true },
+                        modifier = Modifier
+                            .matchParentSize()
+                            .drawWithContent {
+                                val clamped = fillProgress.coerceIn(0f, 1f)
+                                val clipTop = size.height * (1f - clamped)
+                                clipRect(
+                                    left = 0f,
+                                    top = clipTop,
+                                    right = size.width,
+                                    bottom = size.height
+                                ) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
+                    )
+                }
+            } else {
+                val displayText = title.ifBlank { "FalconTV" }.uppercase(Locale.forLanguageTag("tr"))
+                val titleSize = if (isTv) 38.sp else 30.sp
+                val titleLineHeight = if (isTv) 44.sp else 36.sp
+                Box(contentAlignment = Alignment.Center) {
+                    // Bottom layer: 25% transparent muted bold title
+                    Text(
+                        text = displayText,
+                        color = Color.White.copy(alpha = 0.25f),
+                        fontSize = titleSize,
+                        lineHeight = titleLineHeight,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.6.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    // Top layer: vivid colorful bold title filling smoothly from bottom up
+                    Text(
+                        text = displayText,
+                        style = TextStyle(
+                            brush = vividBrush,
+                            fontSize = titleSize,
+                            lineHeight = titleLineHeight,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.6.sp,
+                            textAlign = TextAlign.Center
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.drawWithContent {
+                            val clamped = fillProgress.coerceIn(0f, 1f)
+                            val clipTop = size.height * (1f - clamped)
+                            clipRect(
+                                left = 0f,
+                                top = clipTop,
+                                right = size.width,
+                                bottom = size.height
+                            ) {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                    )
+                }
+            }
+
+            if (!statusMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Text(
+                        text = statusMessage,
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -4016,63 +4257,169 @@ private fun PlayerSelectionDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = Color(0xFF181820),
-            tonalElevation = 8.dp,
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
+                .fillMaxSize()
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = onDismiss
+                )
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = title,
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xE610121C),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                tonalElevation = 10.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(end = 14.dp, top = 12.dp, bottom = 12.dp)
+                    .fillMaxHeight(0.92f)
+                    .widthIn(min = 300.dp, max = 370.dp)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {}
                     )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .focusRequester(closeFocusRequester)
-                            .tvFocusHighlight(shape = CircleShape)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Kapat",
-                            tint = Color.White.copy(alpha = 0.7f)
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .focusRequester(closeFocusRequester)
+                                .tvFocusHighlight(shape = CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Kapat",
+                                tint = Color.White.copy(alpha = 0.78f)
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                    CompositionLocalProvider(
+                        LocalSelectionDialogInitialFocus provides {
+                            if (!assignedFirstRow) {
+                                assignedFirstRow = true
+                                firstRowFocusRequester
+                            } else {
+                                null
+                            }
+                        }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            content = content
                         )
                     }
                 }
-                HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.12f),
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-                CompositionLocalProvider(
-                    LocalSelectionDialogInitialFocus provides {
-                        if (!assignedFirstRow) {
-                            assignedFirstRow = true
-                            firstRowFocusRequester
-                        } else {
-                            null
-                        }
-                    }
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        content = content
-                    )
-                }
             }
+        }
+    }
+}
+
+@Composable
+private fun SettingsMenuCardRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    val initialFocusProvider = LocalSelectionDialogInitialFocus.current
+    val rowFocusRequester = remember { initialFocusProvider?.invoke() }
+    var isFocused by remember { mutableStateOf(false) }
+
+    val cardBg = if (isFocused) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+    } else {
+        Color.White.copy(alpha = 0.07f)
+    }
+    val borderColor = if (isFocused) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        Color.White.copy(alpha = 0.14f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cardBg,
+        border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(14.dp),
+                borderWidth = 2.dp,
+                scaleOnFocus = 1.02f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (isFocused) Color.White else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = value,
+                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.72f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 130.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = if (isFocused) Color.White else Color.White.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -4084,7 +4431,7 @@ private fun SectionHeader(title: String) {
         color = MaterialTheme.colorScheme.primary,
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
     )
 }
 
@@ -4096,37 +4443,57 @@ private fun SelectionRow(
 ) {
     val initialFocusProvider = LocalSelectionDialogInitialFocus.current
     val rowFocusRequester = remember { initialFocusProvider?.invoke() }
-    val bgColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent
-    Row(
+    var isFocused by remember { mutableStateOf(false) }
+
+    val bgColor = when {
+        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        isFocused -> Color.White.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.06f)
+    }
+    val borderColor = when {
+        isFocused -> MaterialTheme.colorScheme.primary
+        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = bgColor,
+        border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
+            .onFocusChanged { isFocused = it.isFocused }
             .tvFocusHighlight(
-                shape = RoundedCornerShape(10.dp),
-                scaleOnFocus = 1.01f,
-                focusedBackgroundColor = Color.White.copy(alpha = 0.12f)
+                shape = RoundedCornerShape(12.dp),
+                borderWidth = 2.dp,
+                scaleOnFocus = 1.02f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f)
-        )
-        if (selected) {
-            Icon(
-                imageVector = Icons.Default.Check,
-                contentDescription = "Seçili",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                color = if (selected || isFocused) Color.White else Color.White.copy(alpha = 0.88f),
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.weight(1f)
             )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Seçili",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
