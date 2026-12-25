@@ -146,11 +146,12 @@ fun FilterSortPanel(
                     item {
                         Text("Yapım Yılı", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(8.dp))
-                        val years = listOf("Tümü", "2024", "2023", "2020 Sonrası", "2010 Öncesi")
+                        val years = listOf("Tümü", "2024+", "2024", "2023", "2020 Sonrası", "2010 Öncesi")
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(years) { yearLabel ->
-                                val isSelected = when(yearLabel) {
+                                val isSelected = when (yearLabel) {
                                     "Tümü" -> filterState.minYear == null && filterState.maxYear == null
+                                    "2024+" -> filterState.minYear == 2024 && filterState.maxYear == null
                                     "2024" -> filterState.minYear == 2024 && filterState.maxYear == 2024
                                     "2023" -> filterState.minYear == 2023 && filterState.maxYear == 2023
                                     "2020 Sonrası" -> filterState.minYear == 2020 && filterState.maxYear == null
@@ -163,6 +164,7 @@ fun FilterSortPanel(
                                         onUpdateFilter {
                                             when (yearLabel) {
                                                 "Tümü" -> it.copy(minYear = null, maxYear = null)
+                                                "2024+" -> it.copy(minYear = 2024, maxYear = null)
                                                 "2024" -> it.copy(minYear = 2024, maxYear = 2024)
                                                 "2023" -> it.copy(minYear = 2023, maxYear = 2023)
                                                 "2020 Sonrası" -> it.copy(minYear = 2020, maxYear = null)

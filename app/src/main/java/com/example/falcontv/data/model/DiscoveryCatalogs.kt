@@ -888,14 +888,85 @@ object DiscoveryCatalogs {
         return formatImdbScore(parsed)
     }
 
+    private val MOVIE_GENRE_ALIASES: Map<Int, List<String>> = mapOf(
+        28 to listOf("aksiyon", "action"),
+        35 to listOf("komedi", "comedy"),
+        18 to listOf("dram", "drama"),
+        878 to listOf("bilim kurgu", "bilim-kurgu", "bilimkurgu", "sci-fi", "scifi", "science fiction"),
+        27 to listOf("korku", "horror"),
+        53 to listOf("gerilim", "thriller"),
+        16 to listOf("animasyon", "animation", "anime"),
+        12 to listOf("macera", "adventure"),
+        80 to listOf("suç", "suc", "crime"),
+        14 to listOf("fantastik", "fantazi", "fantasy"),
+        10749 to listOf("romantik", "romance", "aşk", "ask"),
+        99 to listOf("belgesel", "documentary"),
+        10751 to listOf("aile", "family")
+    )
+
+    private val SERIES_GENRE_ALIASES: Map<Int, List<String>> = mapOf(
+        10759 to listOf("aksiyon", "macera", "action", "adventure", "action & adventure"),
+        18 to listOf("dram", "drama"),
+        35 to listOf("komedi", "comedy"),
+        10765 to listOf("bilim kurgu", "bilim-kurgu", "bilimkurgu", "fantazi", "fantastik", "sci-fi", "scifi", "science fiction", "fantasy"),
+        80 to listOf("suç", "suc", "crime"),
+        9648 to listOf("gizem", "mystery"),
+        16 to listOf("animasyon", "animation", "anime"),
+        99 to listOf("belgesel", "documentary"),
+        10751 to listOf("aile", "family"),
+        10768 to listOf("savaş", "savas", "politik", "politika", "war", "politics")
+    )
+
     /**
-     * Türkçe tür adından (veya kategori etiketinden) karşılık gelen TMDb film/dizi tür kimliğini eşler.
+     * Film/Dizi tür ID'sini hedef medya türü için geçerli TMDB genre ID'sine normalize eder.
+     */
+    fun normalizeGenreIdForMediaType(genreId: Int, isSeries: Boolean): Int {
+        if (genreId <= 0) return 0
+        return if (isSeries) {
+            when (genreId) {
+                28, 12 -> 10759 // Action / Adventure -> Action & Adventure (TV)
+                878, 14 -> 10765 // Sci-Fi / Fantasy -> Sci-Fi & Fantasy (TV)
+                else -> genreId
+            }
+        } else {
+            when (genreId) {
+                10759 -> 28 // Action & Adventure (TV) -> Action (Movie)
+                10765 -> 878 // Sci-Fi & Fantasy (TV) -> Sci-Fi (Movie)
+                else -> genreId
+            }
+        }
+    }
+
+    /**
+     * Türkçe veya İngilizce tür adından karşılık gelen TMDb tür ID'sini çözer.
+     */
+    fun resolveGenreIdByName(name: String, isSeries: Boolean): Int? {
+        val normalized = name.trim().lowercase(java.util.Locale("tr", "TR"))
+        if (normalized.isBlank()) return null
+        val aliases = if (isSeries) SERIES_GENRE_ALIASES else MOVIE_GENRE_ALIASES
+        aliases.entries.firstOrNull { (_, terms) ->
+            terms.any { term -> normalized == term || normalized.contains(term) }
+        }?.let { return it.key }
+        val source = if (isSeries) DEFAULT_SERIES_GENRES else DEFAULT_MOVIE_GENRES
+        return source.firstOrNull { genre ->
+            genre.id > 0 && genre.name.lowercase(java.util.Locale("tr", "TR")).contains(normalized)
+        }?.id
+    }
+
+    /**
+     * Türkçe veya İngilizce tür adından (veya kategori etiketinden) karşılık gelen TMDb film/dizi tür kimliklerini eşler.
      */
     fun matchGenreIdsFromCategoryText(categoryText: String, isSeries: Boolean): List<Int> {
         val lower = categoryText.lowercase(java.util.Locale("tr", "TR"))
         if (lower.isBlank()) return emptyList()
-        val source = if (isSeries) DEFAULT_SERIES_GENRES else DEFAULT_MOVIE_GENRES
         val matched = linkedSetOf<Int>()
+        val aliases = if (isSeries) SERIES_GENRE_ALIASES else MOVIE_GENRE_ALIASES
+        for ((genreId, terms) in aliases) {
+            if (terms.any { lower.contains(it) }) {
+                matched.add(genreId)
+            }
+        }
+        val source = if (isSeries) DEFAULT_SERIES_GENRES else DEFAULT_MOVIE_GENRES
         for (genre in source) {
             if (genre.id <= 0) continue
             val parts = genre.name.lowercase(java.util.Locale("tr", "TR"))

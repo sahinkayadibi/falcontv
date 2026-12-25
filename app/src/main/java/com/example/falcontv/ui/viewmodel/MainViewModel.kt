@@ -24,6 +24,7 @@ import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.HOME_CATEGORY_MAX_PAGES
 import com.example.falcontv.data.model.HeroBannerItem
+import com.example.falcontv.data.model.HomeCategoryDateHelper
 import com.example.falcontv.data.model.HomeCategoryRowState
 import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.LiveTvChannel
@@ -125,16 +126,30 @@ enum class SortOrder(val label: String) {
     TITLE_ASC("A-Z")
 }
 
+data class CatalogPaginationState(
+    val currentPage: Int = 0,
+    val totalPages: Int = Int.MAX_VALUE,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = true
+)
+
 data class FilterSortState(
     val selectedGenres: Set<Int> = emptySet(),
     val minRating: Double = 0.0,
     val selectedPlatforms: Set<String> = emptySet(),
     val minYear: Int? = null,
     val maxYear: Int? = null,
-    val sortOrder: SortOrder = SortOrder.DEFAULT
+    val sortOrder: SortOrder = SortOrder.DEFAULT,
+    val trDubOnly: Boolean = false
 ) {
     val hasActiveFilters: Boolean
-        get() = selectedGenres.isNotEmpty() || minRating > 0.0 || selectedPlatforms.isNotEmpty() || minYear != null || maxYear != null || sortOrder != SortOrder.DEFAULT
+        get() = selectedGenres.isNotEmpty() ||
+            minRating > 0.0 ||
+            selectedPlatforms.isNotEmpty() ||
+            minYear != null ||
+            maxYear != null ||
+            sortOrder != SortOrder.DEFAULT ||
+            trDubOnly
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -383,48 +398,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeBottomTab = MutableStateFlow(BottomNavTab.HOME)
     val activeBottomTab: StateFlow<BottomNavTab> = _activeBottomTab.asStateFlow()
 
+    private data class DiscoverQueryKey(
+        val isSeries: Boolean,
+        val primaryGenreId: Int,
+        val selectedGenres: Set<Int>,
+        val minRating: Double,
+        val selectedPlatforms: Set<String>,
+        val minYear: Int?,
+        val maxYear: Int?,
+        val sortOrder: SortOrder,
+        val trDubOnly: Boolean
+    ) {
+        val hasAnyFilter: Boolean
+            get() = primaryGenreId > 0 ||
+                selectedGenres.isNotEmpty() ||
+                minRating > 0.0 ||
+                selectedPlatforms.isNotEmpty() ||
+                minYear != null ||
+                maxYear != null ||
+                sortOrder != SortOrder.DEFAULT ||
+                trDubOnly
+    }
+
+    private data class CachedDiscoverPageState(
+        val items: List<ContentItem>,
+        val currentPage: Int,
+        val totalPages: Int
+    ) {
+        val hasMore: Boolean get() = currentPage < totalPages
+    }
+
+    private data class DiscoverPageFetchResult(
+        val items: List<ContentItem>,
+        val totalPages: Int,
+        val isSuccess: Boolean
+    )
+
     val movieGenres: List<GenreCategory> = DiscoveryCatalogs.DEFAULT_MOVIE_GENRES
     private val _selectedMovieGenreId = MutableStateFlow(0)
     val selectedMovieGenreId: StateFlow<Int> = _selectedMovieGenreId.asStateFlow()
     private val _movieGenreState = MutableStateFlow<CatalogUiState>(CatalogUiState.Loading)
-    private val movieGenreCache = ConcurrentHashMap<Int, List<ContentItem>>()
+    val movieGenreState: StateFlow<CatalogUiState> = _movieGenreState.asStateFlow()
+    private val _movieFilterState = MutableStateFlow(FilterSortState())
+    val movieFilterState: StateFlow<FilterSortState> = _movieFilterState.asStateFlow()
+    private val _moviePaginationState = MutableStateFlow(CatalogPaginationState())
+    val moviePaginationState: StateFlow<CatalogPaginationState> = _moviePaginationState.asStateFlow()
+    private val movieDiscoverCache = ConcurrentHashMap<DiscoverQueryKey, CachedDiscoverPageState>()
     private var movieGenreJob: Job? = null
+    private var movieLoadMoreJob: Job? = null
+    private var homeFeaturedMoviesTotalPages: Int = 500
 
     val seriesGenres: List<GenreCategory> = DiscoveryCatalogs.DEFAULT_SERIES_GENRES
     private val _selectedSeriesGenreId = MutableStateFlow(0)
     val selectedSeriesGenreId: StateFlow<Int> = _selectedSeriesGenreId.asStateFlow()
     private val _seriesGenreState = MutableStateFlow<CatalogUiState>(CatalogUiState.Loading)
-    
-    private val _movieFilterState = MutableStateFlow(FilterSortState())
-    val movieFilterState: StateFlow<FilterSortState> = _movieFilterState.asStateFlow()
-
+    val seriesGenreState: StateFlow<CatalogUiState> = _seriesGenreState.asStateFlow()
     private val _seriesFilterState = MutableStateFlow(FilterSortState())
     val seriesFilterState: StateFlow<FilterSortState> = _seriesFilterState.asStateFlow()
-
-    val movieGenreState: StateFlow<CatalogUiState> = combine(_movieGenreState, _movieFilterState) { state, filter ->
-        if (state is CatalogUiState.Success) {
-            val filtered = applyFiltersAndSort(state.items, filter)
-            if (filtered.isEmpty() && filter.hasActiveFilters) {
-                CatalogUiState.Error("EMPTY_FILTER")
-            } else {
-                CatalogUiState.Success(filtered)
-            }
-        } else state
-    }.stateIn(viewModelScope, SharingStarted.Lazily, CatalogUiState.Loading)
-
-    val seriesGenreState: StateFlow<CatalogUiState> = combine(_seriesGenreState, _seriesFilterState) { state, filter ->
-        if (state is CatalogUiState.Success) {
-            val filtered = applyFiltersAndSort(state.items, filter)
-            if (filtered.isEmpty() && filter.hasActiveFilters) {
-                CatalogUiState.Error("EMPTY_FILTER")
-            } else {
-                CatalogUiState.Success(filtered)
-            }
-        } else state
-    }.stateIn(viewModelScope, SharingStarted.Lazily, CatalogUiState.Loading)
-
-    private val seriesGenreCache = ConcurrentHashMap<Int, List<ContentItem>>()
+    private val _seriesPaginationState = MutableStateFlow(CatalogPaginationState())
+    val seriesPaginationState: StateFlow<CatalogPaginationState> = _seriesPaginationState.asStateFlow()
+    private val seriesDiscoverCache = ConcurrentHashMap<DiscoverQueryKey, CachedDiscoverPageState>()
     private var seriesGenreJob: Job? = null
+    private var seriesLoadMoreJob: Job? = null
+    private var homeFeaturedSeriesTotalPages: Int = 500
 
     private val _liveTvCategories = MutableStateFlow(DiscoveryCatalogs.LIVE_TV_CATEGORIES)
     val liveTvCategories: StateFlow<List<String>> = _liveTvCategories.asStateFlow()
@@ -1804,19 +1840,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (tab) {
             BottomNavTab.HOME -> Unit
             BottomNavTab.MOVIES -> {
-                val cached = movieGenreCache[_selectedMovieGenreId.value]
-                if (cached == null) {
-                    loadMoviesForGenre(_selectedMovieGenreId.value)
+                val query = buildMovieQueryKey()
+                val cached = movieDiscoverCache[query]
+                if (cached == null || cached.items.isEmpty()) {
+                    loadMoviesCatalog(forceRefresh = false)
                 } else {
-                    _movieGenreState.value = CatalogUiState.Success(cached)
+                    _movieGenreState.value = CatalogUiState.Success(cached.items)
+                    _moviePaginationState.value = CatalogPaginationState(
+                        currentPage = cached.currentPage,
+                        totalPages = cached.totalPages,
+                        isLoadingMore = false,
+                        hasMore = cached.hasMore
+                    )
                 }
             }
             BottomNavTab.SERIES -> {
-                val cached = seriesGenreCache[_selectedSeriesGenreId.value]
-                if (cached == null) {
-                    loadSeriesForGenre(_selectedSeriesGenreId.value)
+                val query = buildSeriesQueryKey()
+                val cached = seriesDiscoverCache[query]
+                if (cached == null || cached.items.isEmpty()) {
+                    loadSeriesCatalog(forceRefresh = false)
                 } else {
-                    _seriesGenreState.value = CatalogUiState.Success(cached)
+                    _seriesGenreState.value = CatalogUiState.Success(cached.items)
+                    _seriesPaginationState.value = CatalogPaginationState(
+                        currentPage = cached.currentPage,
+                        totalPages = cached.totalPages,
+                        isLoadingMore = false,
+                        hasMore = cached.hasMore
+                    )
                 }
             }
             BottomNavTab.LIVE_TV -> {
@@ -1833,90 +1883,474 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun buildMovieQueryKey(
+        genreId: Int = _selectedMovieGenreId.value,
+        filter: FilterSortState = _movieFilterState.value
+    ): DiscoverQueryKey = DiscoverQueryKey(
+        isSeries = false,
+        primaryGenreId = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = false),
+        selectedGenres = filter.selectedGenres
+            .map { DiscoveryCatalogs.normalizeGenreIdForMediaType(it, isSeries = false) }
+            .filter { it > 0 }
+            .toSet(),
+        minRating = filter.minRating,
+        selectedPlatforms = filter.selectedPlatforms,
+        minYear = filter.minYear,
+        maxYear = filter.maxYear,
+        sortOrder = filter.sortOrder,
+        trDubOnly = filter.trDubOnly
+    )
+
+    private fun buildSeriesQueryKey(
+        genreId: Int = _selectedSeriesGenreId.value,
+        filter: FilterSortState = _seriesFilterState.value
+    ): DiscoverQueryKey = DiscoverQueryKey(
+        isSeries = true,
+        primaryGenreId = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = true),
+        selectedGenres = filter.selectedGenres
+            .map { DiscoveryCatalogs.normalizeGenreIdForMediaType(it, isSeries = true) }
+            .filter { it > 0 }
+            .toSet(),
+        minRating = filter.minRating,
+        selectedPlatforms = filter.selectedPlatforms,
+        minYear = filter.minYear,
+        maxYear = filter.maxYear,
+        sortOrder = filter.sortOrder,
+        trDubOnly = filter.trDubOnly
+    )
+
+    private suspend fun fetchDiscoverCatalogPage(
+        query: DiscoverQueryKey,
+        page: Int
+    ): DiscoverPageFetchResult {
+        val effectiveGenres = buildList {
+            if (query.primaryGenreId > 0) add(query.primaryGenreId)
+            query.selectedGenres.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
+
+        val sortBy = when (query.sortOrder) {
+            SortOrder.DEFAULT -> "popularity.desc"
+            SortOrder.RATING_DESC -> "vote_average.desc"
+            SortOrder.YEAR_DESC -> if (query.isSeries) "first_air_date.desc" else "primary_release_date.desc"
+            SortOrder.TITLE_ASC -> if (query.isSeries) "name.asc" else "title.asc"
+        }
+
+        val todayIso = HomeCategoryDateHelper.todayIso()
+        val dateGte = query.minYear?.let { "$it-01-01" }
+        val dateLte = when {
+            query.maxYear != null -> "${query.maxYear}-12-31"
+            query.sortOrder == SortOrder.YEAR_DESC -> todayIso
+            else -> null
+        }
+
+        val voteAverageGte = query.minRating.takeIf { it > 0.0 }
+        val initialVoteCountGte = when {
+            query.sortOrder == SortOrder.RATING_DESC -> if (query.isSeries) 50 else 100
+            voteAverageGte != null -> if (query.isSeries) 30 else 50
+            query.sortOrder == SortOrder.YEAR_DESC || query.sortOrder == SortOrder.TITLE_ASC -> 10
+            else -> null
+        }
+
+        val matchedPlatforms = if (query.selectedPlatforms.isNotEmpty()) {
+            DiscoveryCatalogs.DEFAULT_PLATFORMS.filter { it.id in query.selectedPlatforms }
+        } else {
+            emptyList()
+        }
+        val watchProviderIds = matchedPlatforms.mapNotNull { it.tmdbWatchProviderId }.distinct()
+        val networkIds = if (query.isSeries && watchProviderIds.isEmpty()) {
+            matchedPlatforms.mapNotNull { it.tmdbNetworkId }.distinct()
+        } else {
+            emptyList()
+        }
+        val watchRegion = when {
+            watchProviderIds.isNotEmpty() -> {
+                if (matchedPlatforms.all { it.watchRegion.equals("US", ignoreCase = true) }) "US" else "TR"
+            }
+            query.trDubOnly -> "TR"
+            else -> null
+        }
+        val monetization = if (query.trDubOnly && watchProviderIds.isEmpty() && networkIds.isEmpty()) {
+            "flatrate|free|ads|rent|buy"
+        } else {
+            null
+        }
+        val platformsTag = query.selectedPlatforms.takeIf { it.isNotEmpty() }?.toList()
+        val singleGenreLabel = if (effectiveGenres.size == 1) {
+            val list = if (query.isSeries) seriesGenres else movieGenres
+            list.firstOrNull { it.id == effectiveGenres.first() }?.name
+        } else {
+            null
+        }
+
+        suspend fun runQuery(
+            voteCountOverride: Int?,
+            origLangOverride: String? = null,
+            watchRegionOverride: String? = watchRegion,
+            monetizationOverride: String? = monetization
+        ): DiscoverPageFetchResult {
+            return if (query.isSeries) {
+                val res = tmdbClient.discoverTvShowsPage(
+                    genreIds = effectiveGenres,
+                    watchProviderIds = watchProviderIds,
+                    networkIds = networkIds,
+                    watchRegion = watchRegionOverride,
+                    withWatchMonetizationTypes = monetizationOverride,
+                    withOriginalLanguage = origLangOverride,
+                    firstAirDateGte = dateGte,
+                    firstAirDateLte = dateLte,
+                    voteCountGte = voteCountOverride,
+                    voteAverageGte = voteAverageGte,
+                    page = page,
+                    sortBy = sortBy
+                )
+                val body = res.getOrNull() ?: return DiscoverPageFetchResult(emptyList(), 0, false)
+                val mapped = body.results.mapNotNull { tv ->
+                    if (tv.name.isBlank() || tv.fullPosterUrl.isBlank()) null
+                    else ContentItem(
+                        id = "tmdb_tv_${tv.id}",
+                        title = tv.name,
+                        posterUrl = tv.fullPosterUrl,
+                        backdropUrl = tv.fullBackdropUrl.takeIf { it.isNotBlank() },
+                        detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
+                        category = singleGenreLabel ?: DiscoveryCatalogs.resolveGenreName(tv.genreIds, isMovie = false),
+                        providerName = "TMDb",
+                        year = tv.releaseYear,
+                        rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
+                        genreIds = tv.genreIds,
+                        platforms = platformsTag
+                    )
+                }.distinctBy { it.id }
+                DiscoverPageFetchResult(
+                    items = mapped,
+                    totalPages = body.totalPages.coerceIn(1, 500),
+                    isSuccess = true
+                )
+            } else {
+                val res = tmdbClient.discoverMoviesPage(
+                    genreIds = effectiveGenres,
+                    watchProviderIds = watchProviderIds,
+                    watchRegion = watchRegionOverride,
+                    withWatchMonetizationTypes = monetizationOverride,
+                    withOriginalLanguage = origLangOverride,
+                    primaryReleaseDateGte = dateGte,
+                    primaryReleaseDateLte = dateLte,
+                    voteCountGte = voteCountOverride,
+                    voteAverageGte = voteAverageGte,
+                    page = page,
+                    sortBy = sortBy
+                )
+                val body = res.getOrNull() ?: return DiscoverPageFetchResult(emptyList(), 0, false)
+                val mapped = body.results.mapNotNull { m ->
+                    if (m.title.isBlank() || m.fullPosterUrl.isBlank()) null
+                    else ContentItem(
+                        id = "tmdb_movie_${m.id}",
+                        title = m.title,
+                        posterUrl = m.fullPosterUrl,
+                        backdropUrl = m.fullBackdropUrl.takeIf { it.isNotBlank() },
+                        detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
+                        category = singleGenreLabel ?: DiscoveryCatalogs.resolveGenreName(m.genreIds, isMovie = true),
+                        providerName = "TMDb",
+                        year = m.releaseYear,
+                        rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
+                        genreIds = m.genreIds,
+                        platforms = platformsTag
+                    )
+                }.distinctBy { it.id }
+                DiscoverPageFetchResult(
+                    items = mapped,
+                    totalPages = body.totalPages.coerceIn(1, 500),
+                    isSuccess = true
+                )
+            }
+        }
+
+        var result = runQuery(voteCountOverride = initialVoteCountGte)
+        if (page == 1 && result.isSuccess && result.items.size < 6 && initialVoteCountGte != null) {
+            val relaxed = runQuery(voteCountOverride = null)
+            if (relaxed.isSuccess && relaxed.items.size > result.items.size) {
+                result = relaxed
+            }
+        }
+        if (page == 1 && result.isSuccess && result.items.isEmpty() && query.trDubOnly && monetization != null) {
+            val trFallback = runQuery(
+                voteCountOverride = null,
+                origLangOverride = "tr",
+                watchRegionOverride = null,
+                monetizationOverride = null
+            )
+            if (trFallback.isSuccess && trFallback.items.isNotEmpty()) {
+                result = trFallback
+            }
+        }
+        return result
+    }
+
     fun selectMovieGenre(genreId: Int) {
-        _selectedMovieGenreId.value = genreId
-        loadMoviesForGenre(genreId)
+        val normalized = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = false)
+        _selectedMovieGenreId.value = normalized
+        loadMoviesCatalog(forceRefresh = false)
+    }
+
+    fun applyMovieQuickFilter(genreId: Int, filterModifier: (FilterSortState) -> FilterSortState) {
+        val normalized = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = false)
+        _selectedMovieGenreId.value = normalized
+        _movieFilterState.value = filterModifier(_movieFilterState.value)
+        loadMoviesCatalog(forceRefresh = false)
     }
 
     fun loadMoviesForGenre(genreId: Int) {
-        val cached = movieGenreCache[genreId]
-        if (!cached.isNullOrEmpty()) {
-            _movieGenreState.value = CatalogUiState.Success(cached)
-            return
+        val normalized = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = false)
+        _selectedMovieGenreId.value = normalized
+        loadMoviesCatalog(forceRefresh = true)
+    }
+
+    fun loadMoviesCatalog(forceRefresh: Boolean = false) {
+        val query = buildMovieQueryKey()
+        if (!forceRefresh) {
+            val cached = movieDiscoverCache[query]
+            if (cached != null && cached.items.isNotEmpty()) {
+                movieGenreJob?.cancel()
+                movieLoadMoreJob?.cancel()
+                _movieGenreState.value = CatalogUiState.Success(cached.items)
+                _moviePaginationState.value = CatalogPaginationState(
+                    currentPage = cached.currentPage,
+                    totalPages = cached.totalPages,
+                    isLoadingMore = false,
+                    hasMore = cached.hasMore
+                )
+                return
+            }
         }
+
         movieGenreJob?.cancel()
+        movieLoadMoreJob?.cancel()
         movieGenreJob = viewModelScope.launch {
             _movieGenreState.value = CatalogUiState.Loading
-            val genreName = movieGenres.firstOrNull { it.id == genreId }?.name ?: "Film"
-            val items = coroutineScope {
-                val p1 = async { tmdbClient.discoverMovies(genreId = genreId.takeIf { it > 0 }, page = 1) }
-                val p2 = async { tmdbClient.discoverMovies(genreId = genreId.takeIf { it > 0 }, page = 2) }
-                (p1.await().getOrDefault(emptyList()) + p2.await().getOrDefault(emptyList()))
-                    .distinctBy { it.id }
-                    .mapNotNull { m ->
-                        if (m.title.isBlank() || m.fullPosterUrl.isBlank()) null
-                        else ContentItem(
-                            id = "tmdb_gm_${genreId}_${m.id}",
-                            title = m.title,
-                            posterUrl = m.fullPosterUrl,
-                            detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
-                            category = if (genreId == 0) "Film" else genreName,
-                            providerName = "TMDb",
-                            year = m.releaseYear,
-                            rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
-                            genreIds = m.genreIds
-                        )
-                    }
+            _moviePaginationState.value = CatalogPaginationState(
+                currentPage = 0,
+                totalPages = Int.MAX_VALUE,
+                isLoadingMore = false,
+                hasMore = true
+            )
+
+            val firstPage = fetchDiscoverCatalogPage(query, page = 1)
+            if (buildMovieQueryKey() != query) return@launch
+
+            var mergedItems = firstPage.items
+            var loadedPage = 1
+            var totalPages = firstPage.totalPages
+
+            if (firstPage.isSuccess && mergedItems.size < 12 && totalPages > 1) {
+                val secondPage = fetchDiscoverCatalogPage(query, page = 2)
+                if (buildMovieQueryKey() != query) return@launch
+                if (secondPage.isSuccess) {
+                    val seenIds = mergedItems.mapTo(HashSet(mergedItems.size + secondPage.items.size)) { it.id }
+                    mergedItems = mergedItems + secondPage.items.filter { seenIds.add(it.id) }
+                    loadedPage = 2
+                    totalPages = maxOf(totalPages, secondPage.totalPages)
+                }
             }
-            if (items.isNotEmpty()) {
-                movieGenreCache[genreId] = items
-                _movieGenreState.value = CatalogUiState.Success(items)
+
+            if (mergedItems.isNotEmpty()) {
+                val cachedState = CachedDiscoverPageState(
+                    items = mergedItems,
+                    currentPage = loadedPage,
+                    totalPages = totalPages.coerceAtLeast(loadedPage)
+                )
+                movieDiscoverCache[query] = cachedState
+                _movieGenreState.value = CatalogUiState.Success(mergedItems)
+                _moviePaginationState.value = CatalogPaginationState(
+                    currentPage = cachedState.currentPage,
+                    totalPages = cachedState.totalPages,
+                    isLoadingMore = false,
+                    hasMore = cachedState.hasMore
+                )
             } else {
-                _movieGenreState.value = CatalogUiState.Error("Bu tür için film listesi yüklenemedi.")
+                _moviePaginationState.value = CatalogPaginationState(
+                    currentPage = 0,
+                    totalPages = 0,
+                    isLoadingMore = false,
+                    hasMore = false
+                )
+                _movieGenreState.value = if (firstPage.isSuccess && query.hasAnyFilter) {
+                    CatalogUiState.Error("EMPTY_FILTER")
+                } else {
+                    CatalogUiState.Error("Bu tür için film listesi yüklenemedi.")
+                }
+            }
+        }
+    }
+
+    fun loadNextMoviesPage() {
+        val pagination = _moviePaginationState.value
+        if (pagination.isLoadingMore || !pagination.hasMore || pagination.currentPage <= 0) return
+        val currentSuccess = _movieGenreState.value as? CatalogUiState.Success ?: return
+        val expectedQuery = buildMovieQueryKey()
+        val nextPage = pagination.currentPage + 1
+
+        _moviePaginationState.value = pagination.copy(isLoadingMore = true)
+        movieLoadMoreJob?.cancel()
+        movieLoadMoreJob = viewModelScope.launch {
+            val pageResult = fetchDiscoverCatalogPage(expectedQuery, page = nextPage)
+            if (buildMovieQueryKey() != expectedQuery) return@launch
+
+            if (pageResult.isSuccess) {
+                val latestItems = (_movieGenreState.value as? CatalogUiState.Success)?.items ?: currentSuccess.items
+                val seenIds = latestItems.mapTo(HashSet(latestItems.size + pageResult.items.size)) { it.id }
+                val newUnique = pageResult.items.filter { seenIds.add(it.id) }
+                val merged = if (newUnique.isEmpty()) latestItems else latestItems + newUnique
+                val effectiveTotal = pageResult.totalPages.coerceAtLeast(nextPage)
+                val hasMore = nextPage < pageResult.totalPages
+
+                movieDiscoverCache[expectedQuery] = CachedDiscoverPageState(
+                    items = merged,
+                    currentPage = nextPage,
+                    totalPages = effectiveTotal
+                )
+                _movieGenreState.value = CatalogUiState.Success(merged)
+                _moviePaginationState.value = CatalogPaginationState(
+                    currentPage = nextPage,
+                    totalPages = effectiveTotal,
+                    isLoadingMore = false,
+                    hasMore = hasMore
+                )
+            } else {
+                _moviePaginationState.value = pagination.copy(isLoadingMore = false)
             }
         }
     }
 
     fun selectSeriesGenre(genreId: Int) {
-        _selectedSeriesGenreId.value = genreId
-        loadSeriesForGenre(genreId)
+        val normalized = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = true)
+        _selectedSeriesGenreId.value = normalized
+        loadSeriesCatalog(forceRefresh = false)
+    }
+
+    fun applySeriesQuickFilter(genreId: Int, filterModifier: (FilterSortState) -> FilterSortState) {
+        val normalized = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = true)
+        _selectedSeriesGenreId.value = normalized
+        _seriesFilterState.value = filterModifier(_seriesFilterState.value)
+        loadSeriesCatalog(forceRefresh = false)
     }
 
     fun loadSeriesForGenre(genreId: Int) {
-        val cached = seriesGenreCache[genreId]
-        if (!cached.isNullOrEmpty()) {
-            _seriesGenreState.value = CatalogUiState.Success(cached)
-            return
+        val normalized = DiscoveryCatalogs.normalizeGenreIdForMediaType(genreId, isSeries = true)
+        _selectedSeriesGenreId.value = normalized
+        loadSeriesCatalog(forceRefresh = true)
+    }
+
+    fun loadSeriesCatalog(forceRefresh: Boolean = false) {
+        val query = buildSeriesQueryKey()
+        if (!forceRefresh) {
+            val cached = seriesDiscoverCache[query]
+            if (cached != null && cached.items.isNotEmpty()) {
+                seriesGenreJob?.cancel()
+                seriesLoadMoreJob?.cancel()
+                _seriesGenreState.value = CatalogUiState.Success(cached.items)
+                _seriesPaginationState.value = CatalogPaginationState(
+                    currentPage = cached.currentPage,
+                    totalPages = cached.totalPages,
+                    isLoadingMore = false,
+                    hasMore = cached.hasMore
+                )
+                return
+            }
         }
+
         seriesGenreJob?.cancel()
+        seriesLoadMoreJob?.cancel()
         seriesGenreJob = viewModelScope.launch {
             _seriesGenreState.value = CatalogUiState.Loading
-            val genreName = seriesGenres.firstOrNull { it.id == genreId }?.name ?: "Dizi"
-            val items = coroutineScope {
-                val p1 = async { tmdbClient.discoverTvShows(genreId = genreId.takeIf { it > 0 }, page = 1) }
-                val p2 = async { tmdbClient.discoverTvShows(genreId = genreId.takeIf { it > 0 }, page = 2) }
-                (p1.await().getOrDefault(emptyList()) + p2.await().getOrDefault(emptyList()))
-                    .distinctBy { it.id }
-                    .mapNotNull { tv ->
-                        if (tv.name.isBlank() || tv.fullPosterUrl.isBlank()) null
-                        else ContentItem(
-                            id = "tmdb_gtv_${genreId}_${tv.id}",
-                            title = tv.name,
-                            posterUrl = tv.fullPosterUrl,
-                            detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
-                            category = if (genreId == 0) "Dizi" else genreName,
-                            providerName = "TMDb",
-                            year = tv.releaseYear,
-                            rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
-                            genreIds = tv.genreIds
-                        )
-                    }
+            _seriesPaginationState.value = CatalogPaginationState(
+                currentPage = 0,
+                totalPages = Int.MAX_VALUE,
+                isLoadingMore = false,
+                hasMore = true
+            )
+
+            val firstPage = fetchDiscoverCatalogPage(query, page = 1)
+            if (buildSeriesQueryKey() != query) return@launch
+
+            var mergedItems = firstPage.items
+            var loadedPage = 1
+            var totalPages = firstPage.totalPages
+
+            if (firstPage.isSuccess && mergedItems.size < 12 && totalPages > 1) {
+                val secondPage = fetchDiscoverCatalogPage(query, page = 2)
+                if (buildSeriesQueryKey() != query) return@launch
+                if (secondPage.isSuccess) {
+                    val seenIds = mergedItems.mapTo(HashSet(mergedItems.size + secondPage.items.size)) { it.id }
+                    mergedItems = mergedItems + secondPage.items.filter { seenIds.add(it.id) }
+                    loadedPage = 2
+                    totalPages = maxOf(totalPages, secondPage.totalPages)
+                }
             }
-            if (items.isNotEmpty()) {
-                seriesGenreCache[genreId] = items
-                _seriesGenreState.value = CatalogUiState.Success(items)
+
+            if (mergedItems.isNotEmpty()) {
+                val cachedState = CachedDiscoverPageState(
+                    items = mergedItems,
+                    currentPage = loadedPage,
+                    totalPages = totalPages.coerceAtLeast(loadedPage)
+                )
+                seriesDiscoverCache[query] = cachedState
+                _seriesGenreState.value = CatalogUiState.Success(mergedItems)
+                _seriesPaginationState.value = CatalogPaginationState(
+                    currentPage = cachedState.currentPage,
+                    totalPages = cachedState.totalPages,
+                    isLoadingMore = false,
+                    hasMore = cachedState.hasMore
+                )
             } else {
-                _seriesGenreState.value = CatalogUiState.Error("Bu tür için dizi listesi yüklenemedi.")
+                _seriesPaginationState.value = CatalogPaginationState(
+                    currentPage = 0,
+                    totalPages = 0,
+                    isLoadingMore = false,
+                    hasMore = false
+                )
+                _seriesGenreState.value = if (firstPage.isSuccess && query.hasAnyFilter) {
+                    CatalogUiState.Error("EMPTY_FILTER")
+                } else {
+                    CatalogUiState.Error("Bu tür için dizi listesi yüklenemedi.")
+                }
+            }
+        }
+    }
+
+    fun loadNextSeriesPage() {
+        val pagination = _seriesPaginationState.value
+        if (pagination.isLoadingMore || !pagination.hasMore || pagination.currentPage <= 0) return
+        val currentSuccess = _seriesGenreState.value as? CatalogUiState.Success ?: return
+        val expectedQuery = buildSeriesQueryKey()
+        val nextPage = pagination.currentPage + 1
+
+        _seriesPaginationState.value = pagination.copy(isLoadingMore = true)
+        seriesLoadMoreJob?.cancel()
+        seriesLoadMoreJob = viewModelScope.launch {
+            val pageResult = fetchDiscoverCatalogPage(expectedQuery, page = nextPage)
+            if (buildSeriesQueryKey() != expectedQuery) return@launch
+
+            if (pageResult.isSuccess) {
+                val latestItems = (_seriesGenreState.value as? CatalogUiState.Success)?.items ?: currentSuccess.items
+                val seenIds = latestItems.mapTo(HashSet(latestItems.size + pageResult.items.size)) { it.id }
+                val newUnique = pageResult.items.filter { seenIds.add(it.id) }
+                val merged = if (newUnique.isEmpty()) latestItems else latestItems + newUnique
+                val effectiveTotal = pageResult.totalPages.coerceAtLeast(nextPage)
+                val hasMore = nextPage < pageResult.totalPages
+
+                seriesDiscoverCache[expectedQuery] = CachedDiscoverPageState(
+                    items = merged,
+                    currentPage = nextPage,
+                    totalPages = effectiveTotal
+                )
+                _seriesGenreState.value = CatalogUiState.Success(merged)
+                _seriesPaginationState.value = CatalogPaginationState(
+                    currentPage = nextPage,
+                    totalPages = effectiveTotal,
+                    isLoadingMore = false,
+                    hasMore = hasMore
+                )
+            } else {
+                _seriesPaginationState.value = pagination.copy(isLoadingMore = false)
             }
         }
     }
@@ -2699,31 +3133,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val retryDelays = longArrayOf(0L, 1_500L, 3_000L)
                 var movies = emptyList<ContentItem>()
+                var totalPages = 500
                 for (delayMs in retryDelays) {
                     if (delayMs > 0L) delay(delayMs)
-                    movies = tmdbClient.discoverMovies(page = 1).getOrDefault(emptyList())
-                        .mapNotNull { m ->
+                    val pageResp = tmdbClient.discoverMoviesPage(page = 1).getOrNull()
+                    if (pageResp != null) {
+                        totalPages = pageResp.totalPages.coerceIn(1, 500)
+                        movies = pageResp.results.mapNotNull { m ->
                             if (m.title.isBlank() || m.fullPosterUrl.isBlank()) null
                             else ContentItem(
-                                id = "tmdb_gm_0_${m.id}",
+                                id = "tmdb_movie_${m.id}",
                                 title = m.title,
                                 posterUrl = m.fullPosterUrl,
+                                backdropUrl = m.fullBackdropUrl.takeIf { it.isNotBlank() },
                                 detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
-                                category = "Film",
+                                category = DiscoveryCatalogs.resolveGenreName(m.genreIds, isMovie = true),
                                 providerName = "TMDb",
                                 year = m.releaseYear,
                                 rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
                                 genreIds = m.genreIds
                             )
-                        }
+                        }.distinctBy { it.id }
+                    }
                     if (movies.isNotEmpty()) break
                 }
                 if (movies.isNotEmpty()) {
                     _homeFeaturedMovies.value = movies
-                    if (movieGenreCache[0].isNullOrEmpty()) {
-                        movieGenreCache[0] = movies
-                        if (_selectedMovieGenreId.value == 0) {
+                    homeFeaturedMoviesTotalPages = totalPages
+                    val defaultMovieKey = buildMovieQueryKey(genreId = 0, filter = FilterSortState())
+                    if (movieDiscoverCache[defaultMovieKey] == null) {
+                        val cached = CachedDiscoverPageState(
+                            items = movies,
+                            currentPage = 1,
+                            totalPages = totalPages
+                        )
+                        movieDiscoverCache[defaultMovieKey] = cached
+                        if (buildMovieQueryKey() == defaultMovieKey) {
                             _movieGenreState.value = CatalogUiState.Success(movies)
+                            _moviePaginationState.value = CatalogPaginationState(
+                                currentPage = 1,
+                                totalPages = totalPages,
+                                isLoadingMore = false,
+                                hasMore = cached.hasMore
+                            )
                         }
                     }
                 }
@@ -2735,31 +3187,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val retryDelays = longArrayOf(0L, 1_500L, 3_000L)
                 var series = emptyList<ContentItem>()
+                var totalPages = 500
                 for (delayMs in retryDelays) {
                     if (delayMs > 0L) delay(delayMs)
-                    series = tmdbClient.discoverTvShows(page = 1).getOrDefault(emptyList())
-                        .mapNotNull { tv ->
+                    val pageResp = tmdbClient.discoverTvShowsPage(page = 1).getOrNull()
+                    if (pageResp != null) {
+                        totalPages = pageResp.totalPages.coerceIn(1, 500)
+                        series = pageResp.results.mapNotNull { tv ->
                             if (tv.name.isBlank() || tv.fullPosterUrl.isBlank()) null
                             else ContentItem(
-                                id = "tmdb_gs_0_${tv.id}",
+                                id = "tmdb_tv_${tv.id}",
                                 title = tv.name,
                                 posterUrl = tv.fullPosterUrl,
+                                backdropUrl = tv.fullBackdropUrl.takeIf { it.isNotBlank() },
                                 detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
-                                category = "Dizi",
+                                category = DiscoveryCatalogs.resolveGenreName(tv.genreIds, isMovie = false),
                                 providerName = "TMDb",
                                 year = tv.releaseYear,
                                 rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
                                 genreIds = tv.genreIds
                             )
-                        }
+                        }.distinctBy { it.id }
+                    }
                     if (series.isNotEmpty()) break
                 }
                 if (series.isNotEmpty()) {
                     _homeFeaturedSeries.value = series
-                    if (seriesGenreCache[0].isNullOrEmpty()) {
-                        seriesGenreCache[0] = series
-                        if (_selectedSeriesGenreId.value == 0) {
+                    homeFeaturedSeriesTotalPages = totalPages
+                    val defaultSeriesKey = buildSeriesQueryKey(genreId = 0, filter = FilterSortState())
+                    if (seriesDiscoverCache[defaultSeriesKey] == null) {
+                        val cached = CachedDiscoverPageState(
+                            items = series,
+                            currentPage = 1,
+                            totalPages = totalPages
+                        )
+                        seriesDiscoverCache[defaultSeriesKey] = cached
+                        if (buildSeriesQueryKey() == defaultSeriesKey) {
                             _seriesGenreState.value = CatalogUiState.Success(series)
+                            _seriesPaginationState.value = CatalogPaginationState(
+                                currentPage = 1,
+                                totalPages = totalPages,
+                                isLoadingMore = false,
+                                hasMore = cached.hasMore
+                            )
                         }
                     }
                 }
@@ -5631,67 +6101,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cancelExtraction()
     }
 
-    // --- Filter & Sort Logic ---
+    // --- Filter & Sort Logic (Server-Side TMDB Discover + Pagination) ---
     fun updateMovieFilter(modifier: (FilterSortState) -> FilterSortState) {
-        _movieFilterState.value = modifier(_movieFilterState.value)
+        val updated = modifier(_movieFilterState.value)
+        if (updated == _movieFilterState.value) return
+        _movieFilterState.value = updated
+        if (updated.selectedGenres.isNotEmpty() && _selectedMovieGenreId.value != 0) {
+            _selectedMovieGenreId.value = 0
+        }
+        loadMoviesCatalog(forceRefresh = false)
     }
 
     fun updateSeriesFilter(modifier: (FilterSortState) -> FilterSortState) {
-        _seriesFilterState.value = modifier(_seriesFilterState.value)
+        val updated = modifier(_seriesFilterState.value)
+        if (updated == _seriesFilterState.value) return
+        _seriesFilterState.value = updated
+        if (updated.selectedGenres.isNotEmpty() && _selectedSeriesGenreId.value != 0) {
+            _selectedSeriesGenreId.value = 0
+        }
+        loadSeriesCatalog(forceRefresh = false)
     }
 
     fun clearMovieFilter() {
+        movieGenreJob?.cancel()
+        movieLoadMoreJob?.cancel()
+        _selectedMovieGenreId.value = 0
         _movieFilterState.value = FilterSortState()
+        val defaultKey = buildMovieQueryKey(genreId = 0, filter = FilterSortState())
+        val featuredPage1 = _homeFeaturedMovies.value
+        if (featuredPage1.isNotEmpty()) {
+            val resetState = CachedDiscoverPageState(
+                items = featuredPage1,
+                currentPage = 1,
+                totalPages = homeFeaturedMoviesTotalPages.coerceAtLeast(2)
+            )
+            movieDiscoverCache[defaultKey] = resetState
+            _movieGenreState.value = CatalogUiState.Success(featuredPage1)
+            _moviePaginationState.value = CatalogPaginationState(
+                currentPage = 1,
+                totalPages = resetState.totalPages,
+                isLoadingMore = false,
+                hasMore = resetState.hasMore
+            )
+        } else {
+            movieDiscoverCache.remove(defaultKey)
+            loadMoviesCatalog(forceRefresh = true)
+        }
     }
 
     fun clearSeriesFilter() {
+        seriesGenreJob?.cancel()
+        seriesLoadMoreJob?.cancel()
+        _selectedSeriesGenreId.value = 0
         _seriesFilterState.value = FilterSortState()
-    }
-
-    private suspend fun applyFiltersAndSort(items: List<ContentItem>, filter: FilterSortState): List<ContentItem> = withContext(Dispatchers.Default) {
-        var result = items.asSequence()
-
-        if (filter.selectedGenres.isNotEmpty()) {
-            result = result.filter { item ->
-                item.genreIds?.any { it in filter.selectedGenres } == true
-            }
+        val defaultKey = buildSeriesQueryKey(genreId = 0, filter = FilterSortState())
+        val featuredPage1 = _homeFeaturedSeries.value
+        if (featuredPage1.isNotEmpty()) {
+            val resetState = CachedDiscoverPageState(
+                items = featuredPage1,
+                currentPage = 1,
+                totalPages = homeFeaturedSeriesTotalPages.coerceAtLeast(2)
+            )
+            seriesDiscoverCache[defaultKey] = resetState
+            _seriesGenreState.value = CatalogUiState.Success(featuredPage1)
+            _seriesPaginationState.value = CatalogPaginationState(
+                currentPage = 1,
+                totalPages = resetState.totalPages,
+                isLoadingMore = false,
+                hasMore = resetState.hasMore
+            )
+        } else {
+            seriesDiscoverCache.remove(defaultKey)
+            loadSeriesCatalog(forceRefresh = true)
         }
-
-        if (filter.minRating > 0.0) {
-            result = result.filter { item ->
-                val ratingValue = item.rating.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
-                ratingValue >= filter.minRating
-            }
-        }
-
-        if (filter.selectedPlatforms.isNotEmpty()) {
-            result = result.filter { item ->
-                item.platforms?.any { it in filter.selectedPlatforms } == true
-            }
-        }
-
-        if (filter.minYear != null) {
-            result = result.filter { item ->
-                val year = item.year.toIntOrNull() ?: 0
-                year >= filter.minYear
-            }
-        }
-
-        if (filter.maxYear != null) {
-            result = result.filter { item ->
-                val year = item.year.toIntOrNull() ?: 0
-                year <= filter.maxYear
-            }
-        }
-
-        result = when (filter.sortOrder) {
-            SortOrder.DEFAULT -> result
-            SortOrder.RATING_DESC -> result.sortedByDescending { it.rating.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0 }
-            SortOrder.YEAR_DESC -> result.sortedByDescending { it.year.toIntOrNull() ?: 0 }
-            SortOrder.TITLE_ASC -> result.sortedBy { it.title }
-        }
-
-        result.toList()
     }
 
     fun onPlayerVideoQualityDetected(

@@ -193,9 +193,11 @@ fun HomeScreen(
     val selectedMovieGenreId by viewModel.selectedMovieGenreId.collectAsState()
     val movieFilterState by viewModel.movieFilterState.collectAsState()
     val movieGenreState by viewModel.movieGenreState.collectAsState()
+    val moviePaginationState by viewModel.moviePaginationState.collectAsState()
     val selectedSeriesGenreId by viewModel.selectedSeriesGenreId.collectAsState()
     val seriesFilterState by viewModel.seriesFilterState.collectAsState()
     val seriesGenreState by viewModel.seriesGenreState.collectAsState()
+    val seriesPaginationState by viewModel.seriesPaginationState.collectAsState()
     val liveTvCategories by viewModel.liveTvCategories.collectAsState()
     val selectedLiveTvCategory by viewModel.selectedLiveTvCategory.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
@@ -1016,9 +1018,16 @@ fun HomeScreen(
                             onUpdateFilter = { viewModel.updateMovieFilter(it) },
                             onClearFilter = { viewModel.clearMovieFilter() },
                             onSelectGenre = { viewModel.selectMovieGenre(it) },
-                            onRetry = { viewModel.loadMoviesForGenre(selectedMovieGenreId) },
+                            onRetry = { viewModel.loadMoviesCatalog(forceRefresh = true) },
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
+                            isSeriesTab = false,
+                            isLoadingMore = moviePaginationState.isLoadingMore,
+                            hasMorePages = moviePaginationState.hasMore,
+                            onLoadMore = { viewModel.loadNextMoviesPage() },
+                            onApplyQuickFilter = { genreId, modifier ->
+                                viewModel.applyMovieQuickFilter(genreId, modifier)
+                            },
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
@@ -1037,9 +1046,16 @@ fun HomeScreen(
                             onUpdateFilter = { viewModel.updateSeriesFilter(it) },
                             onClearFilter = { viewModel.clearSeriesFilter() },
                             onSelectGenre = { viewModel.selectSeriesGenre(it) },
-                            onRetry = { viewModel.loadSeriesForGenre(selectedSeriesGenreId) },
+                            onRetry = { viewModel.loadSeriesCatalog(forceRefresh = true) },
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
+                            isSeriesTab = true,
+                            isLoadingMore = seriesPaginationState.isLoadingMore,
+                            hasMorePages = seriesPaginationState.hasMore,
+                            onLoadMore = { viewModel.loadNextSeriesPage() },
+                            onApplyQuickFilter = { genreId, modifier ->
+                                viewModel.applySeriesQuickFilter(genreId, modifier)
+                            },
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },

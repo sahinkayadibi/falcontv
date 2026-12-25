@@ -74,6 +74,7 @@ class TmdbClient(private val apiKey: String) {
         genreId: Int? = null,
         genreIds: List<Int> = emptyList(),
         watchProviderId: Int? = null,
+        watchProviderIds: List<Int> = emptyList(),
         watchRegion: String? = null,
         withWatchMonetizationTypes: String? = null,
         withOriginalLanguage: String? = null,
@@ -89,12 +90,16 @@ class TmdbClient(private val apiKey: String) {
             if (genreId != null && genreId > 0) add(genreId)
             genreIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
+        val validProviders = buildList {
+            if (watchProviderId != null && watchProviderId > 0) add(watchProviderId)
+            watchProviderIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
         val validCast = withCast.filter { it > 0 }.distinct()
         val url = buildString {
             append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
             if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
-            if (watchProviderId != null && watchProviderId > 0) {
-                append("&with_watch_providers=$watchProviderId")
+            if (validProviders.isNotEmpty()) {
+                append("&with_watch_providers=${validProviders.joinToString("|")}")
             }
             if (!watchRegion.isNullOrBlank()) {
                 append("&watch_region=${encodeQuery(watchRegion)}")
@@ -128,7 +133,9 @@ class TmdbClient(private val apiKey: String) {
         genreId: Int? = null,
         genreIds: List<Int> = emptyList(),
         watchProviderId: Int? = null,
+        watchProviderIds: List<Int> = emptyList(),
         networkId: Int? = null,
+        networkIds: List<Int> = emptyList(),
         watchRegion: String? = null,
         withWatchMonetizationTypes: String? = null,
         withOriginalLanguage: String? = null,
@@ -143,11 +150,19 @@ class TmdbClient(private val apiKey: String) {
             if (genreId != null && genreId > 0) add(genreId)
             genreIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
+        val validProviders = buildList {
+            if (watchProviderId != null && watchProviderId > 0) add(watchProviderId)
+            watchProviderIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
+        val validNetworks = buildList {
+            if (networkId != null && networkId > 0) add(networkId)
+            networkIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
         val url = buildString {
             append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
             if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
-            if (watchProviderId != null && watchProviderId > 0) {
-                append("&with_watch_providers=$watchProviderId")
+            if (validProviders.isNotEmpty()) {
+                append("&with_watch_providers=${validProviders.joinToString("|")}")
             }
             if (!watchRegion.isNullOrBlank()) {
                 append("&watch_region=${encodeQuery(watchRegion)}")
@@ -155,8 +170,8 @@ class TmdbClient(private val apiKey: String) {
             if (!withWatchMonetizationTypes.isNullOrBlank()) {
                 append("&with_watch_monetization_types=${encodeQuery(withWatchMonetizationTypes)}")
             }
-            if (networkId != null && networkId > 0) {
-                append("&with_networks=$networkId")
+            if (validNetworks.isNotEmpty()) {
+                append("&with_networks=${validNetworks.joinToString("|")}")
             }
             if (!withOriginalLanguage.isNullOrBlank()) {
                 append("&with_original_language=${encodeQuery(withOriginalLanguage)}")
