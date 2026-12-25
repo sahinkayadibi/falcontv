@@ -70,7 +70,9 @@ class HomeCategoryLoader(
         startPage: Int,
         existingIds: Set<String>
     ): HomeCategoryPageFetchResult {
-        return if (category.isPersonalized) {
+        return if (category == HomeCategoryType.TOP_10_TR) {
+            fetchTop10TrPage(existingIds)
+        } else if (category.isPersonalized) {
             fetchPersonalizedPage(category, startPage, existingIds)
         } else {
             fetchStandardDiscoverPage(category, startPage, existingIds)
@@ -235,6 +237,89 @@ class HomeCategoryLoader(
             totalPages = effectiveTotalPages,
             hasMore = hasMore,
             errorMessage = if (collected.isEmpty()) lastError else null
+        )
+    }
+
+    private suspend fun fetchTop10TrPage(
+        existingIds: Set<String>
+    ): HomeCategoryPageFetchResult = withContext(Dispatchers.IO) {
+        val (hiddenItems, dismissedItems) = readFilterListsIo()
+        val dismissedKeys = dismissedItems.mapNotNull {
+            WatchProgressHelper.extractContentKey(it.detailUrl).takeIf { k -> k.isNotBlank() }
+        }.toSet()
+
+        val moviesDeferred = async {
+            networkSemaphore.withPermit {
+                tmdbClient.discoverMoviesPage(
+                    watchRegion = "TR",
+                    withWatchMonetizationTypes = "flatrate",
+                    sortBy = "popularity.desc",
+                    page = 1
+                )
+            }
+        }
+        val tvDeferred = async {
+            networkSemaphore.withPermit {
+                tmdbClient.discoverTvShowsPage(
+                    watchRegion = "TR",
+                    withWatchMonetizationTypes = "flatrate",
+                    sortBy = "popularity.desc",
+                    page = 1
+                )
+            }
+        }
+
+        val mList = moviesDeferred.await().getOrNull()?.results.orEmpty()
+            .filter { it.title.isNotBlank() && !it.posterPath.isNullOrBlank() }
+            .map { it.toHomeContentItem() }
+        val tvList = tvDeferred.await().getOrNull()?.results.orEmpty()
+            .filter { it.name.isNotBlank() && !it.posterPath.isNullOrBlank() }
+            .map { it.toHomeContentItem() }
+
+        val combined = ArrayList<ContentItem>(10)
+        val seenIds = HashSet<String>(existingIds.size + 16).apply { addAll(existingIds) }
+        val maxLen = maxOf(mList.size, tvList.size)
+
+        for (i in 0 until maxLen) {
+            if (i < mList.size) {
+                val item = mList[i]
+                val key = WatchProgressHelper.extractContentKey(item.detailUrl)
+                if (seenIds.add(item.id) && key !in dismissedKeys && !HiddenContentHelper.isHidden(item, hiddenItems)) {
+                    combined.add(item)
+                }
+            }
+            if (combined.size >= 10) break
+
+            if (i < tvList.size) {
+                val item = tvList[i]
+                val key = WatchProgressHelper.extractContentKey(item.detailUrl)
+                if (seenIds.add(item.id) && key !in dismissedKeys && !HiddenContentHelper.isHidden(item, hiddenItems)) {
+                    combined.add(item)
+                }
+            }
+            if (combined.size >= 10) break
+        }
+
+        if (combined.size < 10) {
+            val backupTrending = networkSemaphore.withPermit {
+                tmdbClient.getTrendingMovies().getOrDefault(emptyList())
+            }
+            for (m in backupTrending) {
+                if (m.title.isBlank() || m.posterPath.isNullOrBlank()) continue
+                val item = m.toHomeContentItem()
+                val key = WatchProgressHelper.extractContentKey(item.detailUrl)
+                if (seenIds.add(item.id) && key !in dismissedKeys && !HiddenContentHelper.isHidden(item, hiddenItems)) {
+                    combined.add(item)
+                }
+                if (combined.size >= 10) break
+            }
+        }
+
+        HomeCategoryPageFetchResult(
+            items = combined.take(10),
+            nextPageToLoad = 2,
+            totalPages = 1,
+            hasMore = false
         )
     }
 

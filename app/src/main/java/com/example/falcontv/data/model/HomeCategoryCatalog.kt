@@ -24,6 +24,14 @@ enum class HomeCategoryType(
     val minVoteCount: Int = 0,
     val newReleaseWindowMonths: Int = 9
 ) {
+    TOP_10_TR(
+        id = "top_10_tr",
+        title = "Türkiye'de İlk 10",
+        isSeries = false,
+        isDomestic = true,
+        isPlatformPopular = true,
+        minVoteCount = 3
+    ),
     FOR_YOU_SERIES(
         id = "for_you_series",
         title = "Bana Özel Diziler",

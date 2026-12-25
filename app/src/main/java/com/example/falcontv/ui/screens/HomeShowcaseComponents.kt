@@ -86,6 +86,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -98,6 +100,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -1697,10 +1700,15 @@ fun HomeShowcaseFeed(
                     }
                 }
 
+                val isTop10Row = category == HomeCategoryType.TOP_10_TR ||
+                    category.title.contains("Top 10", ignoreCase = true) ||
+                    category.title.contains("İlk 10", ignoreCase = true) ||
+                    catIndex == 0
+
                 HomeSectionHeader(
                     title = category.title,
-                    trailingLabel = "Tümünü Gör",
-                    onSeeAll = { onOpenCategorySeeAll(category) },
+                    trailingLabel = if (isTop10Row) null else "Tümünü Gör",
+                    onSeeAll = if (isTop10Row) null else { { onOpenCategorySeeAll(category) } },
                     seeAllFocusRequester = seeAllRequester,
                     onMoveUp = moveUpFromCategory,
                     onMoveDown = {
@@ -1785,13 +1793,10 @@ fun HomeShowcaseFeed(
                             }
                         ) {
                             itemsIndexed(
-                                rowState.items,
+                                if (isTop10Row) rowState.items.take(10) else rowState.items,
                                 key = { idx, it -> "hcat_${category.name}_${idx}_${it.id}_${it.detailUrl}" }
                             ) { idx, item ->
                                 val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
-                                val isTop10Row = category.title.contains("Top 10", ignoreCase = true) ||
-                                    category.title.contains("Popüler", ignoreCase = true) ||
-                                    catIndex == 0
 
                                 val focusModifier = Modifier.onFocusChanged { state ->
                                     if (state.hasFocus) {
@@ -2603,13 +2608,15 @@ fun Top10PosterCard(
             .onFocusChanged { isCardFocused = it.hasFocus },
         contentAlignment = Alignment.TopStart
     ) {
-        // Dev Boyutlu Dev Rakam (sol tarafta arkada; 10 için 1 ve 0 rakamları afişin solunda net kalır)
+        // Dev Boyutlu Dev Konturlu Sıra Numarası (Amazon Prime Stili - içi boş, dış çizgisi net beyaz-gümüş konturlu)
         val rankFontSize = if (isDoubleDigit) {
             if (isTv) 92.sp else 76.sp
         } else {
             if (isTv) 110.sp else 90.sp
         }
         val rankLetterSpacing = if (isDoubleDigit) (-8).sp else (-4).sp
+        val rankStrokeColor = if (isCardFocused) Color(0xFF8B5CF6) else Color(0xFFE2E8F0)
+        val rankStrokeWidth = if (isCardFocused) 5f else 4f
 
         Box(
             modifier = Modifier
@@ -2619,13 +2626,39 @@ fun Top10PosterCard(
                     top = if (isTv) 42.dp else 34.dp
                 )
         ) {
+            // Arka kontrast konturu (koyu gölge; her arka planda 100% net okunurluk sağlar)
             Text(
                 text = "$rank",
                 fontSize = rankFontSize,
                 fontWeight = FontWeight.Black,
-                color = if (isCardFocused) Color(0xFF8B5CF6) else Color(0xFF3B3B52),
+                fontFamily = FontFamily.SansSerif,
+                style = TextStyle(
+                    drawStyle = Stroke(
+                        width = rankStrokeWidth + 2.5f,
+                        join = StrokeJoin.Round
+                    )
+                ),
+                color = Color.Black.copy(alpha = 0.55f),
                 letterSpacing = rankLetterSpacing,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
+            )
+            // Ön kontur (içi tamamen şeffaf/boş, dış çizgisi net beyaz-gümüş konturlu)
+            Text(
+                text = "$rank",
+                fontSize = rankFontSize,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.SansSerif,
+                style = TextStyle(
+                    drawStyle = Stroke(
+                        width = rankStrokeWidth,
+                        join = StrokeJoin.Round
+                    )
+                ),
+                color = rankStrokeColor,
+                letterSpacing = rankLetterSpacing,
+                maxLines = 1,
+                softWrap = false
             )
         }
 
