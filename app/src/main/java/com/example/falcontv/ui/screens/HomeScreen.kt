@@ -1155,6 +1155,13 @@ fun HomeScreen(
                                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             },
+                            onCopySourcesJson = {
+                                val jsonString = viewModel.exportSourcesToJson()
+                                val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                val clip = android.content.ClipData.newPlainText("FalconTV Sources", jsonString)
+                                clipboardManager?.setPrimaryClip(clip)
+                                android.widget.Toast.makeText(context, "JSON panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show()
+                            },
                             onOpenMyListSection = { viewModel.openMyListSection(it) },
                             onOpenAppSettings = { viewModel.showAppSettingsDialog(it) },
                             isAnyModalOpen = isAnySubSheetOpen || isLoadingDetail || isExtractingStream,

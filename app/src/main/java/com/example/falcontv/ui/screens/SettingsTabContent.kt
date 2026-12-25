@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -156,6 +157,7 @@ fun SettingsTabContent(
     onOpenSourceDialog: () -> Unit,
     onOpenM3uManager: () -> Unit,
     onSyncRemoteConfig: () -> Unit,
+    onCopySourcesJson: () -> Unit = {},
     onOpenMyListSection: (MyListSection) -> Unit,
     onOpenAppSettings: (String) -> Unit,
     isAnyModalOpen: Boolean = false,
@@ -360,6 +362,13 @@ fun SettingsTabContent(
                     "Uzak yapılandırmadan güncel kaynakları kontrol et"
                 },
                 onClick = onSyncRemoteConfig
+            ),
+            SettingsRowModel(
+                id = "source_copy_json",
+                icon = Icons.Default.ContentCopy,
+                title = "Mevcut Kaynakları JSON Kopyala",
+                subtitle = "Tüm M3U ve site kaynaklarını GitHub JSON şemasında panoya kopyalayın",
+                onClick = onCopySourcesJson
             )
         )
 

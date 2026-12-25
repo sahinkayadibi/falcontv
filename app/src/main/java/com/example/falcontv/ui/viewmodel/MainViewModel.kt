@@ -59,6 +59,9 @@ import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.recommendation.HomeCategoryLoader
 import com.example.falcontv.data.recommendation.RecommendationEngine
 import com.example.falcontv.data.repository.MediaRepository
+import com.example.falcontv.data.repository.RemoteConfigDto
+import com.example.falcontv.data.repository.RemoteM3uDto
+import com.example.falcontv.data.repository.RemoteSiteSourceDto
 import com.example.falcontv.data.scraper.InatBoxScraper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.scraper.SiteDomainHelper
@@ -84,6 +87,7 @@ import com.example.falcontv.ui.player.PlayerNetworkPool
 import com.example.falcontv.ui.player.PlayerPausedContentInfo
 import com.example.falcontv.ui.player.PlayerPlaybackHelper
 import com.example.falcontv.ui.player.QualityUpgradeDecision
+import com.google.gson.GsonBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -684,6 +688,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getRemoteConfigLastUpdateTime(): Long {
         return repository.getRemoteConfigLastUpdateTime()
+    }
+
+    fun exportSourcesToJson(): String {
+        val m3uPlaylists = repository.getUserM3uPlaylists()
+        val siteProviders = repository.getManagedSiteProviders(cachedRepoProviders)
+
+        val m3uDtos = m3uPlaylists.map { playlist ->
+            RemoteM3uDto(
+                name = playlist.name,
+                url = playlist.sourceUrl
+            )
+        }
+
+        val siteDtos = siteProviders.map { provider ->
+            RemoteSiteSourceDto(
+                name = provider.name,
+                baseUrl = provider.mainUrl,
+                enabled = provider.isEnabled
+            )
+        }
+
+        val dto = RemoteConfigDto(
+            version = 1,
+            m3uLists = m3uDtos,
+            siteSources = siteDtos
+        )
+
+        return GsonBuilder().setPrettyPrinting().create().toJson(dto)
     }
 
     fun refreshSearchHistory() {
