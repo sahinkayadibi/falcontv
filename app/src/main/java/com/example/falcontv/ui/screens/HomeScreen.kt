@@ -137,6 +137,7 @@ import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.EpisodeTrackingHelper
 import com.example.falcontv.data.model.HiddenContentHelper
+import com.example.falcontv.data.model.HeroBannerItem
 import com.example.falcontv.data.model.HomeCategoryRowState
 import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.MyListSection
@@ -240,6 +241,52 @@ fun HomeScreen(
         } else {
             homeCategoryRows.mapValues { (_, row) ->
                 row.copy(items = HiddenContentHelper.filterVisibleItems(row.items, hiddenItems))
+            }
+        }
+    }
+    val top10CategoryItems = visibleHomeCategoryRows[HomeCategoryType.TOP_10_TR]?.items.orEmpty()
+    val top10HeroItems = remember(top10CategoryItems, visibleHeroBannerItems) {
+        val heroMapByDetail = visibleHeroBannerItems.associateBy { it.detailUrl }
+        val heroMapByTitle = visibleHeroBannerItems.associateBy { it.title.lowercase(java.util.Locale.ROOT) }
+
+        if (top10CategoryItems.isNotEmpty()) {
+            top10CategoryItems.take(10).mapIndexed { idx, item ->
+                val rank = idx + 1
+                val isMovie = !item.category.contains("Dizi", ignoreCase = true) &&
+                        !item.detailUrl.contains("tv") &&
+                        !item.detailUrl.contains("series")
+                val typeLabel = if (isMovie) "FİLM" else "DİZİ"
+                val badge = "TÜRKİYE'DE #$rank • $typeLabel"
+
+                val existingHero = heroMapByDetail[item.detailUrl] ?: heroMapByTitle[item.title.lowercase(java.util.Locale.ROOT)]
+                if (existingHero != null) {
+                    existingHero.copy(badgeLabel = badge)
+                } else {
+                    val tmdbId = item.detailUrl.substringAfter("movie/").substringAfter("tv/").substringBefore("?").toIntOrNull() ?: 0
+                    val ratingVal = item.rating.toDoubleOrNull() ?: 0.0
+                    HeroBannerItem(
+                        id = item.id,
+                        tmdbId = tmdbId,
+                        title = item.title,
+                        originalTitle = "",
+                        overview = if (isMovie) "${item.title} filmi yüksek kalitede izlemeye hazır." else "${item.title} dizisi yüksek kalitede izlemeye hazır.",
+                        backdropUrl = item.posterUrl,
+                        posterUrl = item.posterUrl,
+                        rating = ratingVal,
+                        year = item.year,
+                        durationLabel = "",
+                        primaryGenre = item.category,
+                        badgeLabel = badge,
+                        detailUrl = item.detailUrl,
+                        isMovie = isMovie
+                    )
+                }
+            }
+        } else {
+            visibleHeroBannerItems.take(10).mapIndexed { idx, hero ->
+                val rank = idx + 1
+                val typeLabel = if (hero.isMovie) "FİLM" else "DİZİ"
+                hero.copy(badgeLabel = "TÜRKİYE'DE #$rank • $typeLabel")
             }
         }
     }
@@ -1045,7 +1092,7 @@ fun HomeScreen(
                         } else {
                             val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
                             HomeShowcaseFeed(
-                                heroItems = visibleHeroBannerItems,
+                                heroItems = top10HeroItems,
                                 continueWatchingItems = visibleContinueWatchingItems,
                                 homeCategoryRows = visibleHomeCategoryRows,
                                 liveTvChannels = liveTvChannels,

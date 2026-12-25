@@ -838,6 +838,62 @@ fun HeroMovieCarousel(
                         )
                 )
 
+                // Dev Boyutlu İçi Boş Konturlu Sıra Numarası (Amazon Prime Video Stili: 1'den 10'a kadar)
+                val rank = page + 1
+                val isDoubleDigit = rank >= 10
+
+                val rankFontSize = if (isDoubleDigit) {
+                    if (isTv) 70.sp else 94.sp
+                } else {
+                    if (isTv) 92.sp else 122.sp
+                }
+                val rankLetterSpacing = if (isDoubleDigit) (-7).sp else (-4).sp
+                val strokeWidth = if (isTv) 4.5f else 5.5f
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(
+                            start = if (isDoubleDigit) (if (isTv) 10.dp else 14.dp) else (if (isTv) 14.dp else 18.dp),
+                            top = if (isTv) 6.dp else 10.dp
+                        )
+                ) {
+                    // Arka siyah gölge konturu (100% okunurluk sağlar)
+                    Text(
+                        text = "$rank",
+                        fontSize = rankFontSize,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.SansSerif,
+                        style = TextStyle(
+                            drawStyle = Stroke(
+                                width = strokeWidth + 3f,
+                                join = StrokeJoin.Round
+                            )
+                        ),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        letterSpacing = rankLetterSpacing,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    // Ön kontur (içi tamamen şeffaf/boş, dış çizgisi net beyaz-gümüş konturlu)
+                    Text(
+                        text = "$rank",
+                        fontSize = rankFontSize,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.SansSerif,
+                        style = TextStyle(
+                            drawStyle = Stroke(
+                                width = strokeWidth,
+                                join = StrokeJoin.Round
+                            )
+                        ),
+                        color = Color(0xFFE2E8F0),
+                        letterSpacing = rankLetterSpacing,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
                 // Sağ Üst Önceki / Sonraki Ok Butonları
                 if (items.size > 1) {
                     Row(
@@ -1573,7 +1629,7 @@ fun HomeShowcaseFeed(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    val orderedCategories = HomeCategoryType.ORDERED_LIST
+    val orderedCategories = remember { HomeCategoryType.ORDERED_LIST.filter { it != HomeCategoryType.TOP_10_TR } }
     val showContinueWatchingSection = !isTv || continueWatchingItems.isNotEmpty()
     val hasActiveProviderSection = activeProvider != null && providerCatalogItems.isNotEmpty()
 
@@ -1911,8 +1967,7 @@ fun HomeShowcaseFeed(
 
                 val isTop10Row = category == HomeCategoryType.TOP_10_TR ||
                     category.title.contains("Top 10", ignoreCase = true) ||
-                    category.title.contains("İlk 10", ignoreCase = true) ||
-                    catIndex == 0
+                    category.title.contains("İlk 10", ignoreCase = true)
 
                 HomeSectionHeader(
                     title = category.title,
