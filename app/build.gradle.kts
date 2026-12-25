@@ -9,7 +9,7 @@ plugins {
 // YENI SURUM YAYINLAMAK ICIN SADECE BU SATIRI DEGISTIRIP PUSH EDIN.
 // versionCode otomatik hesaplanir ve GitHub Actions imzali Release APK yayinlar.
 // =========================================================================
-val appVersionName = "9.3"
+val appVersionName = "9.4"
 
 fun computeVersionCode(versionName: String): Int {
     val parts = versionName
@@ -139,8 +139,9 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.jsoup)
 
-    // Image loading
+    // Image loading & dominant color extraction
     implementation(libs.coil.compose)
+    implementation(libs.androidx.palette.ktx)
 
     // Security & AI
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

@@ -902,6 +902,11 @@ fun VideoPlayerScreen(
     var liveChannelDrawerBounds by remember { mutableStateOf<Rect?>(null) }
     val showLiveChannelDrawer = isLiveTv && liveTvChannels.isNotEmpty()
     val hasAdjacentLiveChannels = isLiveTv && liveTvChannels.size > 1
+    var isQuickChannelStripVisible by remember { mutableStateOf(false) }
+    var quickChannelHighlightIndex by remember { mutableIntStateOf(0) }
+    var quickChannelStripNonce by remember { mutableIntStateOf(0) }
+    val quickChannelListState = rememberLazyListState()
+    var quickChannelStripBounds by remember { mutableStateOf<Rect?>(null) }
     var isSkipPillFocused by remember { mutableStateOf(false) }
     var isUpgradePromptFocused by remember { mutableStateOf(false) }
     var controlsInteractionNonce by remember { mutableIntStateOf(0) }
@@ -2091,6 +2096,41 @@ fun VideoPlayerScreen(
         }
     }
 
+    // Close Quick EPG / Mini Channel Strip whenever full HUD, modal, or error takes over
+    LaunchedEffect(areControlsVisible, activeModal, errorMessage, showLiveChannelDrawer) {
+        if (areControlsVisible || activeModal != PlayerSettingsModal.NONE || errorMessage != null || !showLiveChannelDrawer) {
+            isQuickChannelStripVisible = false
+        }
+    }
+
+    // Auto-hide Quick EPG / Mini Channel Strip after inactivity (paused while touch-scrolling)
+    val isQuickChannelStripScrolling = quickChannelListState.isScrollInProgress
+    LaunchedEffect(isQuickChannelStripScrolling) {
+        if (!isQuickChannelStripScrolling && isQuickChannelStripVisible) {
+            quickChannelStripNonce++
+        }
+    }
+    LaunchedEffect(isQuickChannelStripVisible, quickChannelStripNonce, isQuickChannelStripScrolling) {
+        if (isQuickChannelStripVisible && !isQuickChannelStripScrolling) {
+            delay(4_500L)
+            isQuickChannelStripVisible = false
+        }
+    }
+    LaunchedEffect(isQuickChannelStripVisible, quickChannelHighlightIndex, liveTvChannels.size) {
+        if (isQuickChannelStripVisible && liveTvChannels.isNotEmpty()) {
+            val clamped = quickChannelHighlightIndex.coerceIn(0, liveTvChannels.lastIndex)
+            if (clamped != quickChannelHighlightIndex) {
+                quickChannelHighlightIndex = clamped
+            }
+            val visibleIndices = quickChannelListState.layoutInfo.visibleItemsInfo.map { it.index }
+            if (clamped !in visibleIndices || visibleIndices.size <= 2) {
+                runCatching {
+                    quickChannelListState.animateScrollToItem((clamped - 2).coerceAtLeast(0))
+                }
+            }
+        }
+    }
+
     // Ambient timer (10s Logo, 60s Poster)
     LaunchedEffect(
         isPlaying,
@@ -2249,6 +2289,9 @@ fun VideoPlayerScreen(
         when {
             activeModal != PlayerSettingsModal.NONE -> {
                 activeModal = PlayerSettingsModal.NONE
+            }
+            isQuickChannelStripVisible -> {
+                isQuickChannelStripVisible = false
             }
             isAmbientModeActive -> {
                 ambientStage = PauseAmbientStage.NONE
@@ -2448,6 +2491,51 @@ fun VideoPlayerScreen(
                     }
                 }
 
+                // Quick EPG / Mini Channel Strip D-Pad navigation (Live TV, controls hidden)
+                if (isQuickChannelStripVisible && showLiveChannelDrawer) {
+                    return@onPreviewKeyEvent when (keyEvent.key) {
+                        Key.DirectionUp -> {
+                            if (liveTvChannels.isNotEmpty()) {
+                                quickChannelHighlightIndex =
+                                    (quickChannelHighlightIndex - 1 + liveTvChannels.size) % liveTvChannels.size
+                                quickChannelStripNonce++
+                            }
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            if (liveTvChannels.isNotEmpty()) {
+                                quickChannelHighlightIndex =
+                                    (quickChannelHighlightIndex + 1) % liveTvChannels.size
+                                quickChannelStripNonce++
+                            }
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                            val chosen = liveTvChannels.getOrNull(quickChannelHighlightIndex)
+                            if (chosen != null && !isSwitchingSource) {
+                                latestOnSelectLiveTvChannel(chosen)
+                            }
+                            isQuickChannelStripVisible = false
+                            true
+                        }
+                        Key.Back, Key.Escape -> {
+                            isQuickChannelStripVisible = false
+                            true
+                        }
+                        Key.Menu, Key.Info -> {
+                            isQuickChannelStripVisible = false
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                            true
+                        }
+                        Key.DirectionLeft, Key.DirectionRight -> {
+                            quickChannelStripNonce++
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
                 when (keyEvent.key) {
                     Key.MediaPlayPause, Key.Spacebar -> {
                         togglePlayPauseFromRemote()
@@ -2578,7 +2666,20 @@ fun VideoPlayerScreen(
                     }
                     Key.DirectionUp, Key.DirectionDown -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            if (isSkipPillVisible && !isSkipPillFocused) {
+                            if (showLiveChannelDrawer) {
+                                val baseIndex = activeLiveChannelIndex.coerceAtLeast(0)
+                                quickChannelHighlightIndex = if (liveTvChannels.size > 1) {
+                                    if (keyEvent.key == Key.DirectionUp) {
+                                        (baseIndex - 1 + liveTvChannels.size) % liveTvChannels.size
+                                    } else {
+                                        (baseIndex + 1) % liveTvChannels.size
+                                    }
+                                } else {
+                                    0
+                                }
+                                isQuickChannelStripVisible = true
+                                quickChannelStripNonce++
+                            } else if (isSkipPillVisible && !isSkipPillFocused) {
                                 skipPillFocusRequester.safeRequestFocus()
                             } else if (keyEvent.key == Key.DirectionUp &&
                                 visibleUpgradePrompt != null &&
@@ -2599,10 +2700,20 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(showLiveChannelDrawer) {
+            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
                     val downPos = down.position
+                    // Let Quick EPG mini channel strip consume its own taps and scrolling
+                    val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
+                        quickChannelStripBounds
+                    } else {
+                        null
+                    }
+                    if (quickRect != null && quickRect.contains(downPos)) {
+                        quickChannelStripNonce++
+                        return@awaitEachGesture
+                    }
                     // Let the left Live TV channel list consume its own taps and vertical scrolling
                     // without triggering screen brightness drag or closing the HUD overlay.
                     val drawerRect = if (areControlsVisible && showLiveChannelDrawer) {
@@ -3501,6 +3612,55 @@ fun VideoPlayerScreen(
                     )
                 }
             }
+        }
+
+        // Transparent Frosted-Glass Mini Channel Strip (Quick EPG / Zap) on Live TV when controls are hidden
+        AnimatedVisibility(
+            visible = isQuickChannelStripVisible &&
+                showLiveChannelDrawer &&
+                !areControlsVisible &&
+                activeModal == PlayerSettingsModal.NONE &&
+                errorMessage == null &&
+                !isFillLoadingVisible,
+            enter = fadeIn(animationSpec = tween(180)) + slideInHorizontally(
+                animationSpec = tween(220),
+                initialOffsetX = { -it / 2 }
+            ),
+            exit = fadeOut(animationSpec = tween(200)) + slideOutHorizontally(
+                animationSpec = tween(220),
+                targetOffsetX = { -it / 2 }
+            ),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 14.dp)
+                .padding(start = 14.dp, top = 16.dp, bottom = 16.dp)
+                .width(if (isTv) 304.dp else 268.dp)
+                .fillMaxHeight(if (isTv) 0.78f else 0.74f)
+        ) {
+            DisposableEffect(Unit) {
+                onDispose { quickChannelStripBounds = null }
+            }
+            LiveTvQuickChannelStrip(
+                channels = liveTvChannels,
+                activeChannelIndex = activeLiveChannelIndex,
+                highlightedIndex = quickChannelHighlightIndex,
+                activeProgramInfo = mediaItem.description.trim(),
+                listState = quickChannelListState,
+                isSwitching = isSwitchingSource,
+                onSelectChannel = { channel ->
+                    if (!isSwitchingSource) {
+                        latestOnSelectLiveTvChannel(channel)
+                    }
+                    isQuickChannelStripVisible = false
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        quickChannelStripBounds = coords.boundsInRoot()
+                    }
+            )
         }
 
         // Paused Movie/Series Side Content Info Card (shown on the left edge whenever VOD playback is paused)
@@ -6382,6 +6542,274 @@ private fun LiveTvPlayerChannelRow(
                         .background(Color(0xFFEF4444))
                 )
             }
+        }
+    }
+}
+
+/**
+ * Canlı TV yayını açıkken ve kontroller kapalıyken DPAD_UP / DPAD_DOWN ile açılan
+ * yarı saydam buzlu cam görünümlü şeffaf Mini Kanal Şeridi (Quick EPG / Zap).
+ */
+@Composable
+private fun LiveTvQuickChannelStrip(
+    channels: List<LiveTvChannel>,
+    activeChannelIndex: Int,
+    highlightedIndex: Int,
+    activeProgramInfo: String,
+    listState: LazyListState,
+    isSwitching: Boolean,
+    onSelectChannel: (LiveTvChannel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val glassShape = RoundedCornerShape(20.dp)
+    val glassGradient = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xCC0D1224),
+                Color(0xB811182E),
+                Color(0xCC090D1A)
+            )
+        )
+    }
+    val glassBorderBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.28f),
+                Color(0xFF8B5CF6).copy(alpha = 0.48f),
+                Color.White.copy(alpha = 0.12f)
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .clip(glassShape)
+            .background(glassGradient)
+            .border(width = 1.dp, brush = glassBorderBrush, shape = glassShape)
+    ) {
+        // Hafif üst cam parlama katmanı (frosted glass hissi)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.09f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                    )
+                    Text(
+                        text = "Hızlı Kanal",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
+                Surface(
+                    color = Color.White.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    val safeIdx = highlightedIndex.coerceIn(0, (channels.size - 1).coerceAtLeast(0))
+                    Text(
+                        text = if (channels.isNotEmpty()) "${safeIdx + 1} / ${channels.size}" else "0",
+                        color = Color(0xFFDDD6FE),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                itemsIndexed(
+                    items = channels,
+                    key = { idx, ch -> "quick_epg_${idx}_${ch.id}" }
+                ) { index, channel ->
+                    val isCurrent = index == activeChannelIndex
+                    val isHighlighted = index == highlightedIndex
+                    var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
+                    val accent = Color(channel.accentHex)
+                    val rowShape = RoundedCornerShape(12.dp)
+
+                    val programLine = when {
+                        isCurrent && activeProgramInfo.isNotBlank() -> activeProgramInfo
+                        channel.category.isNotBlank() && channel.playlistName.isNotBlank() ->
+                            "${channel.category} • ${channel.playlistName}"
+                        channel.category.isNotBlank() -> channel.category
+                        channel.playlistName.isNotBlank() -> channel.playlistName
+                        else -> "Canlı Yayın"
+                    }
+
+                    Surface(
+                        shape = rowShape,
+                        color = when {
+                            isHighlighted -> Color(0xFF8B5CF6).copy(alpha = 0.30f)
+                            isCurrent -> Color.White.copy(alpha = 0.11f)
+                            else -> Color.White.copy(alpha = 0.04f)
+                        },
+                        border = when {
+                            isHighlighted -> BorderStroke(1.5.dp, Color(0xFF8B5CF6))
+                            isCurrent -> BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
+                            else -> null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(rowShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                enabled = !isSwitching,
+                                onClick = { onSelectChannel(channel) }
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%02d", index + 1),
+                                color = if (isHighlighted || isCurrent) Color(0xFFDDD6FE) else Color.White.copy(alpha = 0.50f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.widthIn(min = 22.dp)
+                            )
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(accent.copy(alpha = 0.90f), accent.copy(alpha = 0.55f))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!logoLoaded) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tv,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.92f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                if (channel.logoUrl.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(if (logoLoaded) Color.White.copy(alpha = 0.94f) else Color.Transparent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AsyncImage(
+                                            model = channel.logoUrl,
+                                            contentDescription = channel.name,
+                                            contentScale = ContentScale.Fit,
+                                            onSuccess = { logoLoaded = true },
+                                            onError = { logoLoaded = false },
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = channel.name,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isHighlighted || isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(1.dp))
+                                Text(
+                                    text = if (isCurrent) "● Şu An Yayında • $programLine" else programLine,
+                                    color = if (isCurrent) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.65f),
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (isHighlighted && !isCurrent) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    color = Color(0xFF8B5CF6),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "OK",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else if (isCurrent) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF10B981))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            Text(
+                text = "▲▼ Gezin  •  OK Geçiş Yap  •  Geri Kapat",
+                color = Color.White.copy(alpha = 0.56f),
+                fontSize = 10.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 7.dp, horizontal = 10.dp)
+            )
         }
     }
 }

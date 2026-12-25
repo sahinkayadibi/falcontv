@@ -127,8 +127,98 @@ import com.example.falcontv.ui.viewmodel.SortOrder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private enum class QuickMediaFilter(val label: String) {
+    ALL("Tümü"),
+    ACTION("Aksiyon"),
+    SCIFI("Bilim Kurgu"),
+    DRAMA("Dram"),
+    COMEDY("Komedi"),
+    YEAR_2024_PLUS("2024+"),
+    IMDB_7_PLUS("IMDb 7+"),
+    TR_DUB("TR Dublaj")
+}
+
+private val QuickFilterPurple = Color(0xFF8B5CF6)
+private val TurkishCharRegex = Regex("""[çğıİöşüÇĞÖŞÜ]""")
+private val TurkishTitleWordRegex = Regex(
+    """\b(ve|bir|icin|son|yeni|hayat|ask|gece|dunya|kral|olum|savas|gun|ev|adam|kadin|yol|karanlik|kayip|golge|buyuk|kucuk|yildiz|gizli|ates|kan|suc|oyun|aile|sehir|zaman|kalp)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun resolveQuickFilterGenreId(filter: QuickMediaFilter, genres: List<GenreCategory>): Int? = when (filter) {
+    QuickMediaFilter.ALL -> 0
+    QuickMediaFilter.ACTION -> genres.firstOrNull { it.name.contains("Aksiyon", ignoreCase = true) }?.id
+    QuickMediaFilter.SCIFI -> genres.firstOrNull { it.name.contains("Bilim", ignoreCase = true) }?.id
+    QuickMediaFilter.DRAMA -> genres.firstOrNull { it.name.contains("Dram", ignoreCase = true) }?.id
+    QuickMediaFilter.COMEDY -> genres.firstOrNull { it.name.contains("Komedi", ignoreCase = true) }?.id
+    else -> null
+}
+
+private fun parseItemRating(raw: String): Double =
+    raw.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
+
+private fun matchesTrDubHint(item: ContentItem): Boolean {
+    val norm = ProviderContentMatcher.normalizeForFilter(
+        "${item.title} ${item.category} ${item.providerName} ${item.detailUrl}"
+    )
+    if (norm.contains("dublaj") || norm.contains("tr dub") || norm.contains("turkce") || norm.contains("yerli")) {
+        return true
+    }
+    val hasTurkishPlatform = item.platforms?.any { p ->
+        p.equals("blutv", ignoreCase = true) ||
+            p.equals("exxen", ignoreCase = true) ||
+            p.equals("gain", ignoreCase = true) ||
+            p.equals("tabii", ignoreCase = true) ||
+            p.equals("tod", ignoreCase = true) ||
+            p.equals("puhutv", ignoreCase = true)
+    } == true
+    return hasTurkishPlatform
+}
+
+private fun applyQuickMediaFilter(
+    items: List<ContentItem>,
+    quickFilter: QuickMediaFilter,
+    genres: List<GenreCategory>,
+    selectedGenreId: Int
+): List<ContentItem> = when (quickFilter) {
+    QuickMediaFilter.ALL -> items
+    QuickMediaFilter.ACTION,
+    QuickMediaFilter.SCIFI,
+    QuickMediaFilter.DRAMA,
+    QuickMediaFilter.COMEDY -> {
+        val targetGenreId = resolveQuickFilterGenreId(quickFilter, genres)
+        if (targetGenreId != null && selectedGenreId == targetGenreId) {
+            items
+        } else {
+            val targetName = ProviderContentMatcher.normalizeForFilter(quickFilter.label)
+            items.filter { item ->
+                (targetGenreId != null && item.genreIds?.contains(targetGenreId) == true) ||
+                    ProviderContentMatcher.normalizeForFilter(item.category).contains(targetName)
+            }
+        }
+    }
+    QuickMediaFilter.YEAR_2024_PLUS -> items.filter { item ->
+        (item.year.trim().take(4).toIntOrNull() ?: 0) >= 2024
+    }
+    QuickMediaFilter.IMDB_7_PLUS -> items.filter { item ->
+        parseItemRating(item.rating) >= 7.0
+    }
+    QuickMediaFilter.TR_DUB -> {
+        val explicitMatches = items.filter { matchesTrDubHint(it) }
+        if (explicitMatches.isNotEmpty()) {
+            explicitMatches
+        } else {
+            val localizedMatches = items.filter { item ->
+                TurkishCharRegex.containsMatchIn(item.title) ||
+                    TurkishTitleWordRegex.containsMatchIn(ProviderContentMatcher.normalizeForFilter(item.title))
+            }
+            if (localizedMatches.isNotEmpty()) localizedMatches else items
+        }
+    }
+}
+
 /**
- * Film ve Dizi alt sekmeleri için tür bazlı kategori + poster kart ızgarası.
+ * Film ve Dizi alt sekmeleri için hızlı filtre hapları + poster kart ızgarası.
  */
 @Composable
 fun GenrePosterTabContent(
@@ -159,12 +249,42 @@ fun GenrePosterTabContent(
     val gridItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
 
     var lastFocusedGridIndex by remember { mutableStateOf<Int?>(null) }
+    var activeQuickFilter by remember(genres) {
+        val initial = QuickMediaFilter.entries.firstOrNull { filter ->
+            filter != QuickMediaFilter.ALL && resolveQuickFilterGenreId(filter, genres) == selectedGenreId
+        } ?: QuickMediaFilter.ALL
+        mutableStateOf(initial)
+    }
 
-    val filteredItems = remember(catalogState, searchQuery) {
+    // Dışarıdan (ör. FilterSortPanel) tür değişirse hızlı filtre seçimini senkron tut
+    LaunchedEffect(selectedGenreId) {
+        val matchingGenreFilter = QuickMediaFilter.entries.firstOrNull { filter ->
+            filter != QuickMediaFilter.ALL && resolveQuickFilterGenreId(filter, genres) == selectedGenreId
+        }
+        if (matchingGenreFilter != null) {
+            activeQuickFilter = matchingGenreFilter
+        } else if (selectedGenreId == 0 && activeQuickFilter in listOf(
+                QuickMediaFilter.ACTION,
+                QuickMediaFilter.SCIFI,
+                QuickMediaFilter.DRAMA,
+                QuickMediaFilter.COMEDY
+            )
+        ) {
+            activeQuickFilter = QuickMediaFilter.ALL
+        }
+    }
+
+    val filteredItems = remember(catalogState, searchQuery, activeQuickFilter, genres, selectedGenreId) {
         val raw = (catalogState as? CatalogUiState.Success)?.items.orEmpty()
+        val quickFiltered = applyQuickMediaFilter(
+            items = raw,
+            quickFilter = activeQuickFilter,
+            genres = genres,
+            selectedGenreId = selectedGenreId
+        )
         val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
-        if (normSearch.isBlank()) raw
-        else raw.filter { item ->
+        if (normSearch.isBlank()) quickFiltered
+        else quickFiltered.filter { item ->
             ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
                 ProviderContentMatcher.normalizeForFilter(item.category).contains(normSearch) ||
                 item.year.contains(normSearch)
@@ -212,10 +332,11 @@ fun GenrePosterTabContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Film & Dizi Sekmeleri Tek Satırlık Hızlı Filtre Hapları
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp)
+                .padding(top = 6.dp, bottom = 4.dp)
                 .onPreviewKeyEvent { ev ->
                     if (isTv && ev.type == KeyEventType.KeyDown) {
                         when (ev.key) {
@@ -236,25 +357,63 @@ fun GenrePosterTabContent(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            itemsIndexed(genres, key = { _, g -> g.id }) { idx, genre ->
-                val isSelected = genre.id == selectedGenreId
+            itemsIndexed(QuickMediaFilter.entries, key = { _, f -> f.name }) { idx, quickFilter ->
+                val isSelected = activeQuickFilter == quickFilter
                 FilterChip(
                     selected = isSelected,
-                    onClick = { onSelectGenre(genre.id) },
+                    onClick = {
+                        activeQuickFilter = quickFilter
+                        when (quickFilter) {
+                            QuickMediaFilter.ALL -> {
+                                if (selectedGenreId != 0) onSelectGenre(0)
+                                if (filterState.hasActiveFilters) onClearFilter()
+                            }
+                            QuickMediaFilter.ACTION,
+                            QuickMediaFilter.SCIFI,
+                            QuickMediaFilter.DRAMA,
+                            QuickMediaFilter.COMEDY -> {
+                                val targetGenreId = resolveQuickFilterGenreId(quickFilter, genres)
+                                if (targetGenreId != null && selectedGenreId != targetGenreId) {
+                                    onSelectGenre(targetGenreId)
+                                }
+                            }
+                            QuickMediaFilter.YEAR_2024_PLUS,
+                            QuickMediaFilter.IMDB_7_PLUS,
+                            QuickMediaFilter.TR_DUB -> {
+                                if (selectedGenreId != 0) onSelectGenre(0)
+                            }
+                        }
+                        scope.launch { runCatching { gridState.scrollToItem(0) } }
+                    },
                     label = {
                         Text(
-                            text = genre.name,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            text = quickFilter.label,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        containerColor = Color(0xFF1E1E2C).copy(alpha = 0.85f),
+                        labelColor = Color(0xFFE5E7EB),
+                        selectedContainerColor = QuickFilterPurple,
                         selectedLabelColor = Color.White
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = isSelected,
+                        borderColor = Color.White.copy(alpha = 0.14f),
+                        selectedBorderColor = Color(0xFFC4B5FD).copy(alpha = 0.85f),
+                        borderWidth = 1.dp,
+                        selectedBorderWidth = 1.5.dp
                     ),
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .then(if (idx == 0) Modifier.focusRequester(contentEntryFocusRequester) else Modifier)
-                        .tvFocusHighlight(shape = RoundedCornerShape(20.dp))
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(20.dp),
+                            borderColor = QuickFilterPurple,
+                            scaleOnFocus = 1.05f
+                        )
                 )
             }
         }
@@ -268,7 +427,11 @@ fun GenrePosterTabContent(
                 filterState = filterState,
                 onDismiss = { showFilterPanel = false },
                 onUpdateFilter = onUpdateFilter,
-                onClearFilter = onClearFilter
+                onClearFilter = {
+                    activeQuickFilter = QuickMediaFilter.ALL
+                    if (selectedGenreId != 0) onSelectGenre(0)
+                    onClearFilter()
+                }
             )
         }
 
@@ -294,9 +457,13 @@ fun GenrePosterTabContent(
                 }
             }
             
-            if (filterState.hasActiveFilters) {
+            if (filterState.hasActiveFilters || activeQuickFilter != QuickMediaFilter.ALL) {
                 OutlinedButton(
-                    onClick = onClearFilter,
+                    onClick = {
+                        activeQuickFilter = QuickMediaFilter.ALL
+                        if (selectedGenreId != 0) onSelectGenre(0)
+                        if (filterState.hasActiveFilters) onClearFilter()
+                    },
                     modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                 ) {
                     Text("Temizle")
@@ -391,6 +558,8 @@ fun GenrePosterTabContent(
                             Text(
                                 text = if (searchQuery.isNotBlank()) {
                                     "\"${searchQuery.trim()}\" için sonuç bulunamadı."
+                                } else if (activeQuickFilter != QuickMediaFilter.ALL) {
+                                    "\"${activeQuickFilter.label}\" filtresine uygun içerik bulunamadı."
                                 } else {
                                     emptyLabel
                                 },
@@ -398,10 +567,14 @@ fun GenrePosterTabContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            if (filterState.hasActiveFilters) {
+                            if (filterState.hasActiveFilters || activeQuickFilter != QuickMediaFilter.ALL) {
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Button(
-                                    onClick = onClearFilter,
+                                    onClick = {
+                                        activeQuickFilter = QuickMediaFilter.ALL
+                                        if (selectedGenreId != 0) onSelectGenre(0)
+                                        if (filterState.hasActiveFilters) onClearFilter()
+                                    },
                                     modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                                 ) {
                                     Text("Filtreleri Sıfırla")

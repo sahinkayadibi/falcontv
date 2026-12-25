@@ -82,6 +82,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -91,11 +94,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,19 +112,26 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.palette.graphics.Palette
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.falcontv.data.model.CastMember
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 
@@ -158,13 +172,6 @@ fun ContentDetailScreen(
     val activity = remember(context) { context.findActivity() }
     var previousRequestedOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
 
-    LaunchedEffect(detail.title, isTv) {
-        if (isTv) {
-            delay(100L)
-            primaryPlayFocusRequester.safeRequestFocus()
-        }
-    }
-
     DisposableEffect(lifecycleOwner, isTrailerDialogOpen) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -193,14 +200,21 @@ fun ContentDetailScreen(
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
 
-    val ambientPosterUrl = remember(detail.posterUrl, detail.backdropUrl) {
+    val heroBackdropUrl = remember(detail.backdropUrl, detail.posterUrl) {
+        detail.backdropUrl.ifBlank { detail.posterUrl }
+    }
+    val paletteSourceUrl = remember(detail.posterUrl, detail.backdropUrl) {
         detail.posterUrl.ifBlank { detail.backdropUrl }
     }
-    val ambientFallbackUrl = remember(detail.posterUrl, detail.backdropUrl) {
+    val paletteFallbackUrl = remember(detail.posterUrl, detail.backdropUrl) {
         if (detail.posterUrl.isNotBlank() && detail.backdropUrl.isNotBlank()) detail.backdropUrl else ""
     }
-    val ambientButtonColor = Color(0xFF0A0E1A).copy(alpha = 0.58f)
-    val ambientCardColor = Color(0xFF0A0E1A).copy(alpha = 0.58f)
+    val dominantDarkColor = rememberPaletteDominantDarkColor(
+        primaryImageUrl = paletteSourceUrl,
+        fallbackImageUrl = paletteFallbackUrl
+    )
+    val ambientButtonColor = Color.White.copy(alpha = 0.09f)
+    val ambientCardColor = Color.White.copy(alpha = 0.06f)
     val ambientBorderColor = Color.White.copy(alpha = 0.16f)
     val themeAccentColor = Color(0xFF8B5CF6)
 
@@ -236,25 +250,33 @@ fun ContentDetailScreen(
         mutableIntStateOf(initialSeason)
     }
 
-    // 1. Taban Katmanı: VideoPlayer pause stili zemin rengi
+    // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
+    LaunchedEffect(detail.title, detail.episodes.size, resumeCandidate?.first?.url, isTv) {
+        if (isTv) {
+            repeat(5) { attempt ->
+                delay(if (attempt == 0) 80L else 60L)
+                if (primaryPlayFocusRequester.safeRequestFocus()) {
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+
+    val technicalBadges = remember(detail, isSeries, episodesBySeason.size) {
+        buildDetailTechnicalBadges(
+            detail = detail,
+            isSeries = isSeries,
+            seasonCount = episodesBySeason.size
+        )
+    }
+
+    // 1. Taban Katmanı: Palette API ile içerikten çekilen baskın koyu renk
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0E1A))
+            .background(dominantDarkColor)
     ) {
-        // 2. Poster Katmanı: Bulanıklaştırma olmadan %20 opacity ile
-        if (ambientPosterUrl.isNotBlank()) {
-            AsyncImage(
-                model = ambientPosterUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.20f)
-            )
-        }
-
-        // 3. İçerik (Arka planları transparent olacak)
+        // 2. İçerik (Infuse / Plex tarzı üst-sağ net arka plan + sola ve alta baskın koyu erime)
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -262,133 +284,188 @@ fun ContentDetailScreen(
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
-            // 1. BACKDROP & HERO AREA
+            // 1. INFUSE / PLEX HERO BACKDROP & HEADER AREA
             item {
+                val heroHeight = if (isTv) 340.dp else 380.dp
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(390.dp)
+                        .height(heroHeight)
+                        .background(dominantDarkColor)
                 ) {
-                    // Floating Title & Badges Header
+                    // Üst-sağ kısımda net duran arka plan görseli
+                    if (heroBackdropUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = heroBackdropUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .fillMaxWidth(if (isTv) 0.74f else 1f)
+                                .fillMaxHeight()
+                        )
+                    }
+
+                    // Sola doğru baskın koyu renkle yumuşak erime (üst-sağ net kalır)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.00f to dominantDarkColor,
+                                    (if (isTv) 0.28f else 0.14f) to dominantDarkColor.copy(alpha = if (isTv) 0.96f else 0.78f),
+                                    (if (isTv) 0.52f else 0.44f) to dominantDarkColor.copy(alpha = if (isTv) 0.56f else 0.34f),
+                                    0.78f to dominantDarkColor.copy(alpha = 0.08f),
+                                    1.00f to Color.Transparent
+                                )
+                            )
+                    )
+
+                    // Alta doğru baskın koyu renkle pürüzsüz erime
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.00f to dominantDarkColor.copy(alpha = 0.16f),
+                                    0.36f to Color.Transparent,
+                                    0.66f to dominantDarkColor.copy(alpha = 0.72f),
+                                    0.88f to dominantDarkColor.copy(alpha = 0.96f),
+                                    1.00f to dominantDarkColor
+                                )
+                            )
+                    )
+
+                    // Başlık / TMDB Logosu + Minimal Kutucuklu Teknik Rozetler + Tür Hapları
                     Column(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(if (isTv) 0.64f else 1f)
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.Start
                     ) {
                         var logoLoadFailed by remember(detail.logoUrl) { mutableStateOf(false) }
                         val showLogo = !detail.logoUrl.isNullOrBlank() && !logoLoadFailed
 
                         if (showLogo) {
-                            val maxLogoHeight = if (isTv) 120.dp else 100.dp
+                            val maxLogoHeight = if (isTv) 104.dp else 86.dp
                             AsyncImage(
                                 model = detail.logoUrl,
                                 contentDescription = detail.title,
                                 contentScale = ContentScale.Fit,
+                                alignment = Alignment.CenterStart,
                                 onError = { logoLoadFailed = true },
                                 modifier = Modifier
-                                    .fillMaxWidth(0.70f)
+                                    .fillMaxWidth(if (isTv) 0.72f else 0.76f)
                                     .heightIn(max = maxLogoHeight)
-                                    .padding(bottom = 8.dp)
+                                    .padding(bottom = 10.dp)
                             )
                         } else {
                             Text(
-                                text = detail.title.uppercase(),
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Black,
-                                color = Color.White,
-                                lineHeight = 30.sp,
-                                letterSpacing = 1.2.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(bottom = 8.dp)
+                                text = detail.title,
+                                style = TextStyle(
+                                    fontSize = if (isTv) 34.sp else 28.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    lineHeight = if (isTv) 38.sp else 32.sp,
+                                    letterSpacing = (-0.4).sp,
+                                    shadow = Shadow(
+                                        color = Color.Black.copy(alpha = 0.75f),
+                                        offset = Offset(0f, 3f),
+                                        blurRadius = 10f
+                                    )
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 10.dp)
                             )
                         }
 
-                        // NUVIO-ONE RATING BADGES (IMDb, TMDb, Age, Status)
-                        Row(
+                        // Minimal Kutucuklu Teknik Rozetler (1080p, TR Dublaj, TR Altyazı, IMDb, Yıl, Süre)
+                        LazyRow(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                             modifier = Modifier.padding(bottom = 10.dp)
                         ) {
-                            // IMDb Badge
-                            Surface(
-                                color = Color(0xFFF5C518),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Star,
-                                        contentDescription = "IMDb",
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = "${detail.imdbRating} IMDb",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
-                                        color = Color.Black
-                                    )
-                                }
-                            }
-
-                            // TMDb Badge
-                            Surface(
-                                color = Color(0xFF01B4E4),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "${detail.tmdbRating} TMDb",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
-                            }
-
-                            // Smart Signs & Age Rating Badges
-                            val smartSigns = remember(detail) { detail.getSmartSigns() }
-                            if (smartSigns.isNotEmpty()) {
-                                SmartSignBadgesRow(signs = smartSigns)
-                            } else if (detail.ageRating.isNotBlank()) {
+                            items(technicalBadges, key = { it.label }) { badge ->
                                 Surface(
-                                    color = Color.Transparent,
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.border(1.dp, Color(0xFFFF4757), RoundedCornerShape(6.dp))
+                                    color = badge.containerColor,
+                                    border = BorderStroke(1.dp, badge.borderColor),
+                                    shape = RoundedCornerShape(6.dp)
                                 ) {
-                                    Text(
-                                        text = detail.ageRating,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
-                                        color = Color(0xFFFF4757),
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        if (badge.showStar) {
+                                            Icon(
+                                                imageVector = Icons.Default.Star,
+                                                contentDescription = "IMDb",
+                                                tint = Color(0xFFF5C518),
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                        }
+                                        Text(
+                                            text = badge.label,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                            color = badge.textColor,
+                                            letterSpacing = 0.3.sp,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
 
-                            // Status Badge
-                            Surface(
-                                color = Color(0xFF10B981).copy(alpha = 0.2f),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.border(1.dp, Color(0xFF10B981), RoundedCornerShape(6.dp))
-                            ) {
-                                Text(
-                                    text = detail.status.uppercase(),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                    color = Color(0xFF10B981),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
+                            // Akıllı işaretler & yaş sınırı (varsa koru)
+                            val smartSigns = detail.getSmartSigns()
+                            if (smartSigns.isNotEmpty()) {
+                                item(key = "smart_signs") {
+                                    SmartSignBadgesRow(signs = smartSigns)
+                                }
+                            } else if (detail.ageRating.isNotBlank()) {
+                                item(key = "age_rating") {
+                                    Surface(
+                                        color = Color.White.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, Color(0xFFFF4757).copy(alpha = 0.7f))
+                                    ) {
+                                        Text(
+                                            text = detail.ageRating,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFFF6B7A),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (detail.status.isNotBlank()) {
+                                item(key = "status_badge") {
+                                    Surface(
+                                        color = Color(0xFF10B981).copy(alpha = 0.15f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.55f))
+                                    ) {
+                                        Text(
+                                            text = detail.status.uppercase(),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF34D399),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
                         // GENRE CHIPS ROW
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(bottom = 6.dp)
+                            modifier = Modifier.padding(bottom = 2.dp)
                         ) {
                             items(detail.genres) { genre ->
                                 Surface(
@@ -456,17 +533,17 @@ fun ContentDetailScreen(
                                 Text(
                                     text = when {
                                         resumeProgress != null && isSeries -> {
-                                            val code = primaryEpisode?.episodeCode?.ifBlank { "S1 B1" } ?: "S1 B1"
-                                            "$code Devam Et • ${WatchProgressHelper.formatTimestamp(resumeProgress.positionMs)}"
+                                            val code = primaryEpisode?.episodeCode?.ifBlank { "1. Bölüm" } ?: "1. Bölüm"
+                                            "İzlemeye Devam Et • $code (${WatchProgressHelper.formatTimestamp(resumeProgress.positionMs)})"
                                         }
                                         resumeProgress != null -> {
-                                            "DEVAM ET • ${WatchProgressHelper.formatTimestamp(resumeProgress.positionMs)}"
+                                            "İzlemeye Devam Et • ${WatchProgressHelper.formatTimestamp(resumeProgress.positionMs)}"
                                         }
                                         isSeries -> {
-                                            val code = detail.episodes.firstOrNull()?.episodeCode?.ifBlank { "S1 B1" } ?: "S1 B1"
-                                            "$code Oynat"
+                                            val code = detail.episodes.firstOrNull()?.episodeCode?.ifBlank { "1. Bölüm" } ?: "1. Bölüm"
+                                            "Oynat • $code"
                                         }
-                                        else -> "OYNAT"
+                                        else -> "Oynat"
                                     },
                                     fontWeight = FontWeight.Bold,
                                     fontSize = if (resumeProgress != null) 14.sp else 16.sp,
@@ -865,147 +942,255 @@ fun ContentDetailScreen(
                     }
                 }
 
-                item {
-                    val filteredEpisodes = (episodesBySeason[selectedSeason] ?: detail.episodes).filter { ep ->
-                        ep.title.contains(episodeSearchQuery, ignoreCase = true) ||
-                                ep.episodeCode.contains(episodeSearchQuery, ignoreCase = true)
-                    }
+                val filteredEpisodes = (episodesBySeason[selectedSeason] ?: detail.episodes).filter { ep ->
+                    ep.title.contains(episodeSearchQuery, ignoreCase = true) ||
+                        ep.episodeCode.contains(episodeSearchQuery, ignoreCase = true)
+                }
 
-                    if (filteredEpisodes.isNotEmpty()) {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                if (filteredEpisodes.isNotEmpty()) {
+                    items(
+                        items = filteredEpisodes,
+                        key = { ep -> "ep_${selectedSeason}_${ep.episodeCode}_${ep.url}" }
+                    ) { ep ->
+                        val epProgress = watchProgressByEpisodeKey[
+                            WatchProgressHelper.normalizeEpisodeKey(ep.url)
+                        ]
+                        val isCompleted = epProgress?.isCompleted == true
+                        val isInProgress = epProgress != null && !isCompleted && epProgress.progressFraction > 0.01f
+                        val episodeThumb = ep.thumbnailUrl
+                            .ifBlank { detail.backdropUrl }
+                            .ifBlank { detail.posterUrl }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 5.dp)
+                                .tvFocusHighlight(
+                                    shape = RoundedCornerShape(14.dp),
+                                    borderColor = Color(0xFF8B5CF6),
+                                    scaleOnFocus = 1.02f
+                                )
+                                .clickable(enabled = ep.url.isNotBlank()) { onPlayEpisode(ep) },
+                            color = ambientCardColor,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = when {
+                                    isInProgress -> Color(0xFF8B5CF6).copy(alpha = 0.55f)
+                                    isCompleted -> Color(0xFF10B981).copy(alpha = 0.35f)
+                                    else -> ambientBorderColor
+                                }
+                            ),
+                            shape = RoundedCornerShape(14.dp)
                         ) {
-                            items(filteredEpisodes) { ep ->
-                                Card(
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                // Sol tarafta küçük 16:9 yatay önizleme görseli
+                                Box(
                                     modifier = Modifier
-                                        .width(260.dp)
-                                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.03f)
-                                        .clickable(enabled = ep.url.isNotBlank()) { onPlayEpisode(ep) },
-                                    colors = CardDefaults.cardColors(containerColor = ambientCardColor),
-                                    border = BorderStroke(1.dp, ambientBorderColor),
-                                    shape = RoundedCornerShape(14.dp)
+                                        .width(if (isTv) 168.dp else 136.dp)
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.Black.copy(alpha = 0.45f))
                                 ) {
-                                    Column {
-                                        Box(
+                                    if (episodeThumb.isNotBlank()) {
+                                        AsyncImage(
+                                            model = episodeThumb,
+                                            contentDescription = ep.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+
+                                    // Hafif alt karartma (ilerleme çubuğu ve rozet okunurluğu için)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        Color.Black.copy(alpha = 0.14f),
+                                                        Color.Transparent,
+                                                        Color.Black.copy(alpha = 0.55f)
+                                                    )
+                                                )
+                                            )
+                                    )
+
+                                    // Ortada zarif küçük oynat ikonu
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.55f),
+                                        shape = CircleShape,
+                                        modifier = Modifier.align(Alignment.Center)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Oynat",
+                                            tint = Color.White,
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(140.dp)
-                                                .background(ambientCardColor)
+                                                .padding(6.dp)
+                                                .size(18.dp)
+                                        )
+                                    }
+
+                                    // Sol üstte bölüm kodu
+                                    if (ep.episodeCode.isNotBlank()) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.72f),
+                                            shape = RoundedCornerShape(5.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
                                         ) {
-                                            if (ep.thumbnailUrl.isNotBlank() || detail.posterUrl.isNotBlank()) {
-                                                AsyncImage(
-                                                    model = if (ep.thumbnailUrl.isNotBlank()) ep.thumbnailUrl else detail.posterUrl,
-                                                    contentDescription = ep.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            }
+                                            Text(
+                                                text = ep.episodeCode,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
 
-                                            Surface(
-                                                color = Color.Black.copy(alpha = 0.65f),
-                                                shape = CircleShape,
-                                                modifier = Modifier.align(Alignment.Center)
-                                            ) {
+                                    // İzlenmiş bölümlerde zarif onay işareti (✓)
+                                    if (isCompleted) {
+                                        Surface(
+                                            color = Color(0xFF10B981).copy(alpha = 0.92f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(22.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
                                                 Icon(
-                                                    Icons.Default.PlayArrow,
-                                                    contentDescription = "Oynat",
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "İzlendi",
                                                     tint = Color.White,
-                                                    modifier = Modifier.padding(10.dp).size(24.dp)
+                                                    modifier = Modifier.size(14.dp)
                                                 )
-                                            }
-
-                                            if (ep.episodeCode.isNotBlank()) {
-                                                Surface(
-                                                    color = Color(0xFF8B5CF6),
-                                                    shape = RoundedCornerShape(4.dp),
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopStart)
-                                                        .padding(8.dp)
-                                                ) {
-                                                    Text(
-                                                        text = ep.episodeCode,
-                                                        color = Color.White,
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 11.sp,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            val epProgress = watchProgressByEpisodeKey[
-                                                WatchProgressHelper.normalizeEpisodeKey(ep.url)
-                                            ]
-                                            if (epProgress != null && epProgress.isCompleted) {
-                                                Surface(
-                                                    color = Color(0xFF10B981).copy(alpha = 0.9f),
-                                                    shape = RoundedCornerShape(4.dp),
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopEnd)
-                                                        .padding(8.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "İzlendi",
-                                                        color = Color.White,
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 10.sp,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            } else if (epProgress != null && epProgress.isResumable) {
-                                                Surface(
-                                                    color = Color.Black.copy(alpha = 0.72f),
-                                                    shape = RoundedCornerShape(4.dp),
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomEnd)
-                                                        .padding(end = 8.dp, bottom = 10.dp)
-                                                ) {
-                                                    Text(
-                                                        text = WatchProgressHelper.formatTimestamp(epProgress.positionMs),
-                                                        color = Color.White,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 10.sp,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            if (epProgress != null && epProgress.progressFraction > 0.01f) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomStart)
-                                                        .fillMaxWidth()
-                                                        .height(4.dp)
-                                                        .background(Color.White.copy(alpha = 0.25f))
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxHeight()
-                                                            .fillMaxWidth(epProgress.progressFraction.coerceIn(0.03f, 1f))
-                                                            .background(
-                                                                if (epProgress.isCompleted) Color(0xFF10B981) else Color(0xFF8B5CF6)
-                                                            )
-                                                    )
-                                                }
                                             }
                                         }
+                                    }
 
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Text(
-                                                text = ep.title,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 14.sp,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                    // Yarım kalan bölümlerde ince mor ilerleme çubuğu (#8B5CF6)
+                                    if (isInProgress && epProgress != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                                .height(3.dp)
+                                                .background(Color.White.copy(alpha = 0.24f))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(epProgress.progressFraction.coerceIn(0.04f, 1f))
+                                                    .background(Color(0xFF8B5CF6))
                                             )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
+                                        }
+                                    }
+                                }
+
+                                // Sağ tarafta bölüm başlığı, süre/tarih ve izlenme durumu
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = ep.title,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = if (isTv) 15.sp else 14.sp,
+                                            color = if (isCompleted) Color.White.copy(alpha = 0.80f) else Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                        if (isCompleted) {
+                                            Surface(
+                                                color = Color(0xFF10B981).copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.55f)),
+                                                shape = RoundedCornerShape(8.dp)
                                             ) {
-                                                Text(ep.duration, fontSize = 11.sp, color = Color.Gray)
-                                                Text(ep.airDate, fontSize = 11.sp, color = Color.Gray)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = "İzlendi",
+                                                        tint = Color(0xFF34D399),
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(3.dp))
+                                                    Text(
+                                                        text = "İzlendi",
+                                                        color = Color(0xFF34D399),
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 10.sp
+                                                    )
+                                                }
+                                            }
+                                        } else if (isInProgress && epProgress != null) {
+                                            Surface(
+                                                color = Color(0xFF8B5CF6).copy(alpha = 0.20f),
+                                                border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.60f)),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = WatchProgressHelper.formatRemainingLabel(epProgress),
+                                                    color = Color(0xFFDDD6FE),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 10.sp,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (ep.duration.isNotBlank()) {
+                                            Text(
+                                                text = ep.duration,
+                                                fontSize = 11.sp,
+                                                color = Color.White.copy(alpha = 0.65f)
+                                            )
+                                        }
+                                        if (ep.airDate.isNotBlank()) {
+                                            Text(
+                                                text = "• ${ep.airDate}",
+                                                fontSize = 11.sp,
+                                                color = Color.White.copy(alpha = 0.55f)
+                                            )
+                                        }
+                                        if (ep.voteAverage > 0.0) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Star,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFF5C518),
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(2.dp))
+                                                Text(
+                                                    text = String.format(Locale.US, "%.1f", ep.voteAverage),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFFFDE68A)
+                                                )
                                             }
                                         }
                                     }
@@ -2267,5 +2452,154 @@ private fun RatingLegendItem(label: String, color: Color) {
             fontWeight = FontWeight.Medium
         )
     }
+}
+
+private data class DetailTechBadge(
+    val label: String,
+    val containerColor: Color = Color.White.copy(alpha = 0.09f),
+    val borderColor: Color = Color.White.copy(alpha = 0.24f),
+    val textColor: Color = Color(0xFFF3F4F6),
+    val showStar: Boolean = false
+)
+
+private fun buildDetailTechnicalBadges(
+    detail: ContentDetail,
+    isSeries: Boolean,
+    seasonCount: Int
+): List<DetailTechBadge> {
+    val badges = mutableListOf<DetailTechBadge>()
+    val combinedText = buildString {
+        append(detail.title).append(' ')
+        append(detail.originalTitle).append(' ')
+        append(detail.category).append(' ')
+        append(detail.description).append(' ')
+        append(detail.country).append(' ')
+        detail.episodes.take(3).forEach {
+            append(it.title).append(' ')
+            append(it.url).append(' ')
+        }
+    }.lowercase(Locale.ROOT)
+
+    // Çözünürlük rozeti (mevcut veriye göre 4K / 720p / 1080p)
+    val qualityLabel = when {
+        combinedText.contains("2160p") || combinedText.contains("4k") -> "4K UHD"
+        combinedText.contains("720p") -> "720p"
+        else -> "1080p"
+    }
+    badges += DetailTechBadge(
+        label = qualityLabel,
+        containerColor = Color(0xFF8B5CF6).copy(alpha = 0.20f),
+        borderColor = Color(0xFF8B5CF6).copy(alpha = 0.65f),
+        textColor = Color(0xFFEDE9FE)
+    )
+
+    // Dil / Altyazı rozetleri (TR Dublaj / TR Altyazı)
+    val isTurkishOrigin = detail.country.contains("türkiye", ignoreCase = true) ||
+        detail.country.contains("turkey", ignoreCase = true)
+    val mentionsDual = combinedText.contains("çift dil") ||
+        combinedText.contains("cift dil") ||
+        combinedText.contains("dual")
+    val mentionsDub = mentionsDual ||
+        combinedText.contains("dublaj") ||
+        combinedText.contains("tr dub")
+    val mentionsSub = mentionsDual ||
+        combinedText.contains("altyaz") ||
+        combinedText.contains("alt yaz")
+
+    if (mentionsDub || isTurkishOrigin) {
+        badges += DetailTechBadge(label = "TR Dublaj")
+    }
+    if (mentionsSub || (!mentionsDub && !isTurkishOrigin)) {
+        badges += DetailTechBadge(label = "TR Altyazı")
+    }
+
+    // IMDb puanı
+    val cleanImdb = detail.imdbRating.trim()
+    val imdbScore = cleanImdb.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
+    if (cleanImdb.isNotBlank() && imdbScore > 0.0) {
+        badges += DetailTechBadge(
+            label = "IMDb $cleanImdb",
+            containerColor = Color(0xFFF5C518).copy(alpha = 0.16f),
+            borderColor = Color(0xFFF5C518).copy(alpha = 0.60f),
+            textColor = Color(0xFFFDE68A),
+            showStar = true
+        )
+    }
+
+    // Yıl
+    val cleanYear = detail.year.trim()
+    if (cleanYear.isNotBlank()) {
+        badges += DetailTechBadge(label = cleanYear)
+    }
+
+    // Süre veya sezon bilgisi
+    val cleanDuration = detail.duration.trim()
+    if (cleanDuration.isNotBlank()) {
+        badges += DetailTechBadge(label = cleanDuration)
+    } else if (isSeries && seasonCount > 0) {
+        badges += DetailTechBadge(label = "$seasonCount Sezon")
+    }
+
+    return badges
+}
+
+@Composable
+private fun rememberPaletteDominantDarkColor(
+    primaryImageUrl: String,
+    fallbackImageUrl: String,
+    defaultColor: Color = Color(0xFF0A0E1A)
+): Color {
+    val context = LocalContext.current
+    var targetColor by remember(primaryImageUrl, fallbackImageUrl) { mutableStateOf(defaultColor) }
+
+    LaunchedEffect(primaryImageUrl, fallbackImageUrl) {
+        val urls = listOf(primaryImageUrl, fallbackImageUrl).filter { it.isNotBlank() }.distinct()
+        if (urls.isEmpty()) {
+            targetColor = defaultColor
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.IO) {
+            val loader = Coil.imageLoader(context)
+            var resolved: Color? = null
+            for (url in urls) {
+                val request = ImageRequest.Builder(context)
+                    .data(url)
+                    .allowHardware(false)
+                    .size(220)
+                    .build()
+                val result = runCatching { loader.execute(request) }.getOrNull()
+                val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                if (bitmap != null && !bitmap.isRecycled) {
+                    val palette = runCatching {
+                        Palette.from(bitmap).maximumColorCount(16).generate()
+                    }.getOrNull()
+                    val swatchRgb = palette?.darkMutedSwatch?.rgb
+                        ?: palette?.darkVibrantSwatch?.rgb
+                        ?: palette?.dominantSwatch?.rgb
+                        ?: palette?.mutedSwatch?.rgb
+                    if (swatchRgb != null) {
+                        val blended = ColorUtils.blendARGB(swatchRgb, 0xFF070A12.toInt(), 0.50f)
+                        val hsl = FloatArray(3)
+                        ColorUtils.colorToHSL(blended, hsl)
+                        hsl[1] = hsl[1].coerceAtMost(0.55f)
+                        hsl[2] = hsl[2].coerceIn(0.05f, 0.16f)
+                        resolved = Color(ColorUtils.HSLToColor(hsl))
+                        break
+                    }
+                }
+            }
+            resolved
+        }
+        if (extracted != null) {
+            targetColor = extracted
+        }
+    }
+
+    val animatedColor by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(durationMillis = 420),
+        label = "detail_dominant_dark_color"
+    )
+    return animatedColor
 }
 

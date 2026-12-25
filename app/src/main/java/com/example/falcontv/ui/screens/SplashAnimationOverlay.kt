@@ -30,7 +30,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -51,75 +50,104 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Uygulama açılışında çalışan hafif, GPU hızlandırmalı (~1.15sn) Falcon TV animasyonu.
- * Sadece [graphicsLayer] dönüşümleri kullanır, arka planda ana ekran yüklemesini engellemez
- * ve dokunulduğunda anında geçilebilir.
+ * Uygulama açılışında 1 saniyeden kısa süren (~800 ms), koyu zemin üzerinde Falcon TV logosunun
+ * hafifçe parlayıp (`scale` + `alpha`) ana sayfaya aktığı minimalist açılış geçişi.
+ * Yalnızca GPU hızlandırmalı [graphicsLayer] dönüşümleri kullanır, arka planda ana sayfa
+ * veri yüklemesini kesinlikle bekletmez ve dokunma/tuş ile anında geçilebilir.
  */
 @Composable
 fun SplashAnimationOverlay(
     onFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val logoProgress = remember { Animatable(0f) }
-    val auraScale = remember { Animatable(0.65f) }
-    val titleProgress = remember { Animatable(0f) }
-    val streakProgress = remember { Animatable(0f) }
+    val logoScale = remember { Animatable(0.86f) }
+    val logoAlpha = remember { Animatable(0f) }
+    val glowScale = remember { Animatable(0.72f) }
+    val glowAlpha = remember { Animatable(0f) }
+    val titleAlpha = remember { Animatable(0f) }
     val overlayAlpha = remember { Animatable(1f) }
 
-    val density = LocalDensity.current
-    val swoopDistancePx = with(density) { 24.dp.toPx() }
-    val titleRisePx = with(density) { 12.dp.toPx() }
-
     LaunchedEffect(Unit) {
-        // 1. Faz: Şahin logosunun kanat çırpar gibi süzülerek girişi + yumuşak aura
-        val logoJob = launch {
-            logoProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+        // 1. Faz (0..380 ms): Koyu zemin üzerinde logo hafifçe parlayarak görünür (scale + alpha)
+        val scaleInJob = launch {
+            logoScale.animateTo(
+                targetValue = 1.0f,
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
             )
         }
-        val auraJob = launch {
-            auraScale.animateTo(
+        val alphaInJob = launch {
+            logoAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 320, easing = LinearOutSlowInEasing)
+            )
+        }
+        val glowScaleJob = launch {
+            glowScale.animateTo(
                 targetValue = 1.18f,
-                animationSpec = tween(durationMillis = 680, easing = LinearOutSlowInEasing)
+                animationSpec = tween(durationMillis = 480, easing = LinearOutSlowInEasing)
             )
         }
-        delay(170)
-        // 2. Faz: FALCON TV başlığı ve ışık çizgisi geçişi
+        val glowAlphaJob = launch {
+            glowAlpha.animateTo(
+                targetValue = 0.88f,
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            )
+        }
         val titleJob = launch {
-            titleProgress.animateTo(
+            delay(110L)
+            titleAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
             )
         }
-        val streakJob = launch {
-            streakProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing)
-            )
-        }
-        logoJob.join()
-        titleJob.join()
-        streakJob.join()
-        auraJob.join()
 
-        // 3. Faz: Kısa bekleme ve pürüzsüz kapanış
-        delay(220)
-        overlayAlpha.animateTo(
-            targetValue = 0f,
-            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
-        )
+        scaleInJob.join()
+        alphaInJob.join()
+        titleJob.join()
+
+        // 2. Faz (380..560 ms): Kısa parlama nefesi (180 ms)
+        val breathJob = launch {
+            logoScale.animateTo(
+                targetValue = 1.04f,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+            )
+        }
+        glowScaleJob.join()
+        glowAlphaJob.join()
+        breathJob.join()
+
+        // 3. Faz (560..800 ms): Hafif ileri süzülerek ana sayfaya pürüzsüz geçiş (240 ms)
+        val exitScaleJob = launch {
+            logoScale.animateTo(
+                targetValue = 1.10f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+            )
+        }
+        val exitGlowJob = launch {
+            glowAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+            )
+        }
+        val exitOverlayJob = launch {
+            overlayAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+            )
+        }
+        exitScaleJob.join()
+        exitGlowJob.join()
+        exitOverlayJob.join()
         onFinished()
     }
 
     SplashVisualContent(
-        logoProgress = logoProgress.value,
-        auraScale = auraScale.value,
-        titleProgress = titleProgress.value,
-        streakProgress = streakProgress.value,
+        logoScale = logoScale.value,
+        logoAlpha = logoAlpha.value,
+        glowScale = glowScale.value,
+        glowAlpha = glowAlpha.value,
+        titleAlpha = titleAlpha.value,
         overlayAlpha = overlayAlpha.value,
-        swoopDistancePx = swoopDistancePx,
-        titleRisePx = titleRisePx,
         onSkip = onFinished,
         modifier = modifier
     )
@@ -127,13 +155,12 @@ fun SplashAnimationOverlay(
 
 @Composable
 private fun SplashVisualContent(
-    logoProgress: Float,
-    auraScale: Float,
-    titleProgress: Float,
-    streakProgress: Float,
+    logoScale: Float,
+    logoAlpha: Float,
+    glowScale: Float,
+    glowAlpha: Float,
+    titleAlpha: Float,
     overlayAlpha: Float,
-    swoopDistancePx: Float,
-    titleRisePx: Float,
     onSkip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -141,17 +168,17 @@ private fun SplashVisualContent(
     val backgroundBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF070A16),
-                Color(0xFF130E2C),
-                Color(0xFF070A16)
+                Color(0xFF070810),
+                Color(0xFF0E0B1D),
+                Color(0xFF070810)
             )
         )
     }
-    val auraBrush = remember {
+    val glowBrush = remember {
         Brush.radialGradient(
             colors = listOf(
-                Color(0x5238BDF8),
-                Color(0x387C3AED),
+                Color(0x668B5CF6),
+                Color(0x2E38BDF8),
                 Color.Transparent
             )
         )
@@ -159,19 +186,9 @@ private fun SplashVisualContent(
     val rimBrush = remember {
         Brush.linearGradient(
             colors = listOf(
-                Color(0xFF38BDF8),
+                Color(0xFF38BDF8).copy(alpha = 0.85f),
                 Color(0xFF8B5CF6),
-                Color(0xFFEC4899)
-            )
-        )
-    }
-    val streakBrush = remember {
-        Brush.horizontalGradient(
-            colors = listOf(
-                Color.Transparent,
-                Color(0xFF38BDF8),
-                Color(0xFF8B5CF6),
-                Color(0xFFEC4899)
+                Color(0xFFC4B5FD).copy(alpha = 0.75f)
             )
         )
     }
@@ -221,35 +238,33 @@ private fun SplashVisualContent(
                 modifier = Modifier.size(164.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Hafif radial cyan-violet aura halkası
+                // Yumuşak mor-camgöbeği parlama halkası
                 Box(
                     modifier = Modifier
-                        .size(160.dp)
+                        .size(164.dp)
                         .graphicsLayer {
-                            scaleX = auraScale
-                            scaleY = auraScale
-                            alpha = (logoProgress * 0.9f).coerceIn(0f, 1f)
+                            scaleX = glowScale
+                            scaleY = glowScale
+                            alpha = glowAlpha.coerceIn(0f, 1f)
                         }
                         .clip(CircleShape)
-                        .background(auraBrush)
+                        .background(glowBrush)
                 )
 
-                // Modern yuvarlatılmış Falcon TV logo rozeti
+                // Minimalist yuvarlatılmış Falcon TV logosu
                 Box(
                     modifier = Modifier
-                        .size(114.dp)
+                        .size(108.dp)
                         .graphicsLayer {
-                            val scale = 0.78f + (0.22f * logoProgress)
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = -swoopDistancePx * (1f - logoProgress)
-                            alpha = logoProgress
+                            scaleX = logoScale
+                            scaleY = logoScale
+                            alpha = logoAlpha.coerceIn(0f, 1f)
                         }
-                        .clip(RoundedCornerShape(28.dp))
+                        .clip(RoundedCornerShape(26.dp))
                         .border(
                             width = 1.5.dp,
                             brush = rimBrush,
-                            shape = RoundedCornerShape(28.dp)
+                            shape = RoundedCornerShape(26.dp)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -275,57 +290,39 @@ private fun SplashVisualContent(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // FALCON TV başlık satırı
+            // Minimalist FALCON TV yazısı
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier.graphicsLayer {
-                    alpha = titleProgress
-                    translationY = titleRisePx * (1f - titleProgress)
+                    alpha = titleAlpha.coerceIn(0f, 1f)
+                    val textScale = 0.96f + (0.04f * titleAlpha.coerceIn(0f, 1f))
+                    scaleX = textScale
+                    scaleY = textScale
                 }
             ) {
                 Text(
                     text = "FALCON",
                     color = Color.White,
-                    fontSize = 26.sp,
+                    fontSize = 23.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 3.sp
+                    letterSpacing = 3.2.sp
                 )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFF0EA5E9), Color(0xFF7C3AED))
-                            )
-                        )
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF8B5CF6))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "TV",
                         color = Color.White,
-                        fontSize = 15.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Black,
-                        letterSpacing = 1.5.sp
+                        letterSpacing = 1.4.sp
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Şahin kanat izi ışık çizgisi
-            Box(
-                modifier = Modifier
-                    .width(136.dp)
-                    .height(3.dp)
-                    .graphicsLayer {
-                        scaleX = streakProgress.coerceAtLeast(0.01f)
-                        alpha = titleProgress
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                    }
-                    .clip(RoundedCornerShape(50))
-                    .background(streakBrush)
-            )
         }
     }
 }
@@ -524,13 +521,12 @@ fun FalconLoadingBadge(
 @Composable
 private fun SplashAnimationPreview() {
     SplashVisualContent(
-        logoProgress = 1f,
-        auraScale = 1.12f,
-        titleProgress = 1f,
-        streakProgress = 1f,
+        logoScale = 1f,
+        logoAlpha = 1f,
+        glowScale = 1.14f,
+        glowAlpha = 0.85f,
+        titleAlpha = 1f,
         overlayAlpha = 1f,
-        swoopDistancePx = 0f,
-        titleRisePx = 0f,
         onSkip = {}
     )
 }
