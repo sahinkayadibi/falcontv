@@ -1312,7 +1312,7 @@ fun DynamicTvHeroBanner(
             ) {
                 // Arka Plan Görseli
                 AsyncImage(
-                    model = item.backdropUrl.ifBlank { item.posterUrl },
+                    model = item.backdropUrl.orEmpty().ifBlank { item.posterUrl },
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,

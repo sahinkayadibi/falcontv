@@ -335,26 +335,32 @@ object SyncMerger {
     }
 
     private fun preferRicherContentItem(primary: ContentItem, fallback: ContentItem): ContentItem {
-        val pPoster = (primary.posterUrl as String?) ?: ""
-        val fPoster = (fallback.posterUrl as String?) ?: ""
-        val pYear = (primary.year as String?) ?: ""
-        val fYear = (fallback.year as String?) ?: ""
-        val pCat = (primary.category as String?) ?: ""
-        val fCat = (fallback.category as String?) ?: ""
-        val pProv = (primary.providerName as String?) ?: ""
-        val fProv = (fallback.providerName as String?) ?: ""
-        val pRating = (primary.rating as String?) ?: ""
-        val fRating = (fallback.rating as String?) ?: ""
+        val pPoster = primary.posterUrl
+        val fPoster = fallback.posterUrl
+        val pYear = primary.year
+        val fYear = fallback.year
+        val pCat = primary.category
+        val fCat = fallback.category
+        val pProv = primary.providerName
+        val fProv = fallback.providerName
+        val pRating = primary.rating
+        val fRating = fallback.rating
+        val pBackdrop = primary.backdropUrl ?: ""
+        val fBackdrop = fallback.backdropUrl ?: ""
+        val pLogo = primary.logoUrl ?: ""
+        val fLogo = fallback.logoUrl ?: ""
 
         return primary.copy(
-            id = (primary.id as String?) ?: java.util.UUID.randomUUID().toString(),
-            title = (primary.title as String?) ?: "",
-            detailUrl = (primary.detailUrl as String?) ?: "",
+            id = primary.id,
+            title = primary.title,
+            detailUrl = primary.detailUrl,
             posterUrl = if (pPoster.isBlank()) fPoster else pPoster,
             year = if (pYear.isBlank()) fYear else pYear,
             category = if (pCat.isBlank()) fCat else pCat,
             providerName = if (pProv.isBlank()) fProv else pProv,
-            rating = if (pRating.isBlank()) fRating else pRating
+            rating = if (pRating.isBlank()) fRating else pRating,
+            backdropUrl = if (pBackdrop.isBlank()) fBackdrop else pBackdrop,
+            logoUrl = if (pLogo.isBlank()) fLogo else pLogo
         )
     }
 

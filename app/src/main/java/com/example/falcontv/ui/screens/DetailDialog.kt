@@ -201,13 +201,13 @@ fun ContentDetailScreen(
     val isSeries = detail.isSeries || detail.episodes.size > 1
 
     val heroBackdropUrl = remember(detail.backdropUrl, detail.posterUrl) {
-        detail.backdropUrl.ifBlank { detail.posterUrl }
+        detail.backdropUrl.orEmpty().ifBlank { detail.posterUrl }
     }
     val paletteSourceUrl = remember(detail.posterUrl, detail.backdropUrl) {
-        detail.posterUrl.ifBlank { detail.backdropUrl }
+        detail.posterUrl.ifBlank { detail.backdropUrl.orEmpty() }
     }
     val paletteFallbackUrl = remember(detail.posterUrl, detail.backdropUrl) {
-        if (detail.posterUrl.isNotBlank() && detail.backdropUrl.isNotBlank()) detail.backdropUrl else ""
+        if (detail.posterUrl.isNotBlank() && detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl.orEmpty() else ""
     }
     val dominantDarkColor = rememberPaletteDominantDarkColor(
         primaryImageUrl = paletteSourceUrl,
@@ -958,7 +958,7 @@ fun ContentDetailScreen(
                         val isCompleted = epProgress?.isCompleted == true
                         val isInProgress = epProgress != null && !isCompleted && epProgress.progressFraction > 0.01f
                         val episodeThumb = ep.thumbnailUrl
-                            .ifBlank { detail.backdropUrl }
+                            .ifBlank { detail.backdropUrl.orEmpty() }
                             .ifBlank { detail.posterUrl }
 
                         Surface(
@@ -1327,7 +1327,7 @@ fun ContentDetailScreen(
                                         .height(170.dp)
                                 ) {
                                     AsyncImage(
-                                        model = if (detail.backdropUrl.isNotBlank()) detail.backdropUrl else detail.posterUrl,
+                                        model = if (detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl else detail.posterUrl,
                                         contentDescription = "Fragman",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()

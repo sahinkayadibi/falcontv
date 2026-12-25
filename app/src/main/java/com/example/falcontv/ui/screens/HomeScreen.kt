@@ -262,8 +262,8 @@ fun HomeScreen(
                 if (existingHero != null) {
                     existingHero.copy(
                         badgeLabel = badge,
-                        backdropUrl = existingHero.backdropUrl.ifBlank { item.backdropUrl.ifBlank { item.posterUrl } },
-                        logoUrl = existingHero.logoUrl.ifBlank { item.logoUrl }
+                        backdropUrl = existingHero.backdropUrl.ifBlank { item.backdropUrl.orEmpty().ifBlank { item.posterUrl } },
+                        logoUrl = existingHero.logoUrl.ifBlank { item.logoUrl.orEmpty() }
                     )
                 } else {
                     val tmdbId = item.detailUrl.substringAfter("movie/").substringAfter("tv/").substringBefore("?").toIntOrNull() ?: 0
@@ -274,7 +274,7 @@ fun HomeScreen(
                         title = item.title,
                         originalTitle = "",
                         overview = if (isMovie) "${item.title} filmi yüksek kalitede izlemeye hazır." else "${item.title} dizisi yüksek kalitede izlemeye hazır.",
-                        backdropUrl = item.backdropUrl.ifBlank { item.posterUrl },
+                        backdropUrl = item.backdropUrl.orEmpty().ifBlank { item.posterUrl },
                         posterUrl = item.posterUrl,
                         rating = ratingVal,
                         year = item.year,
@@ -283,7 +283,7 @@ fun HomeScreen(
                         badgeLabel = badge,
                         detailUrl = item.detailUrl,
                         isMovie = isMovie,
-                        logoUrl = item.logoUrl
+                        logoUrl = item.logoUrl.orEmpty()
                     )
                 }
             }
