@@ -21,6 +21,7 @@ import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadStatus
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.Episode
+import com.example.falcontv.data.model.EpisodeTrackingHelper
 import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.HOME_CATEGORY_MAX_PAGES
 import com.example.falcontv.data.model.HeroBannerItem
@@ -43,14 +44,13 @@ import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitlePosition
 import com.example.falcontv.data.model.SubtitleStyleDefaults
+import com.example.falcontv.data.model.TrackedSeriesRef
+import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
-import com.example.falcontv.data.model.EpisodeTrackingHelper
-import com.example.falcontv.data.model.TrackedSeriesRef
-import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.notification.NewEpisodeChecker
 import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
@@ -94,12 +94,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -233,6 +231,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeProvider = MutableStateFlow<SiteProvider?>(null)
     val activeProvider: StateFlow<SiteProvider?> = _activeProvider.asStateFlow()
+
+    private val _lastConfigUpdateMillis = MutableStateFlow(0L)
+    val lastConfigUpdateMillis: StateFlow<Long> = _lastConfigUpdateMillis.asStateFlow()
 
     private val _catalogState = MutableStateFlow<CatalogUiState>(CatalogUiState.Loading)
     val catalogState: StateFlow<CatalogUiState> = _catalogState.asStateFlow()
@@ -554,6 +555,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshUnseenNewEpisodes()
         NewEpisodeWorkScheduler.syncSchedule(getApplication())
         scheduleLightweightStartupEpisodeCheck()
+        _lastConfigUpdateMillis.value = repository.getRemoteConfigLastUpdateTime()
+        syncRemoteConfigInBackground()
     }
 
     fun onAppResumed() {
@@ -654,6 +657,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAppSettings() {
         _appSettings.value = repository.getAppSettings()
+    }
+
+    fun syncRemoteConfigInBackground() {
+        viewModelScope.launch {
+            val updated = repository.syncRemoteConfigNow()
+            if (updated) {
+                _lastConfigUpdateMillis.value = repository.getRemoteConfigLastUpdateTime()
+                refreshManagedProviders()
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            }
+        }
+    }
+
+    fun syncRemoteConfigManually(onComplete: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val updated = repository.syncRemoteConfigNow()
+            if (updated) {
+                _lastConfigUpdateMillis.value = repository.getRemoteConfigLastUpdateTime()
+                refreshManagedProviders()
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            }
+            onComplete(updated)
+        }
+    }
+
+    fun getRemoteConfigLastUpdateTime(): Long {
+        return repository.getRemoteConfigLastUpdateTime()
     }
 
     fun refreshSearchHistory() {

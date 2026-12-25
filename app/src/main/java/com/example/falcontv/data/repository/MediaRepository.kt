@@ -93,6 +93,7 @@ class MediaRepository(
     private val streamSniffer: BackgroundStreamSniffer = BackgroundStreamSniffer(context)
 ) {
     private val appContext = context.applicationContext
+    private val remoteConfig = RemoteConfigRepository(appContext)
     private val prefs = appContext.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
     private val playbackBackupPrefs by lazy {
         appContext.getSharedPreferences("falcontv_playback_backup", Context.MODE_PRIVATE)
@@ -311,6 +312,7 @@ class MediaRepository(
         }
 
         getDefaultSiteProviders().forEach(::addIfNew)
+        remoteConfig.getRemoteSiteSources().forEach(::addIfNew)
         getCustomSiteProviders().forEach(::addIfNew)
         extraProviders.forEach(::addIfNew)
         return result
@@ -1229,14 +1231,54 @@ class MediaRepository(
     // --- PERSONAL M3U / M3U8 LIVE TV PLAYLISTS ---
 
     fun getUserM3uPlaylists(): List<UserM3uPlaylist> = synchronized(syncStorageLock) {
-        val json = prefs.getString("user_m3u_playlists_v1", null) ?: return@synchronized emptyList()
-        try {
-            val type = object : TypeToken<List<UserM3uPlaylist>>() {}.type
-            (gson.fromJson<List<UserM3uPlaylist>>(json, type) ?: emptyList())
-                .sortedByDescending { it.addedAt }
+        val json = prefs.getString("user_m3u_playlists_v1", null)
+        val localLists = try {
+            if (json != null) {
+                val type = object : TypeToken<List<UserM3uPlaylist>>() {}.type
+                gson.fromJson<List<UserM3uPlaylist>>(json, type) ?: emptyList()
+            } else emptyList()
         } catch (_: Exception) {
             emptyList()
         }
+
+        val remoteLists = remoteConfig.getRemoteM3uLists()
+        val deletedMap = getLongMap("user_m3u_deleted_ts_v1")
+
+        val merged = mutableListOf<UserM3uPlaylist>()
+        val seenUrls = mutableSetOf<String>()
+        val seenIds = mutableSetOf<String>()
+
+        fun addIfNewAndNotDeleted(p: UserM3uPlaylist) {
+            if (deletedMap.containsKey(p.id)) return
+            val normUrl = p.sourceUrl.trim().lowercase(Locale.ROOT)
+            if (normUrl.isNotBlank() && deletedMap.containsKey("url:\$normUrl")) return
+
+            if (seenIds.add(p.id)) {
+                if (normUrl.isNotBlank()) seenUrls.add(normUrl)
+                merged.add(p)
+            } else if (normUrl.isNotBlank() && !seenUrls.contains(normUrl)) {
+                seenUrls.add(normUrl)
+                merged.add(p)
+            }
+        }
+
+        localLists.forEach(::addIfNewAndNotDeleted)
+        remoteLists.forEach { remote ->
+            val normUrl = remote.sourceUrl.trim().lowercase(Locale.ROOT)
+            if (normUrl.isNotBlank() && !seenUrls.contains(normUrl)) {
+                addIfNewAndNotDeleted(remote)
+            }
+        }
+
+        merged.sortedByDescending { it.addedAt }
+    }
+
+    suspend fun syncRemoteConfigNow(): Boolean {
+        return remoteConfig.fetchAndSaveConfig()
+    }
+
+    fun getRemoteConfigLastUpdateTime(): Long {
+        return remoteConfig.getLastUpdateTime()
     }
 
     private fun getUserM3uPlaylistsForSync(): List<UserM3uPlaylist> {

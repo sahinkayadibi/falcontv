@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
@@ -147,12 +148,14 @@ fun SettingsTabContent(
     downloadsCount: Int,
     hiddenCount: Int,
     searchQuery: String,
+    lastConfigUpdateMillis: Long = 0L,
     onOpenAccountDialog: (AccountSheetTab) -> Unit,
     onSignOutAccount: () -> Unit,
     onOpenPlaybackSettings: (String) -> Unit,
     onOpenProviderManager: () -> Unit,
     onOpenSourceDialog: () -> Unit,
     onOpenM3uManager: () -> Unit,
+    onSyncRemoteConfig: () -> Unit,
     onOpenMyListSection: (MyListSection) -> Unit,
     onOpenAppSettings: (String) -> Unit,
     isAnyModalOpen: Boolean = false,
@@ -345,6 +348,18 @@ fun SettingsTabContent(
                 subtitle = "IPTV M3U/M3U8 yayın listelerini ekleyin veya yenileyin",
                 badgeText = if (userM3uPlaylistsCount > 0) "$userM3uPlaylistsCount liste" else null,
                 onClick = onOpenM3uManager
+            ),
+            SettingsRowModel(
+                id = "source_update",
+                icon = Icons.Default.Refresh,
+                title = "Kaynakları Şimdi Güncelle",
+                subtitle = if (lastConfigUpdateMillis > 0) {
+                    val sdf = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault())
+                    "Son güncelleme: ${sdf.format(java.util.Date(lastConfigUpdateMillis))}"
+                } else {
+                    "Uzak yapılandırmadan güncel kaynakları kontrol et"
+                },
+                onClick = onSyncRemoteConfig
             )
         )
 

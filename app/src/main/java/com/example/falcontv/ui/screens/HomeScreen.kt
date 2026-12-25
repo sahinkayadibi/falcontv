@@ -73,10 +73,18 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -116,6 +124,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -136,8 +146,8 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadedItem
 import com.example.falcontv.data.model.EpisodeTrackingHelper
-import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.HeroBannerItem
+import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.HomeCategoryRowState
 import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.MyListSection
@@ -186,6 +196,7 @@ fun HomeScreen(
     val activeMyListSection by viewModel.activeMyListSection.collectAsState()
     val forYouState by viewModel.forYouState.collectAsState()
     val userAccount by viewModel.userAccount.collectAsState()
+    val lastConfigUpdateMillis by viewModel.lastConfigUpdateMillis.collectAsState()
     val pairedDevices by viewModel.pairedDevices.collectAsState()
     val playbackSettings by viewModel.playbackSettings.collectAsState()
     val appSettings by viewModel.appSettings.collectAsState()
@@ -1131,12 +1142,19 @@ fun HomeScreen(
                             downloadsCount = downloadedItems.size,
                             hiddenCount = hiddenItems.size,
                             searchQuery = searchQuery,
+                            lastConfigUpdateMillis = lastConfigUpdateMillis,
                             onOpenAccountDialog = { viewModel.showAccountDialog(it) },
                             onSignOutAccount = { viewModel.signOutAccount() },
                             onOpenPlaybackSettings = { viewModel.showPlaybackSettingsDialog(it) },
                             onOpenProviderManager = onOpenProviderManager,
                             onOpenSourceDialog = onOpenSourceDialog,
                             onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
+                            onSyncRemoteConfig = {
+                                viewModel.syncRemoteConfigManually { updated ->
+                                    val msg = if (updated) "Kaynaklar güncellendi" else "Zaten güncel veya bağlantı hatası"
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             onOpenMyListSection = { viewModel.openMyListSection(it) },
                             onOpenAppSettings = { viewModel.showAppSettingsDialog(it) },
                             isAnyModalOpen = isAnySubSheetOpen || isLoadingDetail || isExtractingStream,
