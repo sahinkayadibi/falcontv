@@ -9,7 +9,7 @@ plugins {
 // YENI SURUM YAYINLAMAK ICIN SADECE BU SATIRI DEGISTIRIP PUSH EDIN.
 // versionCode otomatik hesaplanir ve GitHub Actions imzali Release APK yayinlar.
 // =========================================================================
-val appVersionName = "9.7.5"
+val appVersionName = "9.7.6"
 
 fun computeVersionCode(versionName: String): Int {
     val parts = versionName
@@ -146,6 +146,9 @@ dependencies {
     // Security & AI
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("com.google.ai.client.generativeai:generativeai:0.9.0")
+    
+    // YouTube Player
+    implementation(libs.youtube.player)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

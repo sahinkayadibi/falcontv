@@ -5,17 +5,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.net.Uri
-import android.view.View
-import android.view.ViewGroup
-import android.view.WindowManager
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.FrameLayout
+import android.graphics.drawable.BitmapDrawable
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,13 +49,18 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,20 +76,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import android.graphics.drawable.BitmapDrawable
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -101,7 +96,6 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -111,12 +105,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.palette.graphics.Palette
 import coil.Coil
@@ -134,6 +126,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+
+
+fun formatSeconds(seconds: Float): String {
+    val totalSecs = seconds.toInt()
+    val m = totalSecs / 60
+    val s = totalSecs % 60
+    return String.format(java.util.Locale.US, "%d:%02d", m, s)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -164,38 +164,193 @@ fun ContentDetailScreen(
     val primaryPlayFocusRequester = remember { FocusRequester() }
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
-    var isTrailerDialogOpen by remember { mutableStateOf(false) }
+    var isInlineTrailerPlaying by remember { mutableStateOf(false) }
     var isTrailerFullscreen by remember { mutableStateOf(false) }
-    var trailerWebView by remember { mutableStateOf<WebView?>(null) }
-    var fullscreenVideoView by remember { mutableStateOf<View?>(null) }
-    var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var youtubePlayerInstance by remember { mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer?>(null) }
+    var isTrailerPlaying by remember { mutableStateOf(false) }
+    var trailerCurrentTime by remember { mutableFloatStateOf(0f) }
+    var trailerTotalDuration by remember { mutableFloatStateOf(0f) }
+    var isTrailerMuted by remember { mutableStateOf(false) }
+    var showTrailerControls by remember { mutableStateOf(true) }
+    val trailerCardFocusRequester = remember { FocusRequester() }
+
     val activity = remember(context) { context.findActivity() }
     var previousRequestedOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
 
-    DisposableEffect(lifecycleOwner, isTrailerDialogOpen) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    trailerWebView?.let { wv ->
-                        runCatching {
-                            wv.evaluateJavascript(
-                                "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(e){}});",
-                                null
-                            )
-                            wv.onPause()
-                        }
-                    }
+    val youtubeId = remember(detail.trailerUrl) {
+        if (detail.trailerUrl.contains("embed/")) {
+            detail.trailerUrl.substringAfter("embed/").substringBefore("?")
+        } else if (detail.trailerUrl.contains("v=")) {
+            detail.trailerUrl.substringAfter("v=").substringBefore("&")
+        } else if (detail.trailerUrl.contains("youtu.be/")) {
+            detail.trailerUrl.substringAfter("youtu.be/").substringBefore("?")
+        } else {
+            detail.trailerUrl.substringAfterLast("/")
+        }
+    }
+
+    LaunchedEffect(showTrailerControls) {
+        if (showTrailerControls) {
+            delay(3000)
+            showTrailerControls = false
+        }
+    }
+
+    LaunchedEffect(isTrailerFullscreen) {
+        activity?.let { host ->
+            if (isTrailerFullscreen) {
+                if (!isTv) {
+                    previousRequestedOrientation = host.requestedOrientation
+                    host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 }
-                Lifecycle.Event.ON_RESUME -> {
-                    trailerWebView?.let { wv ->
-                        runCatching { wv.onResume() }
-                    }
+                WindowInsetsControllerCompat(host.window, host.window.decorView)
+                    .hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                if (!isTv) {
+                    host.requestedOrientation = previousRequestedOrientation
                 }
-                else -> Unit
+                WindowInsetsControllerCompat(host.window, host.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler(enabled = isTrailerFullscreen) {
+        isTrailerFullscreen = false
+    }
+
+    val trailerPlayerContent = remember(youtubeId) {
+        movableContentOf { modifier: Modifier ->
+            Box(
+                modifier = modifier
+                    .background(Color.Black)
+                    .clickable { showTrailerControls = !showTrailerControls }
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(ctx).apply {
+                            val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
+                                .controls(0)
+                                .rel(0)
+                                .ivLoadPolicy(3)
+                                .build()
+
+                            val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
+                                override fun onReady(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer) {
+                                    youtubePlayerInstance = youTubePlayer
+                                    youTubePlayer.loadVideo(youtubeId, 0f)
+                                }
+                                override fun onStateChange(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState) {
+                                    isTrailerPlaying = state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING
+                                }
+                                override fun onCurrentSecond(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, second: Float) {
+                                    trailerCurrentTime = second
+                                }
+                                override fun onVideoDuration(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, duration: Float) {
+                                    trailerTotalDuration = duration
+                                }
+                            }
+                            initialize(listener, options)
+                            lifecycleOwner.lifecycle.addObserver(this)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = {
+                        youtubePlayerInstance?.pause()
+                        lifecycleOwner.lifecycle.removeObserver(it)
+                        it.release()
+                        youtubePlayerInstance = null
+                    }
+                )
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showTrailerControls,
+                    enter = androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.fadeOut(),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(bottom = 16.dp, start = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (isTrailerPlaying) youtubePlayerInstance?.pause() else youtubePlayerInstance?.play()
+                                    showTrailerControls = true
+                                },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (isTrailerPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Oynat/Duraklat",
+                                    tint = Color.White
+                                )
+                            }
+                            Text(
+                                text = "${formatSeconds(trailerCurrentTime)} / ${formatSeconds(trailerTotalDuration)}",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(bottom = 16.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (isTrailerMuted) youtubePlayerInstance?.unMute() else youtubePlayerInstance?.mute()
+                                    isTrailerMuted = !isTrailerMuted
+                                    showTrailerControls = true
+                                },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (isTrailerMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    contentDescription = "Sesi Aç/Kapat",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    isTrailerFullscreen = !isTrailerFullscreen
+                                    showTrailerControls = true
+                                },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (isTrailerFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                    contentDescription = "Tam Ekran",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+
+                        androidx.compose.material3.Slider(
+                            value = trailerCurrentTime,
+                            onValueChange = { trailerCurrentTime = it; showTrailerControls = true },
+                            onValueChangeFinished = { youtubePlayerInstance?.seekTo(trailerCurrentTime) },
+                            valueRange = 0f..trailerTotalDuration.coerceAtLeast(1f),
+                            colors = androidx.compose.material3.SliderDefaults.colors(
+                                thumbColor = Color(0xFF8B5CF6),
+                                activeTrackColor = Color(0xFF8B5CF6),
+                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(10.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
@@ -251,6 +406,13 @@ fun ContentDetailScreen(
     }
 
     // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
+    LaunchedEffect(isInlineTrailerPlaying, activeTab) {
+        if (isInlineTrailerPlaying && activeTab == "Fragmanlar") {
+            delay(100L)
+            trailerCardFocusRequester.safeRequestFocus()
+        }
+    }
+
     LaunchedEffect(detail.title, detail.episodes.size, resumeCandidate?.first?.url, isTv) {
         if (isTv) {
             repeat(5) { attempt ->
@@ -687,7 +849,10 @@ fun ContentDetailScreen(
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                    .clickable { isTrailerDialogOpen = true }
+                                    .clickable {
+                                        activeTab = "Fragmanlar"
+                                        isInlineTrailerPlaying = true
+                                    }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
@@ -1314,65 +1479,70 @@ fun ContentDetailScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(trailerCardFocusRequester)
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
-                                .clickable { isTrailerDialogOpen = true },
+                                .clickable { isInlineTrailerPlaying = true },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = ambientCardColor),
                             border = BorderStroke(1.dp, ambientBorderColor)
                         ) {
-                            Column {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(170.dp)
-                                ) {
-                                    AsyncImage(
-                                        model = if (detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl else detail.posterUrl,
-                                        contentDescription = "Fragman",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Surface(
-                                        color = Color.Red,
-                                        shape = RoundedCornerShape(4.dp),
+                            if (isInlineTrailerPlaying && !isTrailerFullscreen) {
+                                trailerPlayerContent(Modifier.fillMaxWidth().aspectRatio(16f/9f))
+                            } else {
+                                Column {
+                                    Box(
                                         modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(10.dp)
+                                            .fillMaxWidth()
+                                            .height(170.dp)
                                     ) {
-                                        Text(
-                                            text = "HD 4K",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        AsyncImage(
+                                            model = if (detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl else detail.posterUrl,
+                                            contentDescription = "Fragman",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
                                         )
-                                    }
+                                        Surface(
+                                            color = Color.Red,
+                                            shape = RoundedCornerShape(4.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "HD 4K",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
 
-                                    Surface(
-                                        color = Color.Black.copy(alpha = 0.7f),
-                                        shape = CircleShape,
-                                        modifier = Modifier.align(Alignment.Center)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.PlayArrow,
-                                            contentDescription = "Oynat",
-                                            tint = Color.White,
-                                            modifier = Modifier.padding(12.dp).size(28.dp)
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.7f),
+                                            shape = CircleShape,
+                                            modifier = Modifier.align(Alignment.Center)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.PlayArrow,
+                                                contentDescription = "Oynat",
+                                                tint = Color.White,
+                                                modifier = Modifier.padding(12.dp).size(28.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.padding(14.dp)) {
+                                        Text(
+                                            text = "${detail.title} - Orijinal Tanıtım Fragmanı",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = "Falcon TV Özel Çözünürlük • ${detail.year}",
+                                            fontSize = 12.sp,
+                                            color = Color.Gray
                                         )
                                     }
-                                }
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = "${detail.title} - Orijinal Tanıtım Fragmanı",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "Falcon TV Özel Çözünürlük • ${detail.year}",
-                                        fontSize = 12.sp,
-                                        color = Color.Gray
-                                    )
                                 }
                             }
                         }
@@ -1539,256 +1709,18 @@ fun ContentDetailScreen(
                     }
                 }
             )
-        }
-
-        // In-app YouTube trailer player with a custom fullscreen surface.
-        if (isTrailerDialogOpen) {
-            val trailerCloseFocusRequester = remember { FocusRequester() }
-            LaunchedEffect(isTrailerFullscreen) {
-                if (!isTrailerFullscreen) {
-                    delay(80L)
-                    trailerCloseFocusRequester.safeRequestFocus()
-                }
-            }
-            val trailerEmbedUrl = remember(detail) {
-                if (detail.trailerUrl.isNotBlank() && (detail.trailerUrl.contains("youtube.com") || detail.trailerUrl.contains("youtu.be"))) {
-                    if (detail.trailerUrl.contains("embed/")) {
-                        detail.trailerUrl
-                    } else if (detail.trailerUrl.contains("v=")) {
-                        val key = detail.trailerUrl.substringAfter("v=").substringBefore("&")
-                        "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
-                    } else {
-                        val key = detail.trailerUrl.substringAfterLast("/")
-                        "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
-                    }
-                } else if (detail.trailerUrl.startsWith("http")) {
-                    detail.trailerUrl
-                } else {
-                    "https://www.youtube.com/results?search_query=${Uri.encode(detail.title + " official trailer")}"
-                }
-            }
-
-            fun leaveTrailerFullscreen() {
-                fullscreenVideoView?.let { videoView ->
-                    (videoView.parent as? ViewGroup)?.removeView(videoView)
-                }
-                fullscreenVideoView = null
-                trailerWebView?.visibility = View.VISIBLE
-                fullscreenCallback?.onCustomViewHidden()
-                fullscreenCallback = null
-                isTrailerFullscreen = false
-                activity?.let { host ->
-                    if (!isTv) {
-                        host.requestedOrientation = previousRequestedOrientation
-                    }
-                    WindowInsetsControllerCompat(host.window, host.window.decorView)
-                        .show(WindowInsetsCompat.Type.systemBars())
-                }
-            }
-
-            BackHandler(enabled = isTrailerFullscreen) {
-                leaveTrailerFullscreen()
-            }
-
-            Dialog(
-                onDismissRequest = {
-                    if (isTrailerFullscreen) leaveTrailerFullscreen()
-                    isTrailerDialogOpen = false
-                },
-                properties = DialogProperties(
-                    usePlatformDefaultWidth = false,
-                    decorFitsSystemWindows = !isTrailerFullscreen
-                )
+            if (isTrailerFullscreen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .zIndex(100f)
             ) {
-                val dialogView = LocalView.current
-                SideEffect {
-                    val dialogWindow = (dialogView as? DialogWindowProvider)?.window
-                        ?: (dialogView.parent as? DialogWindowProvider)?.window
-                        ?: (dialogView.parent?.parent as? DialogWindowProvider)?.window
-                    dialogWindow?.setLayout(
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        if (isTrailerFullscreen) {
-                            WindowManager.LayoutParams.MATCH_PARENT
-                        } else {
-                            WindowManager.LayoutParams.WRAP_CONTENT
-                        }
-                    )
-                }
-
-                Surface(
-                    shape = if (isTrailerFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp),
-                    color = if (isTrailerFullscreen) Color.Black else Color(0xFF14141E),
-                    modifier = if (isTrailerFullscreen) {
-                        Modifier.fillMaxSize()
-                    } else {
-                        Modifier
-                            .fillMaxWidth(if (isTv) 0.84f else 0.96f)
-                            .padding(8.dp)
-                    }
-                ) {
-                    Column(
-                        modifier = if (isTrailerFullscreen) Modifier.fillMaxSize() else Modifier.padding(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (!isTrailerFullscreen) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${detail.title} - Fragman",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { isTrailerDialogOpen = false },
-                                    modifier = Modifier
-                                        .focusRequester(trailerCloseFocusRequester)
-                                        .tvFocusHighlight(shape = CircleShape)
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-
-                        Box(
-                            modifier = if (isTrailerFullscreen) {
-                                Modifier.fillMaxSize()
-                            } else {
-                                Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color.Black)
-                            },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    FrameLayout(ctx).apply {
-                                        val container = this
-                                        val playerView = try {
-                                            WebView(ctx)
-                                        } catch (_: Throwable) {
-                                            null
-                                        }
-                                        if (playerView != null) {
-                                            playerView.apply {
-                                                trailerWebView = this
-                                                layoutParams = FrameLayout.LayoutParams(
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                                )
-                                                settings.apply {
-                                                    javaScriptEnabled = true
-                                                    domStorageEnabled = true
-                                                    mediaPlaybackRequiresUserGesture = false
-                                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                                }
-                                                webChromeClient = object : WebChromeClient() {
-                                                    override fun onShowCustomView(
-                                                        view: View?,
-                                                        callback: CustomViewCallback?
-                                                    ) {
-                                                        if (view == null) return
-                                                        (view.parent as? ViewGroup)?.removeView(view)
-                                                        container.addView(
-                                                            view,
-                                                            FrameLayout.LayoutParams(
-                                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                                            )
-                                                        )
-                                                        trailerWebView?.visibility = View.GONE
-                                                        fullscreenVideoView = view
-                                                        fullscreenCallback = callback
-                                                        isTrailerFullscreen = true
-                                                        activity?.let { host ->
-                                                            if (!isTv) {
-                                                                previousRequestedOrientation = host.requestedOrientation
-                                                                host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                                            }
-                                                            WindowInsetsControllerCompat(host.window, host.window.decorView)
-                                                                .hide(WindowInsetsCompat.Type.systemBars())
-                                                        }
-                                                    }
-
-                                                    override fun onHideCustomView() {
-                                                        leaveTrailerFullscreen()
-                                                    }
-                                                }
-                                                webViewClient = WebViewClient()
-                                            }
-                                            container.addView(
-                                                playerView,
-                                                FrameLayout.LayoutParams(
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                                )
-                                            )
-                                            playerView.loadUrl(
-                                                trailerEmbedUrl,
-                                                mapOf("Referer" to "https://com.example.falcontv/")
-                                            )
-                                        }
-                                    }
-                                },
-                                update = { container ->
-                                    trailerWebView?.let { playerView ->
-                                        if (playerView.parent !== container && fullscreenVideoView == null) {
-                                            (playerView.parent as? ViewGroup)?.removeView(playerView)
-                                            container.addView(
-                                                playerView,
-                                                FrameLayout.LayoutParams(
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                                )
-                                            )
-                                        }
-                                    }
-                                },
-                                onRelease = { _ ->
-                                    trailerWebView?.let { playerView ->
-                                        runCatching {
-                                            playerView.stopLoading()
-                                            playerView.loadUrl("about:blank")
-                                            (playerView.parent as? ViewGroup)?.removeView(playerView)
-                                            playerView.removeAllViews()
-                                            playerView.destroy()
-                                        }
-                                    }
-                                    fullscreenVideoView?.let { videoView ->
-                                        (videoView.parent as? ViewGroup)?.removeView(videoView)
-                                    }
-                                    trailerWebView = null
-                                    fullscreenVideoView = null
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-
-                            if (isTrailerFullscreen) {
-                                IconButton(
-                                    onClick = { leaveTrailerFullscreen() },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(12.dp)
-                                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                                        .tvFocusHighlight(shape = CircleShape)
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Tam ekrandan çık", tint = Color.White)
-                                }
-                            }
-                        }
-                    }
-                }
+                trailerPlayerContent(Modifier.fillMaxSize())
             }
         }
+    }
+
 
         val activeActor = selectedActor
         if (activeActor != null) {
