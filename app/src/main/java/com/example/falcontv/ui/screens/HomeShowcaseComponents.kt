@@ -1,8 +1,16 @@
 package com.example.falcontv.ui.screens
 
+import android.view.ViewGroup
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -57,6 +65,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +83,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -107,6 +118,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
@@ -119,6 +131,7 @@ import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.tmdb.TmdbClient
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1110,6 +1123,9 @@ fun DynamicTvHeroBanner(
     val cardShape = RoundedCornerShape(20.dp)
     val heroCardHeight = 206.dp
 
+    // Oturum boyunca korunan Mute/Unmute tercihi (Varsayılan: sessiz)
+    var isTrailerMuted by rememberSaveable { mutableStateOf(true) }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1121,6 +1137,88 @@ fun DynamicTvHeroBanner(
             animationSpec = tween(durationMillis = 350),
             label = "tv_hero_crossfade"
         ) { item ->
+            var currentTrailerKey by remember(item.id) { mutableStateOf<String?>(null) }
+            var isTrailerPlaying by remember(item.id) { mutableStateOf(false) }
+            var trailerWebView by remember { mutableStateOf<WebView?>(null) }
+
+            val tmdbClient = remember { TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
+
+            LaunchedEffect(item) {
+                isTrailerPlaying = false
+                currentTrailerKey = null
+                val url = item.detailUrl
+                var key: String? = null
+                if (url.startsWith("tmdb://movie/", ignoreCase = true)) {
+                    val tmdbId = url.substringAfter("tmdb://movie/").substringBefore("?").substringBefore("/").toIntOrNull()
+                    if (tmdbId != null && tmdbId > 0) {
+                        key = tmdbClient.getMovieDetails(tmdbId).getOrNull()?.youtubeTrailerKey
+                    }
+                } else if (url.startsWith("tmdb://tv/", ignoreCase = true)) {
+                    val tmdbId = url.substringAfter("tmdb://tv/").substringBefore("?").substringBefore("/").toIntOrNull()
+                    if (tmdbId != null && tmdbId > 0) {
+                        key = tmdbClient.getTvDetails(tmdbId).getOrNull()?.youtubeTrailerKey
+                    }
+                } else if (url.startsWith("tmdb://", ignoreCase = true)) {
+                    val path = url.substringAfter("tmdb://")
+                    val isTvShow = path.startsWith("tv/")
+                    val tmdbId = path.substringAfter("/").substringBefore("?").substringBefore("/").toIntOrNull()
+                    if (tmdbId != null && tmdbId > 0) {
+                        key = if (isTvShow) tmdbClient.getTvDetails(tmdbId).getOrNull()?.youtubeTrailerKey
+                        else tmdbClient.getMovieDetails(tmdbId).getOrNull()?.youtubeTrailerKey
+                    }
+                }
+
+                if (key.isNullOrBlank()) {
+                    val searchResults = tmdbClient.searchMulti(item.title).getOrNull()
+                    val firstResult = searchResults?.firstOrNull()
+                    if (firstResult != null) {
+                        if (firstResult.mediaType == "movie") {
+                            key = tmdbClient.getMovieDetails(firstResult.id).getOrNull()?.youtubeTrailerKey
+                        } else if (firstResult.mediaType == "tv") {
+                            key = tmdbClient.getTvDetails(firstResult.id).getOrNull()?.youtubeTrailerKey
+                        }
+                    }
+                }
+
+                currentTrailerKey = key
+            }
+
+            val embedHtml = remember(currentTrailerKey) {
+                currentTrailerKey?.let { key ->
+                    """
+                    <!DOCTYPE html>
+                    <html>
+                    <head>
+                    <style>
+                      * { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background-color:#000; }
+                      iframe { width:100%; height:100%; border:0; pointer-events:none; }
+                    </style>
+                    </head>
+                    <body>
+                      <iframe id="ytPlayer"
+                        src="https://www.youtube-nocookie.com/embed/$key?enablejsapi=1&autoplay=1&mute=${if (isTrailerMuted) 1 else 0}&controls=0&loop=1&playlist=$key&rel=0&playsinline=1"
+                        allow="autoplay; encrypted-media">
+                      </iframe>
+                      <script>
+                        function mute() {
+                          var iframe = document.getElementById('ytPlayer');
+                          if (iframe && iframe.contentWindow) {
+                            iframe.contentWindow.postMessage(JSON.stringify({event: 'command', func: 'mute', args: []}), '*');
+                          }
+                        }
+                        function unMute() {
+                          var iframe = document.getElementById('ytPlayer');
+                          if (iframe && iframe.contentWindow) {
+                            iframe.contentWindow.postMessage(JSON.stringify({event: 'command', func: 'unMute', args: []}), '*');
+                          }
+                        }
+                      </script>
+                    </body>
+                    </html>
+                    """.trimIndent()
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1135,6 +1233,68 @@ fun DynamicTvHeroBanner(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+
+                // Otomatik Fragman Oynatıcı (WebView)
+                if (currentTrailerKey != null && embedHtml != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                val playerView = try { WebView(ctx) } catch (_: Throwable) { null }
+                                if (playerView != null) {
+                                    playerView.apply {
+                                        trailerWebView = this
+                                        isFocusable = false
+                                        isFocusableInTouchMode = false
+                                        layoutParams = FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        settings.apply {
+                                            javaScriptEnabled = true
+                                            domStorageEnabled = true
+                                            mediaPlaybackRequiresUserGesture = false
+                                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                        }
+                                        webViewClient = object : WebViewClient() {
+                                            override fun onPageFinished(view: WebView?, url: String?) {
+                                                super.onPageFinished(view, url)
+                                                if (url != null && !url.contains("about:blank")) {
+                                                    isTrailerPlaying = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                    addView(
+                                        playerView,
+                                        FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                    playerView.loadDataWithBaseURL("https://www.youtube-nocookie.com", embedHtml, "text/html", "UTF-8", null)
+                                }
+                            }
+                        },
+                        update = { _ ->
+                            embedHtml?.let { html ->
+                                trailerWebView?.loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "UTF-8", null)
+                            }
+                        },
+                        onRelease = { _ ->
+                            trailerWebView?.let { playerView ->
+                                runCatching {
+                                    playerView.stopLoading()
+                                    playerView.loadUrl("about:blank")
+                                    (playerView.parent as? ViewGroup)?.removeView(playerView)
+                                    playerView.removeAllViews()
+                                    playerView.destroy()
+                                }
+                            }
+                            trailerWebView = null
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 // Sol ve Alt Kenarları Erten Gradyan Scrim
                 Box(
@@ -1277,6 +1437,46 @@ fun DynamicTvHeroBanner(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Detaylar", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                }
+
+                // Sağ Alt Köşe: Mute / Unmute Butonu (Yalnızca fragman aktif oynarken gösterilir)
+                AnimatedVisibility(
+                    visible = isTrailerPlaying && currentTrailerKey != null,
+                    enter = fadeIn(animationSpec = tween(400)),
+                    exit = fadeOut(animationSpec = tween(300)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                ) {
+                    var isMuteBtnFocused by remember { mutableStateOf(false) }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x88000000))
+                            .border(
+                                width = if (isMuteBtnFocused) 2.dp else 1.dp,
+                                color = if (isMuteBtnFocused) Color.White else Color.White.copy(alpha = 0.25f),
+                                shape = CircleShape
+                            )
+                            .onFocusChanged { isMuteBtnFocused = it.isFocused }
+                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
+                            .clickable {
+                                isTrailerMuted = !isTrailerMuted
+                                trailerWebView?.let { wv ->
+                                    if (isTrailerMuted) wv.evaluateJavascript("mute();", null)
+                                    else wv.evaluateJavascript("unMute();", null)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isTrailerMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                            contentDescription = if (isTrailerMuted) "Sesi Aç" else "Sesi Kapat",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
