@@ -806,6 +806,7 @@ fun HeroMovieCarousel(
                     model = hero.backdropUrl.ifBlank { hero.posterUrl },
                     contentDescription = hero.title,
                     contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -980,15 +981,33 @@ fun HeroMovieCarousel(
 
                     Spacer(modifier = Modifier.height(if (isTv) 6.dp else 10.dp))
 
-                    Text(
-                        text = hero.title,
-                        color = Color.White,
-                        fontSize = if (isTv) 19.sp else 24.sp,
-                        lineHeight = if (isTv) 23.sp else 28.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = if (isTv) 1 else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    var logoLoadFailed by remember(hero.logoUrl) { mutableStateOf(false) }
+                    val showLogo = !hero.logoUrl.isNullOrBlank() && !logoLoadFailed
+
+                    if (showLogo) {
+                        val maxLogoHeight = if (isTv) 52.dp else 44.dp
+                        AsyncImage(
+                            model = hero.logoUrl,
+                            contentDescription = hero.title,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart,
+                            onError = { logoLoadFailed = true },
+                            modifier = Modifier
+                                .fillMaxWidth(if (isTv) 0.55f else 0.65f)
+                                .heightIn(max = maxLogoHeight)
+                                .padding(bottom = 4.dp)
+                        )
+                    } else {
+                        Text(
+                            text = hero.title,
+                            color = Color.White,
+                            fontSize = if (isTv) 19.sp else 24.sp,
+                            lineHeight = if (isTv) 23.sp else 28.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = if (isTv) 1 else 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(if (isTv) 3.dp else 6.dp))
 
@@ -1293,9 +1312,10 @@ fun DynamicTvHeroBanner(
             ) {
                 // Arka Plan Görseli
                 AsyncImage(
-                    model = item.posterUrl,
+                    model = item.backdropUrl.ifBlank { item.posterUrl },
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -1415,15 +1435,32 @@ fun DynamicTvHeroBanner(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    Text(
-                        text = item.title,
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        lineHeight = 23.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    var logoLoadFailed by remember(item.logoUrl) { mutableStateOf(false) }
+                    val showLogo = !item.logoUrl.isNullOrBlank() && !logoLoadFailed
+
+                    if (showLogo) {
+                        AsyncImage(
+                            model = item.logoUrl,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart,
+                            onError = { logoLoadFailed = true },
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .heightIn(max = 48.dp)
+                                .padding(bottom = 4.dp)
+                        )
+                    } else {
+                        Text(
+                            text = item.title,
+                            color = Color.White,
+                            fontSize = 19.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(3.dp))
 

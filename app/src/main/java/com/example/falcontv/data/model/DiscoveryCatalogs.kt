@@ -81,12 +81,15 @@ data class HeroBannerItem(
     val primaryGenre: String = "",
     val badgeLabel: String = "TREND #1 • FİLM",
     val detailUrl: String,
-    val isMovie: Boolean = true
+    val isMovie: Boolean = true,
+    val logoUrl: String = ""
 ) {
     fun toContentItem(): ContentItem = ContentItem(
         id = id,
         title = title,
         posterUrl = posterUrl.ifBlank { backdropUrl },
+        backdropUrl = backdropUrl.ifBlank { posterUrl },
+        logoUrl = logoUrl,
         detailUrl = detailUrl,
         category = primaryGenre.ifBlank { if (isMovie) "Film" else "Dizi" },
         providerName = "TMDb",

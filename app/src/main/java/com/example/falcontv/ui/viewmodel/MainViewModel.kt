@@ -2677,11 +2677,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val runtimeText = detail.runtime?.takeIf { it > 0 }?.let { "$it dk" }.orEmpty()
                             val genreText = detail.genres?.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: hero.primaryGenre
                             val overviewText = detail.overview?.takeIf { it.isNotBlank() } ?: hero.overview
+                            val backdrop = detail.fullBackdropUrl.ifBlank { hero.backdropUrl }
+                            val logo = detail.bestLogoUrl.orEmpty()
                             hero.copy(
                                 durationLabel = runtimeText,
                                 primaryGenre = genreText,
                                 overview = overviewText,
-                                originalTitle = detail.originalTitle.orEmpty().ifBlank { hero.originalTitle }
+                                originalTitle = detail.originalTitle.orEmpty().ifBlank { hero.originalTitle },
+                                backdropUrl = backdrop.ifBlank { hero.posterUrl },
+                                logoUrl = logo
                             )
                         }
                     }.awaitAll()

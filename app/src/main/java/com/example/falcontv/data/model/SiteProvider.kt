@@ -73,6 +73,8 @@ data class ContentItem(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val logoUrl: String = "",
     val detailUrl: String,
     val category: String = "Genel",
     val providerName: String = "",

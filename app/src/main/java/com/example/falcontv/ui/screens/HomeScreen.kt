@@ -260,7 +260,11 @@ fun HomeScreen(
 
                 val existingHero = heroMapByDetail[item.detailUrl] ?: heroMapByTitle[item.title.lowercase(java.util.Locale.ROOT)]
                 if (existingHero != null) {
-                    existingHero.copy(badgeLabel = badge)
+                    existingHero.copy(
+                        badgeLabel = badge,
+                        backdropUrl = existingHero.backdropUrl.ifBlank { item.backdropUrl.ifBlank { item.posterUrl } },
+                        logoUrl = existingHero.logoUrl.ifBlank { item.logoUrl }
+                    )
                 } else {
                     val tmdbId = item.detailUrl.substringAfter("movie/").substringAfter("tv/").substringBefore("?").toIntOrNull() ?: 0
                     val ratingVal = item.rating.toDoubleOrNull() ?: 0.0
@@ -270,7 +274,7 @@ fun HomeScreen(
                         title = item.title,
                         originalTitle = "",
                         overview = if (isMovie) "${item.title} filmi yüksek kalitede izlemeye hazır." else "${item.title} dizisi yüksek kalitede izlemeye hazır.",
-                        backdropUrl = item.posterUrl,
+                        backdropUrl = item.backdropUrl.ifBlank { item.posterUrl },
                         posterUrl = item.posterUrl,
                         rating = ratingVal,
                         year = item.year,
@@ -278,7 +282,8 @@ fun HomeScreen(
                         primaryGenre = item.category,
                         badgeLabel = badge,
                         detailUrl = item.detailUrl,
-                        isMovie = isMovie
+                        isMovie = isMovie,
+                        logoUrl = item.logoUrl
                     )
                 }
             }
@@ -288,6 +293,75 @@ fun HomeScreen(
                 val typeLabel = if (hero.isMovie) "FİLM" else "DİZİ"
                 hero.copy(badgeLabel = "TÜRKİYE'DE #$rank • $typeLabel")
             }
+        }
+    }
+    var enrichedTop10Heroes by remember { mutableStateOf<List<HeroBannerItem>>(emptyList()) }
+    LaunchedEffect(top10HeroItems) {
+        if (top10HeroItems.isEmpty()) {
+            enrichedTop10Heroes = emptyList()
+            return@LaunchedEffect
+        }
+        val tmdbClient = com.example.falcontv.data.tmdb.TmdbClient("b449f32abc0c4d9b7178470eb59fd20e")
+        val enriched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            top10HeroItems.map { hero ->
+                var bUrl = hero.backdropUrl
+                var lUrl = hero.logoUrl
+                if (lUrl.isBlank() || bUrl.isBlank() || bUrl == hero.posterUrl) {
+                    val isTvShow = !hero.isMovie || hero.detailUrl.contains("tv")
+                    if (hero.tmdbId > 0) {
+                        if (isTvShow) {
+                            tmdbClient.getTvDetails(hero.tmdbId).getOrNull()?.let { tv ->
+                                if (bUrl.isBlank() || bUrl == hero.posterUrl) {
+                                    bUrl = tv.fullBackdropUrl.ifBlank { hero.posterUrl }
+                                }
+                                if (lUrl.isBlank()) {
+                                    lUrl = tv.bestLogoUrl.orEmpty()
+                                }
+                            }
+                        } else {
+                            tmdbClient.getMovieDetails(hero.tmdbId).getOrNull()?.let { m ->
+                                if (bUrl.isBlank() || bUrl == hero.posterUrl) {
+                                    bUrl = m.fullBackdropUrl.ifBlank { hero.posterUrl }
+                                }
+                                if (lUrl.isBlank()) {
+                                    lUrl = m.bestLogoUrl.orEmpty()
+                                }
+                            }
+                        }
+                    } else if (hero.title.isNotBlank()) {
+                        tmdbClient.searchMulti(hero.title).getOrNull()?.firstOrNull()?.let { top ->
+                            if (top.mediaType == "tv") {
+                                tmdbClient.getTvDetails(top.id).getOrNull()?.let { tv ->
+                                    if (bUrl.isBlank() || bUrl == hero.posterUrl) {
+                                        bUrl = tv.fullBackdropUrl.ifBlank { hero.posterUrl }
+                                    }
+                                    if (lUrl.isBlank()) {
+                                        lUrl = tv.bestLogoUrl.orEmpty()
+                                    }
+                                }
+                            } else {
+                                tmdbClient.getMovieDetails(top.id).getOrNull()?.let { m ->
+                                    if (bUrl.isBlank() || bUrl == hero.posterUrl) {
+                                        bUrl = m.fullBackdropUrl.ifBlank { hero.posterUrl }
+                                    }
+                                    if (lUrl.isBlank()) {
+                                        lUrl = m.bestLogoUrl.orEmpty()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                hero.copy(backdropUrl = bUrl.ifBlank { hero.posterUrl }, logoUrl = lUrl)
+            }
+        }
+        enrichedTop10Heroes = enriched
+    }
+    val finalTop10HeroItems = remember(top10HeroItems, enrichedTop10Heroes) {
+        if (enrichedTop10Heroes.size == top10HeroItems.size && enrichedTop10Heroes.isNotEmpty()) {
+            enrichedTop10Heroes
+        } else {
+            top10HeroItems
         }
     }
     val visibleHomePlatformItems = remember(homePlatformItems, hiddenItems) {
@@ -1092,7 +1166,7 @@ fun HomeScreen(
                         } else {
                             val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
                             HomeShowcaseFeed(
-                                heroItems = top10HeroItems,
+                                heroItems = finalTop10HeroItems,
                                 continueWatchingItems = visibleContinueWatchingItems,
                                 homeCategoryRows = visibleHomeCategoryRows,
                                 liveTvChannels = liveTvChannels,
