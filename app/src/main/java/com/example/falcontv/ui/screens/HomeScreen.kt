@@ -1,11 +1,17 @@
 package com.example.falcontv.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -58,6 +64,10 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -2242,6 +2252,148 @@ fun FalconBottomBar(
     }
 }
 
+private data class FalconRailNavItemSpec(
+    val tab: BottomNavTab,
+    val label: String,
+    val roundedIcon: ImageVector,
+    val outlinedIcon: ImageVector
+)
+
+@Composable
+private fun FalconSideRailItem(
+    label: String,
+    roundedIcon: ImageVector,
+    outlinedIcon: ImageVector,
+    isSelected: Boolean,
+    isRailFocused: Boolean,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isItemFocused by remember { mutableStateOf(false) }
+    val isActive = isSelected || isItemFocused
+
+    // İkon boyut yaylanma animasyonu (1.0f -> 1.12f)
+    val iconScale by animateFloatAsState(
+        targetValue = if (isActive) 1.12f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "railIconScale"
+    )
+
+    // Yumuşak renk geçişleri
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            isItemFocused -> Color(0xFFA78BFA)
+            isSelected -> Color(0xFFC4B5FD)
+            else -> Color.White.copy(alpha = 0.55f)
+        },
+        animationSpec = tween(durationMillis = 200),
+        label = "railIconTint"
+    )
+
+    val textColor by animateColorAsState(
+        targetValue = when {
+            isItemFocused -> Color.White
+            isSelected -> Color(0xFFA78BFA)
+            else -> Color.White.copy(alpha = 0.65f)
+        },
+        animationSpec = tween(durationMillis = 200),
+        label = "railTextColor"
+    )
+
+    // Parıltılı mor degrade cam efekti (Brush.horizontalGradient)
+    val backgroundBrush = when {
+        isItemFocused -> Brush.horizontalGradient(
+            colors = listOf(
+                Color(0xFF8B5CF6).copy(alpha = 0.35f),
+                Color(0xFF6D28D9).copy(alpha = 0.18f),
+                Color.Transparent
+            )
+        )
+        isSelected -> Brush.horizontalGradient(
+            colors = listOf(
+                Color(0xFF8B5CF6).copy(alpha = 0.22f),
+                Color(0xFF6D28D9).copy(alpha = 0.08f),
+                Color.Transparent
+            )
+        )
+        else -> Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, Color.Transparent)
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier
+            )
+            .onFocusChanged { isItemFocused = it.hasFocus }
+            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.08f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(backgroundBrush)
+            .clickable { onClick() },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        // Sol kenarda dikey parlayan mor vurgu çubuğu (pill indicator: 3.dp x 24.dp, #A78BFA)
+        AnimatedVisibility(
+            visible = isActive,
+            enter = fadeIn(tween(200)) + expandHorizontally(expandFrom = Alignment.Start),
+            exit = fadeOut(tween(150)) + shrinkHorizontally(shrinkTowards = Alignment.Start),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .width(3.dp)
+                    .height(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFA78BFA))
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        ) {
+            Icon(
+                imageVector = if (isActive) roundedIcon else outlinedIcon,
+                contentDescription = label,
+                tint = iconTint,
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
+            )
+            // Menü genişlerken metinlerin yumuşak fadeIn + expandHorizontally ile gelmesi
+            AnimatedVisibility(
+                visible = isRailFocused,
+                enter = fadeIn(tween(250)) + expandHorizontally(expandFrom = Alignment.Start),
+                exit = fadeOut(tween(150)) + shrinkHorizontally(shrinkTowards = Alignment.Start)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Text(
+                        text = label,
+                        fontSize = 14.sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun FalconSideRail(
     activeBottomTab: BottomNavTab,
@@ -2252,13 +2404,15 @@ fun FalconSideRail(
     onMoveRightToContent: () -> Boolean
 ) {
     val strings = LocalFalconStrings.current
-    val primaryNavItems = listOf(
-        Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
-        Triple(BottomNavTab.MOVIES, strings.navMovies, Icons.Default.Movie),
-        Triple(BottomNavTab.SERIES, strings.navSeries, Icons.Default.VideoLibrary),
-        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
-        Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps)
-    )
+    val primaryNavItems = remember(strings) {
+        listOf(
+            FalconRailNavItemSpec(BottomNavTab.HOME, strings.home, Icons.Rounded.Home, Icons.Outlined.Home),
+            FalconRailNavItemSpec(BottomNavTab.MOVIES, strings.navMovies, Icons.Rounded.Movie, Icons.Outlined.Movie),
+            FalconRailNavItemSpec(BottomNavTab.SERIES, strings.navSeries, Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary),
+            FalconRailNavItemSpec(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Rounded.Tv, Icons.Outlined.Tv),
+            FalconRailNavItemSpec(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Rounded.Apps, Icons.Outlined.Apps)
+        )
+    }
     val isSettingsSelected = !isMyListView && activeBottomTab == BottomNavTab.SETTINGS
 
     var isRailFocused by remember { mutableStateOf(false) }
@@ -2301,49 +2455,18 @@ fun FalconSideRail(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            primaryNavItems.forEach { (tab, label, icon) ->
-                val isSelected = !isMyListView && activeBottomTab == tab
-                val attachActiveRequester = isSelected || (isMyListView && tab == BottomNavTab.HOME)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .then(
-                            if (attachActiveRequester) Modifier.focusRequester(activeTabFocusRequester)
-                            else Modifier
-                        )
-                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.08f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                            else Color.Transparent
-                        )
-                        .clickable { onTabSelected(tab) },
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = label,
-                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        if (isRailFocused) {
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Text(
-                                text = label,
-                                fontSize = 14.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+            primaryNavItems.forEach { navItem ->
+                val isSelected = !isMyListView && activeBottomTab == navItem.tab
+                val attachActiveRequester = isSelected || (isMyListView && navItem.tab == BottomNavTab.HOME)
+                FalconSideRailItem(
+                    label = navItem.label,
+                    roundedIcon = navItem.roundedIcon,
+                    outlinedIcon = navItem.outlinedIcon,
+                    isSelected = isSelected,
+                    isRailFocused = isRailFocused,
+                    focusRequester = if (attachActiveRequester) activeTabFocusRequester else null,
+                    onClick = { onTabSelected(navItem.tab) }
+                )
             }
         }
 
@@ -2354,46 +2477,15 @@ fun FalconSideRail(
                 .fillMaxWidth(0.65f)
                 .padding(vertical = 8.dp)
         )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .then(
-                    if (isSettingsSelected) Modifier.focusRequester(activeTabFocusRequester)
-                    else Modifier
-                )
-                .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.08f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    if (isSettingsSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                    else Color.Transparent
-                )
-                .clickable { onTabSelected(BottomNavTab.SETTINGS) },
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = strings.settings,
-                    tint = if (isSettingsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp)
-                )
-                if (isRailFocused) {
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Text(
-                        text = strings.settings,
-                        fontSize = 14.sp,
-                        fontWeight = if (isSettingsSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSettingsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
+        FalconSideRailItem(
+            label = strings.settings,
+            roundedIcon = Icons.Rounded.Settings,
+            outlinedIcon = Icons.Outlined.Settings,
+            isSelected = isSettingsSelected,
+            isRailFocused = isRailFocused,
+            focusRequester = if (isSettingsSelected) activeTabFocusRequester else null,
+            onClick = { onTabSelected(BottomNavTab.SETTINGS) }
+        )
     }
 }
 

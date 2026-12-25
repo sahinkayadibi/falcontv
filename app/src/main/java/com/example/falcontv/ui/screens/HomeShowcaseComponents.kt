@@ -2586,33 +2586,54 @@ fun Top10PosterCard(
     val isTv = remember(context) { isTelevisionDevice(context) }
     var isCardFocused by remember { mutableStateOf(false) }
 
+    val isDoubleDigit = rank >= 10
+    val posterWidth = if (isTv) 115.dp else 98.dp
+    val cardWidth = if (isDoubleDigit) {
+        if (isTv) 205.dp else 175.dp
+    } else {
+        if (isTv) 170.dp else 145.dp
+    }
+    // Normal poster kartı yüksekliği ile tam uyum (afiş 2:3 + spacer + başlık + yıl)
+    val cardHeight = if (isTv) 220.dp else 192.dp
+
     Box(
         modifier = modifier
-            .width(if (isTv) 170.dp else 145.dp)
-            .height(if (isTv) 190.dp else 165.dp)
+            .width(cardWidth)
+            .height(cardHeight)
             .onFocusChanged { isCardFocused = it.hasFocus },
-        contentAlignment = Alignment.BottomStart
+        contentAlignment = Alignment.TopStart
     ) {
-        // Dev Boyutlu Dev Rakam (sol tarafta arkada)
+        // Dev Boyutlu Dev Rakam (sol tarafta arkada; 10 için 1 ve 0 rakamları afişin solunda net kalır)
+        val rankFontSize = if (isDoubleDigit) {
+            if (isTv) 92.sp else 76.sp
+        } else {
+            if (isTv) 110.sp else 90.sp
+        }
+        val rankLetterSpacing = if (isDoubleDigit) (-8).sp else (-4).sp
+
         Box(
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 2.dp, bottom = 0.dp)
+                .align(Alignment.TopStart)
+                .padding(
+                    start = if (isDoubleDigit) 2.dp else 4.dp,
+                    top = if (isTv) 42.dp else 34.dp
+                )
         ) {
             Text(
                 text = "$rank",
-                fontSize = if (isTv) 110.sp else 90.sp,
+                fontSize = rankFontSize,
                 fontWeight = FontWeight.Black,
                 color = if (isCardFocused) Color(0xFF8B5CF6) else Color(0xFF3B3B52),
-                letterSpacing = (-4).sp
+                letterSpacing = rankLetterSpacing,
+                maxLines = 1
             )
         }
 
-        // Afiş Kartı (sağ tarafa dayalı, dev numaranın üzerine kısmen biner)
+        // Afiş Kartı (sağ tarafa dayalı; başlık metni kesilmeden tam sığar)
         Box(
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .width(if (isTv) 115.dp else 98.dp)
+                .align(Alignment.TopEnd)
+                .width(posterWidth)
                 .fillMaxHeight()
         ) {
             FalconPosterCard(
