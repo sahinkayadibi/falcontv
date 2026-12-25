@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,15 +55,12 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,13 +77,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,16 +91,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -113,6 +119,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.palette.graphics.Palette
+import kotlin.math.roundToInt
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -160,65 +167,66 @@ fun ContentDetailScreen(
     onClearStreamError: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     val primaryPlayFocusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
     var isInlineTrailerPlaying by remember(detail) { mutableStateOf(false) }
     var isTrailerFullscreen by remember(detail) { mutableStateOf(false) }
-    var youtubePlayerInstance by remember { mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer?>(null) }
-    var isTrailerPlaying by remember { mutableStateOf(false) }
-    var trailerCurrentTime by remember { mutableFloatStateOf(0f) }
-    var trailerTotalDuration by remember { mutableFloatStateOf(0f) }
-    var isTrailerMuted by remember { mutableStateOf(false) }
-    var showTrailerControls by remember { mutableStateOf(true) }
     val trailerCardFocusRequester = remember { FocusRequester() }
 
     val activity = remember(context) { context.findActivity() }
     var previousRequestedOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+    var wasTrailerFullscreen by remember { mutableStateOf(false) }
 
     val youtubeId = remember(detail.trailerUrl) {
         extractYouTubeId(detail.trailerUrl)
     }
 
-    var hasVideoStarted by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf(false) }
     var isPlayingOrBuffering by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf(false) }
     var isTrailerTimeout by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf(false) }
-    var trailerError by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError?>(null) }
-    val trailerThumbnailUrl = remember(detail.backdropUrl, detail.posterUrl) {
-        detail.backdropUrl.orEmpty().ifBlank { detail.posterUrl }
+    var trailerError by remember(youtubeId, isInlineTrailerPlaying) {
+        mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError?>(null)
+    }
+
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var trailerSlotCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var trailerSlotBounds by remember(detail) { mutableStateOf<Rect?>(null) }
+    var isTrailerSlotVisible by remember(detail) { mutableStateOf(false) }
+
+    fun updateTrailerSlotBounds(root: LayoutCoordinates?, slot: LayoutCoordinates?) {
+        if (root != null && root.isAttached && slot != null && slot.isAttached) {
+            trailerSlotBounds = root.localBoundingBoxOf(slot, clipBounds = false)
+        }
     }
 
     LaunchedEffect(isInlineTrailerPlaying, youtubeId) {
         if (isInlineTrailerPlaying && !youtubeId.isNullOrBlank()) {
             isTrailerTimeout = false
             isPlayingOrBuffering = false
-            delay(6000L)
-            if (!isPlayingOrBuffering) {
+            trailerError = null
+            delay(8_000L)
+            if (!isPlayingOrBuffering && trailerError == null) {
                 isTrailerTimeout = true
             }
-        }
-    }
-
-    LaunchedEffect(showTrailerControls) {
-        if (showTrailerControls) {
-            delay(3000)
-            showTrailerControls = false
         }
     }
 
     LaunchedEffect(isTrailerFullscreen) {
         activity?.let { host ->
             if (isTrailerFullscreen) {
+                wasTrailerFullscreen = true
                 if (!isTv) {
                     previousRequestedOrientation = host.requestedOrientation
                     host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 }
                 WindowInsetsControllerCompat(host.window, host.window.decorView)
                     .hide(WindowInsetsCompat.Type.systemBars())
-            } else {
+            } else if (wasTrailerFullscreen) {
+                wasTrailerFullscreen = false
                 if (!isTv) {
                     host.requestedOrientation = previousRequestedOrientation
                 }
@@ -228,304 +236,23 @@ fun ContentDetailScreen(
         }
     }
 
-    BackHandler(enabled = isTrailerFullscreen) {
-        isTrailerFullscreen = false
-    }
-
-    val trailerPlayerContent = remember(youtubeId, trailerThumbnailUrl) {
-        movableContentOf { modifier: Modifier ->
-            Box(
-                modifier = modifier
-                    .background(Color.Black)
-                    .clickable { showTrailerControls = !showTrailerControls }
-            ) {
-                if (youtubeId.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF1E293B))
-                            .padding(16.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Geçerli fragman bağlantısı bulunamadı",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+    DisposableEffect(activity) {
+        onDispose {
+            if (wasTrailerFullscreen) {
+                activity?.let { host ->
+                    if (!isTv) {
+                        host.requestedOrientation = previousRequestedOrientation
                     }
-                } else if (trailerError != null || isTrailerTimeout) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF1E293B))
-                            .padding(16.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Warning,
-                                contentDescription = null,
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = if (trailerError != null) "Bu fragman gömülü oynatmaya izin vermiyor" else "Fragman yüklenemedi",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Surface(
-                                onClick = {
-                                    val intent = Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://www.youtube.com/watch?v=$youtubeId")
-                                    )
-                                    runCatching { context.startActivity(intent) }.onFailure {
-                                        Toast.makeText(context, "YouTube açılamadı", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFFEF4444),
-                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "YouTube'da Aç",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    var isInitialized by remember { mutableStateOf(false) }
-
-                    AndroidView(
-                        factory = { ctx ->
-                            com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(ctx).apply {
-                                layoutParams = android.view.ViewGroup.LayoutParams(
-                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                                enableAutomaticInitialization = false
-                                if (!isInitialized) {
-                                    isInitialized = true
-                                    val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
-                                        .controls(0)
-                                        .autoplay(1)
-                                        .rel(0)
-                                        .ivLoadPolicy(3)
-                                        .build()
-
-                                    val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
-                                        override fun onReady(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer) {
-                                            youtubePlayerInstance = youTubePlayer
-                                            hasVideoStarted = true
-                                            youTubePlayer.loadVideo(youtubeId, 0f)
-                                            youTubePlayer.play()
-                                        }
-                                        override fun onStateChange(
-                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
-                                            state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState
-                                        ) {
-                                            when (state) {
-                                                com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING -> {
-                                                    isTrailerPlaying = true
-                                                    hasVideoStarted = true
-                                                    isPlayingOrBuffering = true
-                                                }
-                                                com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.BUFFERING -> {
-                                                    isTrailerPlaying = false
-                                                    hasVideoStarted = true
-                                                    isPlayingOrBuffering = true
-                                                }
-                                                else -> {
-                                                    isTrailerPlaying = false
-                                                }
-                                            }
-                                        }
-                                        override fun onError(
-                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
-                                            error: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError
-                                        ) {
-                                            trailerError = error
-                                        }
-                                        override fun onCurrentSecond(
-                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
-                                            second: Float
-                                        ) {
-                                            trailerCurrentTime = second
-                                        }
-                                        override fun onVideoDuration(
-                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
-                                            duration: Float
-                                        ) {
-                                            trailerTotalDuration = duration
-                                        }
-                                    }
-                                    initialize(listener, options)
-                                }
-                                runCatching {
-                                    lifecycleOwner.lifecycle.addObserver(this)
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                        onRelease = { view ->
-                            isInitialized = false
-                            hasVideoStarted = false
-                            trailerError = null
-                            youtubePlayerInstance?.pause()
-                            runCatching {
-                                lifecycleOwner.lifecycle.removeObserver(view)
-                            }
-                            runCatching {
-                                view.release()
-                            }
-                            youtubePlayerInstance = null
-                        }
-                    )
-
-                    if (!hasVideoStarted) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (trailerThumbnailUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = trailerThumbnailUrl,
-                                    contentDescription = "Fragman Kapak",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.4f))
-                            )
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(36.dp),
-                                color = Color.White,
-                                strokeWidth = 3.dp
-                            )
-                        }
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showTrailerControls && hasVideoStarted,
-                        enter = androidx.compose.animation.fadeIn(),
-                        exit = androidx.compose.animation.fadeOut(),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))) {
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(bottom = 16.dp, start = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        if (isTrailerPlaying) youtubePlayerInstance?.pause() else youtubePlayerInstance?.play()
-                                        showTrailerControls = true
-                                    },
-                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isTrailerPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = "Oynat/Duraklat",
-                                        tint = Color.White
-                                    )
-                                }
-                                Text(
-                                    text = "${formatSeconds(trailerCurrentTime)} / ${formatSeconds(trailerTotalDuration)}",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(bottom = 16.dp, end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        if (isTrailerMuted) youtubePlayerInstance?.unMute() else youtubePlayerInstance?.mute()
-                                        isTrailerMuted = !isTrailerMuted
-                                        showTrailerControls = true
-                                    },
-                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isTrailerMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                        contentDescription = "Sesi Aç/Kapat",
-                                        tint = Color.White
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        isTrailerFullscreen = !isTrailerFullscreen
-                                        showTrailerControls = true
-                                    },
-                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isTrailerFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                        contentDescription = "Tam Ekran",
-                                        tint = Color.White
-                                    )
-                                }
-                            }
-
-                            androidx.compose.material3.Slider(
-                                value = trailerCurrentTime,
-                                onValueChange = { trailerCurrentTime = it; showTrailerControls = true },
-                                onValueChangeFinished = { youtubePlayerInstance?.seekTo(trailerCurrentTime) },
-                                valueRange = 0f..trailerTotalDuration.coerceAtLeast(1f),
-                                colors = androidx.compose.material3.SliderDefaults.colors(
-                                    thumbColor = Color(0xFF8B5CF6),
-                                    activeTrackColor = Color(0xFF8B5CF6),
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                ),
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(10.dp)
-                            )
-                        }
-                    }
+                    WindowInsetsControllerCompat(host.window, host.window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
                 }
+                wasTrailerFullscreen = false
             }
         }
+    }
+
+    BackHandler(enabled = isTrailerFullscreen) {
+        isTrailerFullscreen = false
     }
 
     val isSeries = detail.isSeries || detail.episodes.size > 1
@@ -539,10 +266,20 @@ fun ContentDetailScreen(
     val paletteFallbackUrl = remember(detail.posterUrl, detail.backdropUrl) {
         if (detail.posterUrl.isNotBlank() && detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl.orEmpty() else ""
     }
+    val cinematicDarkBase = DetailCinematicDarkBase
     val dominantDarkColor = rememberPaletteDominantDarkColor(
         primaryImageUrl = paletteSourceUrl,
-        fallbackImageUrl = paletteFallbackUrl
+        fallbackImageUrl = paletteFallbackUrl,
+        defaultColor = cinematicDarkBase
     )
+    val screenBackgroundBrush = remember(dominantDarkColor) {
+        Brush.verticalGradient(
+            0.00f to dominantDarkColor,
+            0.26f to lerp(dominantDarkColor, cinematicDarkBase, 0.45f),
+            0.46f to cinematicDarkBase,
+            1.00f to cinematicDarkBase
+        )
+    }
     val ambientButtonColor = Color.White.copy(alpha = 0.09f)
     val ambientCardColor = Color.White.copy(alpha = 0.06f)
     val ambientBorderColor = Color.White.copy(alpha = 0.16f)
@@ -556,6 +293,14 @@ fun ContentDetailScreen(
 
     var activeTab by remember(detail) {
         mutableStateOf(if (isSeries) "Bölümler" else "Oyuncular")
+    }
+
+    LaunchedEffect(activeTab, isSeries) {
+        val showsTrailerSection = activeTab == "Fragmanlar" || (isSeries && activeTab == "Bölümler")
+        if (!showsTrailerSection && isInlineTrailerPlaying) {
+            isTrailerFullscreen = false
+            isInlineTrailerPlaying = false
+        }
     }
 
     val displayCast = detail.cast
@@ -583,6 +328,11 @@ fun ContentDetailScreen(
     // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
     LaunchedEffect(isInlineTrailerPlaying, activeTab) {
         if (isInlineTrailerPlaying && activeTab == "Fragmanlar") {
+            val isTrailerSectionVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "trailer_section" }
+            if (!isTrailerSectionVisible) {
+                val targetIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                runCatching { listState.animateScrollToItem(targetIndex) }
+            }
             delay(100L)
             trailerCardFocusRequester.safeRequestFocus()
         }
@@ -607,14 +357,19 @@ fun ContentDetailScreen(
         )
     }
 
-    // 1. Taban Katmanı: Palette API ile içerikten çekilen baskın koyu renk
+    // 1. Taban Katmanı: Üstte hafif renkli koyu ton, orta/altta saf sinematik koyu arka plan
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(dominantDarkColor)
+            .background(screenBackgroundBrush)
+            .onGloballyPositioned { coords ->
+                rootCoords = coords
+                updateTrailerSlotBounds(coords, trailerSlotCoords)
+            }
     ) {
-        // 2. İçerik (Infuse / Plex tarzı üst-sağ net arka plan + sola ve alta baskın koyu erime)
+        // 2. İçerik (Infuse / Plex tarzı üst-sağ net arka plan + sola ve alta koyu sinematik erime)
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Transparent)
@@ -628,7 +383,13 @@ fun ContentDetailScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(heroHeight)
-                        .background(dominantDarkColor)
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to dominantDarkColor,
+                                0.65f to lerp(dominantDarkColor, cinematicDarkBase, 0.55f),
+                                1.00f to cinematicDarkBase
+                            )
+                        )
                 ) {
                     // Üst-sağ kısımda net duran arka plan görseli
                     if (heroBackdropUrl.isNotBlank()) {
@@ -644,7 +405,7 @@ fun ContentDetailScreen(
                         )
                     }
 
-                    // Sola doğru baskın koyu renkle yumuşak erime (üst-sağ net kalır)
+                    // Sola doğru koyu tonla yumuşak erime (üst-sağ net kalır)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -659,17 +420,17 @@ fun ContentDetailScreen(
                             )
                     )
 
-                    // Alta doğru baskın koyu renkle pürüzsüz erime
+                    // Alta doğru saf sinematik koyu tabana (#0B0B0F) pürüzsüz erime
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     0.00f to dominantDarkColor.copy(alpha = 0.16f),
-                                    0.36f to Color.Transparent,
-                                    0.66f to dominantDarkColor.copy(alpha = 0.72f),
-                                    0.88f to dominantDarkColor.copy(alpha = 0.96f),
-                                    1.00f to dominantDarkColor
+                                    0.34f to Color.Transparent,
+                                    0.62f to lerp(dominantDarkColor, cinematicDarkBase, 0.65f).copy(alpha = 0.78f),
+                                    0.86f to cinematicDarkBase.copy(alpha = 0.96f),
+                                    1.00f to cinematicDarkBase
                                 )
                             )
                     )
@@ -1645,7 +1406,7 @@ fun ContentDetailScreen(
 
             // 7. FRAGMANLAR SEKSİYONU (TRAILERS SECTION)
             if (activeTab == "Fragmanlar" || (isSeries && activeTab == "Bölümler")) {
-                item {
+                item(key = "trailer_section") {
                     Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp)) {
                         Text(
                             text = "Resmi Fragmanlar",
@@ -1671,8 +1432,24 @@ fun ContentDetailScreen(
                             colors = CardDefaults.cardColors(containerColor = ambientCardColor),
                             border = BorderStroke(1.dp, ambientBorderColor)
                         ) {
-                            if (isInlineTrailerPlaying && !isTrailerFullscreen) {
-                                trailerPlayerContent(Modifier.fillMaxWidth().aspectRatio(16f/9f))
+                            if (isInlineTrailerPlaying) {
+                                DisposableEffect(Unit) {
+                                    isTrailerSlotVisible = true
+                                    onDispose {
+                                        isTrailerSlotVisible = false
+                                        trailerSlotCoords = null
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .background(Color.Black)
+                                        .onGloballyPositioned { slotCoords ->
+                                            trailerSlotCoords = slotCoords
+                                            updateTrailerSlotBounds(rootCoords, slotCoords)
+                                        }
+                                )
                             } else {
                                 Column {
                                     Box(
@@ -1853,6 +1630,7 @@ fun ContentDetailScreen(
         IconButton(
             onClick = onDismiss,
             modifier = Modifier
+                .zIndex(5f)
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
                 .padding(16.dp)
                 .statusBarsPadding()
@@ -1867,10 +1645,160 @@ fun ContentDetailScreen(
             )
         }
 
+        // TEK BOX ILE KART ICI + TAM EKRAN YOUTUBE FRAGMAN OYNATICI (movableContentOf OLMADAN)
+        if (isInlineTrailerPlaying && !youtubeId.isNullOrBlank()) {
+            val slotRect = trailerSlotBounds
+            val trailerBoxModifier = if (isTrailerFullscreen) {
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(10f)
+            } else if (isTrailerSlotVisible && slotRect != null && slotRect.width > 0f && slotRect.height > 0f) {
+                val widthDp = with(density) { slotRect.width.toDp() }
+                val heightDp = with(density) { slotRect.height.toDp() }
+                Modifier
+                    .offset { IntOffset(slotRect.left.roundToInt(), slotRect.top.roundToInt()) }
+                    .size(widthDp, heightDp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .zIndex(2f)
+            } else {
+                Modifier
+                    .offset { IntOffset(-10_000, -10_000) }
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .zIndex(2f)
+            }
+
+            Box(
+                modifier = trailerBoxModifier.background(Color.Black)
+            ) {
+                if (trailerError != null || isTrailerTimeout) {
+                    val (errorCodeLabel, errorHint) = formatTrailerErrorDetails(trailerError)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(DetailCinematicDarkBase)
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = errorCodeLabel,
+                                color = Color(0xFFFBBF24),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = errorHint,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Surface(
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://www.youtube.com/watch?v=$youtubeId")
+                                    )
+                                    runCatching { context.startActivity(intent) }.onFailure {
+                                        Toast.makeText(context, "YouTube açılamadı", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFEF4444),
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "YouTube'da Aç",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    InlineYouTubePlayerSurface(
+                        youtubeId = youtubeId,
+                        onPlaybackStartedOrBuffering = { isPlayingOrBuffering = true },
+                        onError = { error -> trailerError = error },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (!isPlayingOrBuffering) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(36.dp),
+                                color = Color.White,
+                                strokeWidth = 3.dp
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { isTrailerFullscreen = !isTrailerFullscreen },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .then(
+                            if (isTrailerFullscreen) {
+                                Modifier.statusBarsPadding().padding(14.dp)
+                            } else {
+                                Modifier.padding(8.dp)
+                            }
+                        )
+                        .size(36.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                ) {
+                    Icon(
+                        imageVector = if (isTrailerFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        contentDescription = if (isTrailerFullscreen) "Tam Ekrandan Çık" else "Tam Ekran",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
         if (isExtractingStream) {
-            FalconLoadingOverlay(
-                message = "Video kaynağı aranıyor..."
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(20f)
+            ) {
+                FalconLoadingOverlay(
+                    message = "Video kaynağı aranıyor..."
+                )
+            }
         }
 
         streamExtractError?.let { error ->
@@ -1894,18 +1822,7 @@ fun ContentDetailScreen(
                     }
                 }
             )
-            if (isTrailerFullscreen) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .zIndex(100f)
-            ) {
-                trailerPlayerContent(Modifier.fillMaxSize())
-            }
         }
-    }
-
 
         val activeActor = selectedActor
         if (activeActor != null) {
@@ -2690,11 +2607,116 @@ private fun buildDetailTechnicalBadges(
     return badges
 }
 
+private val DetailCinematicDarkBase = Color(0xFF0B0B0F)
+
+@Composable
+private fun InlineYouTubePlayerSurface(
+    youtubeId: String,
+    onPlaybackStartedOrBuffering: () -> Unit,
+    onError: (com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnPlaybackStartedOrBuffering by rememberUpdatedState(onPlaybackStartedOrBuffering)
+    val currentOnError by rememberUpdatedState(onError)
+
+    val playerView = remember(youtubeId, lifecycleOwner) {
+        com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(context).apply {
+            layoutParams = android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            enableAutomaticInitialization = false
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, playerView, youtubeId) {
+        val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
+            .controls(1)
+            .autoplay(1)
+            .rel(0)
+            .fullscreen(0)
+            .build()
+
+        val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
+            override fun onReady(
+                youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
+            ) {
+                youTubePlayer.loadVideo(youtubeId, 0f)
+            }
+
+            override fun onStateChange(
+                youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState
+            ) {
+                if (
+                    state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING ||
+                    state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.BUFFERING
+                ) {
+                    currentOnPlaybackStartedOrBuffering()
+                }
+            }
+
+            override fun onError(
+                youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                error: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError
+            ) {
+                currentOnError(error)
+            }
+        }
+
+        runCatching {
+            lifecycleOwner.lifecycle.addObserver(playerView)
+        }
+        runCatching {
+            playerView.initialize(listener, options)
+        }
+
+        onDispose {
+            runCatching {
+                lifecycleOwner.lifecycle.removeObserver(playerView)
+            }
+            runCatching {
+                playerView.release()
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { playerView },
+        modifier = modifier
+    )
+}
+
+private fun formatTrailerErrorDetails(
+    error: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError?
+): Pair<String, String> = when (error) {
+    com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError.VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER ->
+        "Hata Kodu: VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER (101/150)" to
+            "Bu fragman gömülü oynatmaya izin vermiyor."
+    com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError.VIDEO_NOT_FOUND ->
+        "Hata Kodu: VIDEO_NOT_FOUND (100)" to
+            "Fragman videosu bulunamadı veya kaldırılmış."
+    com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError.INVALID_PARAMETER_IN_REQUEST ->
+        "Hata Kodu: INVALID_PARAMETER_IN_REQUEST (2)" to
+            "Geçersiz fragman video kimliği."
+    com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError.HTML_5_PLAYER ->
+        "Hata Kodu: HTML_5_PLAYER (5)" to
+            "HTML5 video oynatıcı hatası oluştu."
+    com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError.UNKNOWN ->
+        "Hata Kodu: UNKNOWN" to
+            "Fragman oynatılırken bilinmeyen bir hata oluştu."
+    null ->
+        "Hata Kodu: TIMEOUT (8s)" to
+            "Fragman 8 saniye içinde başlatılamadı."
+}
+
 @Composable
 private fun rememberPaletteDominantDarkColor(
     primaryImageUrl: String,
     fallbackImageUrl: String,
-    defaultColor: Color = Color(0xFF0A0E1A)
+    defaultColor: Color = DetailCinematicDarkBase
 ): Color {
     val context = LocalContext.current
     var targetColor by remember(primaryImageUrl, fallbackImageUrl) { mutableStateOf(defaultColor) }
@@ -2725,11 +2747,12 @@ private fun rememberPaletteDominantDarkColor(
                         ?: palette?.dominantSwatch?.rgb
                         ?: palette?.mutedSwatch?.rgb
                     if (swatchRgb != null) {
-                        val blended = ColorUtils.blendARGB(swatchRgb, 0xFF070A12.toInt(), 0.50f)
+                        val extractedColor = Color(swatchRgb)
+                        val mixedColor = lerp(extractedColor, DetailCinematicDarkBase, 0.82f)
                         val hsl = FloatArray(3)
-                        ColorUtils.colorToHSL(blended, hsl)
-                        hsl[1] = hsl[1].coerceAtMost(0.55f)
-                        hsl[2] = hsl[2].coerceIn(0.05f, 0.16f)
+                        ColorUtils.colorToHSL(mixedColor.toArgb(), hsl)
+                        hsl[1] = hsl[1].coerceAtMost(0.40f)
+                        hsl[2] = hsl[2].coerceAtMost(0.12f)
                         resolved = Color(ColorUtils.HSLToColor(hsl))
                         break
                     }
