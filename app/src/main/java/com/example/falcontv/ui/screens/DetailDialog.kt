@@ -183,10 +183,23 @@ fun ContentDetailScreen(
         extractYouTubeId(detail.trailerUrl)
     }
 
-    var hasVideoStarted by remember(youtubeId) { mutableStateOf(false) }
-    var trailerError by remember(youtubeId) { mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError?>(null) }
+    var hasVideoStarted by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf(false) }
+    var isPlayingOrBuffering by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf(false) }
+    var isTrailerTimeout by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf(false) }
+    var trailerError by remember(youtubeId, isInlineTrailerPlaying) { mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError?>(null) }
     val trailerThumbnailUrl = remember(detail.backdropUrl, detail.posterUrl) {
         detail.backdropUrl.orEmpty().ifBlank { detail.posterUrl }
+    }
+
+    LaunchedEffect(isInlineTrailerPlaying, youtubeId) {
+        if (isInlineTrailerPlaying && !youtubeId.isNullOrBlank()) {
+            isTrailerTimeout = false
+            isPlayingOrBuffering = false
+            delay(6000L)
+            if (!isPlayingOrBuffering) {
+                isTrailerTimeout = true
+            }
+        }
     }
 
     LaunchedEffect(showTrailerControls) {
@@ -226,19 +239,22 @@ fun ContentDetailScreen(
                     .background(Color.Black)
                     .clickable { showTrailerControls = !showTrailerControls }
             ) {
-                if (youtubeId == null) {
+                if (youtubeId.isNullOrBlank()) {
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF1E293B))
+                            .padding(16.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Fragman bulunamadı",
+                            text = "Geçerli fragman bağlantısı bulunamadı",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
-                } else if (trailerError != null) {
+                } else if (trailerError != null || isTrailerTimeout) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -258,7 +274,7 @@ fun ContentDetailScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Bu fragman gömülü oynatmaya izin vermiyor",
+                                text = if (trailerError != null) "Bu fragman gömülü oynatmaya izin vermiyor" else "Fragman yüklenemedi",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
@@ -315,25 +331,36 @@ fun ContentDetailScreen(
                                     isInitialized = true
                                     val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
                                         .controls(0)
+                                        .autoplay(1)
                                         .rel(0)
                                         .ivLoadPolicy(3)
-                                        .origin("https://www.youtube.com")
                                         .build()
 
                                     val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
                                         override fun onReady(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer) {
                                             youtubePlayerInstance = youTubePlayer
+                                            hasVideoStarted = true
                                             youTubePlayer.loadVideo(youtubeId, 0f)
+                                            youTubePlayer.play()
                                         }
                                         override fun onStateChange(
                                             youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
                                             state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState
                                         ) {
-                                            if (state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING) {
-                                                isTrailerPlaying = true
-                                                hasVideoStarted = true
-                                            } else {
-                                                isTrailerPlaying = false
+                                            when (state) {
+                                                com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING -> {
+                                                    isTrailerPlaying = true
+                                                    hasVideoStarted = true
+                                                    isPlayingOrBuffering = true
+                                                }
+                                                com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.BUFFERING -> {
+                                                    isTrailerPlaying = false
+                                                    hasVideoStarted = true
+                                                    isPlayingOrBuffering = true
+                                                }
+                                                else -> {
+                                                    isTrailerPlaying = false
+                                                }
                                             }
                                         }
                                         override fun onError(
@@ -998,11 +1025,11 @@ fun ContentDetailScreen(
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
-                                        if (youtubeId != null) {
+                                        if (!youtubeId.isNullOrBlank()) {
                                             activeTab = "Fragmanlar"
                                             isInlineTrailerPlaying = true
                                         } else {
-                                            Toast.makeText(context, "Fragman bulunamadı", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Geçerli fragman bağlantısı bulunamadı", Toast.LENGTH_SHORT).show()
                                         }
                                     }
                             ) {
@@ -1633,11 +1660,11 @@ fun ContentDetailScreen(
                                 .fillMaxWidth()
                                 .focusRequester(trailerCardFocusRequester)
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
-                                .clickable {
-                                    if (youtubeId != null) {
+                                .clickable(enabled = !isInlineTrailerPlaying) {
+                                    if (!youtubeId.isNullOrBlank()) {
                                         isInlineTrailerPlaying = true
                                     } else {
-                                        Toast.makeText(context, "Fragman bulunamadı", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Geçerli fragman bağlantısı bulunamadı", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                             shape = RoundedCornerShape(16.dp),
