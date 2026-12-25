@@ -112,12 +112,7 @@ object UpdateNotificationHelper {
 
     fun buildNotificationBigText(info: AppUpdateInfo): String {
         val summary = buildNotificationContentText(info)
-        val notes = info.releaseNotes
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.startsWith("versionCode", ignoreCase = true) }
-            .joinToString("\n")
-            .take(240)
+        val notes = AppUpdateHelper.cleanReleaseNotes(info.releaseNotes).take(240)
         return if (notes.isNotBlank()) "$summary\n\n$notes" else summary
     }
 

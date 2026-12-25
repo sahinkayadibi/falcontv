@@ -174,4 +174,25 @@ class AppUpdateHelperTest {
         assertTrue(bigText.contains("Yeni bildirim sistemi"))
         assertFalse(bigText.contains("versionCode"))
     }
+
+    @Test
+    fun cleanReleaseNotesStripsMarkdownAndChangelogUrls() {
+        val raw = """
+            **Yenilikler:**
+            • Oynatıcı geliştirildi
+            • TV D-Pad desteği artırıldı
+            versionCode: 10
+            [ZORUNLU]
+            **Full Changelog**: https://github.com/sahinkayadibi/falcontv/compare/v1.0...v1.1
+        """.trimIndent()
+
+        val cleaned = AppUpdateHelper.cleanReleaseNotes(raw)
+        val expected = """
+            Yenilikler:
+            • Oynatıcı geliştirildi
+            • TV D-Pad desteği artırıldı
+        """.trimIndent()
+
+        assertEquals(expected, cleaned)
+    }
 }

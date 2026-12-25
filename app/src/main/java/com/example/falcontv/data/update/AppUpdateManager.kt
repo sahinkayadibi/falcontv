@@ -17,7 +17,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.coroutineContext
 
 data class AppUpdateInfo(
     val versionName: String,
@@ -119,9 +118,11 @@ object AppUpdateHelper {
                 versionName = normalizeVersionLabel(customVersionName.ifBlank { customVersionCode.toString() }),
                 versionCode = customVersionCode,
                 apkUrl = customApkUrl,
-                releaseNotes = obj.stringOrBlank("releaseNotes")
-                    .ifBlank { obj.stringOrBlank("changelog") }
-                    .ifBlank { obj.stringOrBlank("notes") },
+                releaseNotes = cleanReleaseNotes(
+                    obj.stringOrBlank("releaseNotes")
+                        .ifBlank { obj.stringOrBlank("changelog") }
+                        .ifBlank { obj.stringOrBlank("notes") }
+                ),
                 releaseTitle = obj.stringOrBlank("title")
                     .ifBlank { "Falcon TV ${normalizeVersionLabel(customVersionName.ifBlank { customVersionCode.toString() })}" },
                 apkSizeBytes = obj.longOrZero("apkSizeBytes").takeIf { it > 0L } ?: obj.longOrZero("size"),
@@ -163,13 +164,35 @@ object AppUpdateHelper {
             versionName = cleanVersion,
             versionCode = parsedCodeFromBody,
             apkUrl = bestApkUrl,
-            releaseNotes = body.trim(),
+            releaseNotes = cleanReleaseNotes(body),
             releaseTitle = obj.stringOrBlank("name").ifBlank { "Falcon TV v$cleanVersion" },
             apkSizeBytes = bestApkSize,
             publishedAt = obj.stringOrBlank("published_at"),
             mandatory = body.contains("[ZORUNLU]", ignoreCase = true) ||
                 body.contains("[MANDATORY]", ignoreCase = true)
         )
+    }
+
+    /**
+     * Cleans raw Markdown formatting (such as `**`, `__`, `` ` ``) and strips out `Full Changelog`
+     * links or metadata lines (e.g. `versionCode:` or `[ZORUNLU]`).
+     */
+    fun cleanReleaseNotes(rawNotes: String): String {
+        if (rawNotes.isBlank()) return ""
+        return rawNotes.lines()
+            .filterNot { line ->
+                val trimmed = line.trim()
+                trimmed.contains("Full Changelog", ignoreCase = true) ||
+                trimmed.contains("versionCode:", ignoreCase = true) ||
+                trimmed.equals("[ZORUNLU]", ignoreCase = true) ||
+                trimmed.equals("[MANDATORY]", ignoreCase = true)
+            }
+            .joinToString("\n") { line ->
+                line.replace("**", "")
+                    .replace("__", "")
+                    .replace("`", "")
+            }
+            .trim()
     }
 
     fun normalizeVersionLabel(raw: String): String {
