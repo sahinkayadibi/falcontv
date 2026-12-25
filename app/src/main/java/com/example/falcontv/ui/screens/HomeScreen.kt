@@ -1564,18 +1564,21 @@ fun HomeScreen(
                                                         fontWeight = FontWeight.SemiBold
                                                     )
                                                 }
+                                                val continueRowState = rememberLazyListState()
                                                 LazyRow(
+                                                    state = continueRowState,
                                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     itemsIndexed(
                                                         visibleContinueWatchingItems,
                                                         key = { idx, it -> "cw_${idx}_${it.contentKey}_${it.episodeKey}" }
-                                                    ) { _, progress ->
+                                                    ) { idx, progress ->
                                                         ContinueWatchingCard(
                                                             progress = progress,
                                                             onClick = { onResumeWatchProgress(progress) },
-                                                            onRemove = { onRemoveContinueWatching(progress) }
+                                                            onRemove = { onRemoveContinueWatching(progress) },
+                                                            modifier = Modifier.stackedDeckScrollEffect(continueRowState, idx)
                                                         )
                                                     }
                                                 }
@@ -1605,21 +1608,24 @@ fun HomeScreen(
                                                         fontWeight = FontWeight.SemiBold
                                                     )
                                                 }
+                                                val forYouRowState = rememberLazyListState()
                                                 LazyRow(
+                                                    state = forYouRowState,
                                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     itemsIndexed(
                                                         visibleForYouState.items,
                                                         key = { _, it -> "foryou_${it.id}" }
-                                                    ) { _, item ->
+                                                    ) { idx, item ->
                                                         val isFav = visibleFavoriteItems.any { f -> f.id == item.id }
                                                         FalconPosterCard(
                                                             contentItem = item,
                                                             isFavorite = isFav,
                                                             onClick = { onContentItemSelected(item) },
                                                             onToggleFavorite = { onToggleFavorite(item) },
-                                                            onDismiss = { viewModel.dismissForYouItem(item) }
+                                                            onDismiss = { viewModel.dismissForYouItem(item) },
+                                                            modifier = Modifier.stackedDeckScrollEffect(forYouRowState, idx)
                                                         )
                                                     }
                                                 }
@@ -1657,14 +1663,16 @@ fun HomeScreen(
                                                         )
                                                     }
                                                 }
+                                                val categoryRowState = rememberLazyListState()
                                                 LazyRow(
+                                                    state = categoryRowState,
                                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                                 ) {
                                                     itemsIndexed(
                                                         catItems,
                                                         key = { idx, item -> "cat_${idx}_${item.detailUrl}_${item.title}" }
-                                                    ) { _, item ->
+                                                    ) { idx, item ->
                                                         val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
                                                         val isTv = item.category.lowercase().contains("tv") || item.category.lowercase().contains("canlı") || item.category.lowercase().contains("haber") || item.category.lowercase().contains("spor") || item.category.lowercase().contains("belgesel") || item.category.lowercase().contains("çocuk") || item.category.lowercase().contains("ulusal")
                                                         if (isTv) {
@@ -1673,7 +1681,9 @@ fun HomeScreen(
                                                                 isFavorite = isFav,
                                                                 onClick = { onContentItemSelected(item) },
                                                                 onToggleFavorite = { onToggleFavorite(item) },
-                                                                modifier = Modifier.width(130.dp)
+                                                                modifier = Modifier
+                                                                    .width(130.dp)
+                                                                    .stackedDeckScrollEffect(categoryRowState, idx)
                                                             )
                                                         } else {
                                                             FalconPosterCard(
@@ -1681,7 +1691,9 @@ fun HomeScreen(
                                                                 isFavorite = isFav,
                                                                 onClick = { onContentItemSelected(item) },
                                                                 onToggleFavorite = { onToggleFavorite(item) },
-                                                                modifier = Modifier.width(115.dp)
+                                                                modifier = Modifier
+                                                                    .width(115.dp)
+                                                                    .stackedDeckScrollEffect(categoryRowState, idx)
                                                             )
                                                         }
                                                     }

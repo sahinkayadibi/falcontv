@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -94,11 +95,14 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -118,6 +122,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.falcontv.R
@@ -140,6 +145,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.absoluteValue
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 
 /**
@@ -790,6 +796,16 @@ fun HeroMovieCarousel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(heroCardHeight)
+                    .graphicsLayer {
+                        val pageOffset = (
+                            (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                        ).absoluteValue
+                        val fraction = 1f - pageOffset.coerceIn(0f, 1f)
+                        val cardScale = lerp(0.90f, 1f, fraction)
+                        scaleX = cardScale
+                        scaleY = cardScale
+                        alpha = lerp(0.65f, 1f, fraction)
+                    }
                     .clip(cardShape)
                     .background(Color(0xFF141620))
                     .border(
@@ -810,20 +826,7 @@ fun HeroMovieCarousel(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Sol ve Alt Kenarları Erten Gradyan Scrim
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Black.copy(alpha = 0.90f),
-                                    0.45f to Color.Black.copy(alpha = 0.50f),
-                                    1.0f to Color.Transparent
-                                )
-                            )
-                        )
-                )
+                // Yalnızca alt kısımda (0.45f..1.0f) metin, logo ve butonların okunaklılığı için yumuşak dikey koyu degrade
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -831,9 +834,9 @@ fun HeroMovieCarousel(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
                                     0.0f to Color.Transparent,
-                                    0.40f to Color.Black.copy(alpha = 0.40f),
-                                    0.75f to Color(0xFF0E1016).copy(alpha = 0.85f),
-                                    1.0f to Color(0xFF0E0E10)
+                                    0.45f to Color.Transparent,
+                                    0.72f to Color(0xB3000000),
+                                    1.0f to Color(0xF20A0A0F)
                                 )
                             )
                         )
@@ -876,7 +879,7 @@ fun HeroMovieCarousel(
                         maxLines = 1,
                         softWrap = false
                     )
-                    // Ön kontur (içi tamamen şeffaf/boş, dış çizgisi net beyaz-gümüş konturlu)
+                    // Ön kontur (içi tamamen şeffaf/boş, dış çizgisi net beyaz-gümüş konturlu + yumuşak gölge)
                     Text(
                         text = "$rank",
                         fontSize = rankFontSize,
@@ -886,6 +889,11 @@ fun HeroMovieCarousel(
                             drawStyle = Stroke(
                                 width = strokeWidth,
                                 join = StrokeJoin.Round
+                            ),
+                            shadow = Shadow(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                offset = Offset(0f, 4f),
+                                blurRadius = 12f
                             )
                         ),
                         color = Color(0xFFE2E8F0),
@@ -1175,7 +1183,7 @@ fun HeroMovieCarousel(
                             .width(if (isSelected) 24.dp else 6.dp)
                             .clip(RoundedCornerShape(50))
                             .background(
-                                if (isSelected) Color(0xFFE05263)
+                                if (isSelected) Color(0xFF8B5CF6)
                                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                             )
                             .clickable {
@@ -1906,7 +1914,9 @@ fun HomeShowcaseFeed(
                             }
                         }
                     } else {
+                        val continueRowState = rememberLazyListState()
                         LazyRow(
+                            state = continueRowState,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -1918,31 +1928,35 @@ fun HomeShowcaseFeed(
                                     progress = progress,
                                     onClick = { onResumeWatchProgress(progress) },
                                     onRemove = { onRemoveContinueWatching(progress) },
-                                    modifier = if (idx == 0) {
-                                        Modifier
-                                            .focusRequester(continueFocusRequester)
-                                            .onFocusChanged { state ->
-                                                if (state.hasFocus) {
-                                                    lastFocusedRequester = continueFocusRequester
-                                                    onItemFocused(continueFocusRequester)
-                                                }
-                                            }
-                                            .then(
-                                                if (onMoveLeftToSideRail != null) {
-                                                    Modifier.onPreviewKeyEvent { ev ->
-                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                            onMoveLeftToSideRail()
-                                                        } else {
-                                                            false
+                                    modifier = Modifier
+                                        .stackedDeckScrollEffect(continueRowState, idx)
+                                        .then(
+                                            if (idx == 0) {
+                                                Modifier
+                                                    .focusRequester(continueFocusRequester)
+                                                    .onFocusChanged { state ->
+                                                        if (state.hasFocus) {
+                                                            lastFocusedRequester = continueFocusRequester
+                                                            onItemFocused(continueFocusRequester)
                                                         }
                                                     }
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                    } else {
-                                        Modifier
-                                    }
+                                                    .then(
+                                                        if (onMoveLeftToSideRail != null) {
+                                                            Modifier.onPreviewKeyEvent { ev ->
+                                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                    onMoveLeftToSideRail()
+                                                                } else {
+                                                                    false
+                                                                }
+                                                            }
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                 )
                             }
                         }
@@ -2113,32 +2127,35 @@ fun HomeShowcaseFeed(
                                         onClick = { onContentItemSelected(item) },
                                         onToggleFavorite = { onToggleFavorite(item) },
                                         onDismiss = { onDismissHomeItem(item) },
-                                        modifier = focusModifier.then(
-                                            if (idx == 0) {
-                                                Modifier
-                                                    .focusRequester(firstCardRequester)
-                                                    .onFocusChanged { state ->
-                                                        if (state.hasFocus) {
-                                                            lastFocusedRequester = firstCardRequester
-                                                            onItemFocused(firstCardRequester)
-                                                            activeShelfItemFlow.value = item
-                                                        }
-                                                    }
-                                                    .then(
-                                                        if (onMoveLeftToSideRail != null) {
-                                                            Modifier.onPreviewKeyEvent { ev ->
-                                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                    onMoveLeftToSideRail()
-                                                                } else {
-                                                                    false
-                                                                }
+                                        modifier = Modifier
+                                            .stackedDeckScrollEffect(rowListState, idx)
+                                            .then(focusModifier)
+                                            .then(
+                                                if (idx == 0) {
+                                                    Modifier
+                                                        .focusRequester(firstCardRequester)
+                                                        .onFocusChanged { state ->
+                                                            if (state.hasFocus) {
+                                                                lastFocusedRequester = firstCardRequester
+                                                                onItemFocused(firstCardRequester)
+                                                                activeShelfItemFlow.value = item
                                                             }
-                                                        } else {
-                                                            Modifier
                                                         }
-                                                    )
-                                            } else Modifier
-                                        )
+                                                        .then(
+                                                            if (onMoveLeftToSideRail != null) {
+                                                                Modifier.onPreviewKeyEvent { ev ->
+                                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                        onMoveLeftToSideRail()
+                                                                    } else {
+                                                                        false
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                Modifier
+                                                            }
+                                                        )
+                                                } else Modifier
+                                            )
                                     )
                                 } else {
                                     FalconPosterCard(
@@ -2149,6 +2166,7 @@ fun HomeShowcaseFeed(
                                         onDismiss = { onDismissHomeItem(item) },
                                         modifier = Modifier
                                             .width(115.dp)
+                                            .stackedDeckScrollEffect(rowListState, idx)
                                             .then(focusModifier)
                                             .then(
                                                 if (idx == 0) {
@@ -2276,25 +2294,29 @@ fun HomeShowcaseFeed(
                         channel = channel,
                         isFavorite = isFav,
                         onClick = { onPlayLiveTvChannel(channel) },
-                        modifier = if (idx == 0) {
-                            Modifier
-                                .focusRequester(liveTvFirstFocusRequester)
-                                .then(
-                                    if (onMoveLeftToSideRail != null) {
-                                        Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                onMoveLeftToSideRail()
+                        modifier = Modifier
+                            .stackedDeckScrollEffect(liveTvRowState, idx)
+                            .then(
+                                if (idx == 0) {
+                                    Modifier
+                                        .focusRequester(liveTvFirstFocusRequester)
+                                        .then(
+                                            if (onMoveLeftToSideRail != null) {
+                                                Modifier.onPreviewKeyEvent { ev ->
+                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                        onMoveLeftToSideRail()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
                                             } else {
-                                                false
+                                                Modifier
                                             }
-                                        }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                        } else {
-                            Modifier
-                        }
+                                        )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     )
                 }
             }
@@ -2379,7 +2401,9 @@ fun HomeShowcaseFeed(
             if (isHomePlatformLoading) {
                 HomeRowLoadingPlaceholder()
             } else if (homePlatformItems.isNotEmpty()) {
+                val platformItemsRowState = rememberLazyListState()
                 LazyRow(
+                    state = platformItemsRowState,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -2415,6 +2439,7 @@ fun HomeShowcaseFeed(
                             onToggleFavorite = { onToggleFavorite(item) },
                             modifier = Modifier
                                 .width(115.dp)
+                                .stackedDeckScrollEffect(platformItemsRowState, idx)
                                 .then(
                                     if (idx == 0) {
                                         Modifier
@@ -2456,7 +2481,9 @@ fun HomeShowcaseFeed(
                         .distinctBy { it.detailUrl.trim().lowercase().ifBlank { it.title } }
                         .take(16)
                 }
+                val providerRowState = rememberLazyListState()
                 LazyRow(
+                    state = providerRowState,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -2492,6 +2519,7 @@ fun HomeShowcaseFeed(
                             onToggleFavorite = { onToggleFavorite(item) },
                             modifier = Modifier
                                 .width(115.dp)
+                                .stackedDeckScrollEffect(providerRowState, idx)
                                 .then(
                                     if (idx == 0) {
                                         Modifier
@@ -3171,5 +3199,42 @@ private fun HomePlatformLogoChip(
                 )
             }
         }
+    }
+}
+
+/**
+ * Yatay içerik raflarındaki (LazyRow) kartlara hafif, GPU dostu "kart destesi" (stacked deck) kaydırma efekti uygular.
+ * Sol kenardan çıkmak üzere olan kartlar hafifçe küçülür (1.0f -> 0.88f), şeffaflaşır (1.0f -> 0.55f)
+ * ve hafifçe sağa/içeri kayarak üst üste binen bir kart destesi hissi verir.
+ * Sağdan ekrana giren ve ortada duran kartlar tam boyutunda (1.0f) ve tam canlılığında (alpha = 1.0f) kalır.
+ * Yalnızca graphicsLayer katmanında çalışır; tıklama alanı, D-Pad odak sırası ve odak büyüme animasyonunu etkilemez.
+ */
+internal fun Modifier.stackedDeckScrollEffect(
+    lazyListState: LazyListState,
+    itemIndex: Int
+): Modifier = this.graphicsLayer {
+    val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
+    var itemInfo: LazyListItemInfo? = null
+    for (i in 0 until visibleItems.size) {
+        val info = visibleItems[i]
+        if (info.index == itemIndex) {
+            itemInfo = info
+            break
+        }
+    }
+
+    if (itemInfo == null || itemInfo.offset >= 0) {
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 1f
+        translationX = 0f
+    } else {
+        val itemSize = itemInfo.size.toFloat().coerceAtLeast(1f)
+        val exitProgress = (-itemInfo.offset / itemSize).coerceIn(0f, 1f)
+        val scale = lerp(1.0f, 0.88f, exitProgress)
+        scaleX = scale
+        scaleY = scale
+        alpha = lerp(1.0f, 0.55f, exitProgress)
+        translationX = exitProgress * itemSize * 0.18f
     }
 }
