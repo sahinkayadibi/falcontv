@@ -13,6 +13,7 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DismissedItem
 import com.example.falcontv.data.model.DownloadedItem
+import com.example.falcontv.data.model.EpisodeTrackingHelper
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
@@ -22,6 +23,8 @@ import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
+import com.example.falcontv.data.model.TrackedSeriesRef
+import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
@@ -1797,6 +1800,120 @@ class MediaRepository(
 
     fun saveAppSettings(settings: AppSettings) {
         prefs.edit().putString("app_settings_v1", gson.toJson(settings)).apply()
+    }
+
+    // --- NEW EPISODE TRACKING & NOTIFICATIONS ---
+
+    private val episodeTrackingLock = Any()
+
+    fun getTrackedSeriesForEpisodeNotifications(): List<TrackedSeriesRef> {
+        return EpisodeTrackingHelper.buildTrackedSeriesList(
+            favorites = getFavoriteItems(),
+            continueWatching = getContinueWatchingItems(),
+            hiddenItems = getHiddenItems()
+        )
+    }
+
+    fun getLastKnownEpisodes(): Map<String, String> = synchronized(episodeTrackingLock) {
+        val json = prefs.getString("tracked_series_last_known_episodes_v1", null) ?: return emptyMap()
+        try {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            gson.fromJson<Map<String, String>>(json, type) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveLastKnownEpisode(seriesId: String, episodeKey: String) = synchronized(episodeTrackingLock) {
+        if (seriesId.isBlank() || episodeKey.isBlank()) return
+        val current = getLastKnownEpisodes().toMutableMap()
+        val existing = current[seriesId]
+        if (existing != null && !EpisodeTrackingHelper.isNewerEpisode(episodeKey, existing)) {
+            return
+        }
+        current[seriesId] = episodeKey
+        prefs.edit()
+            .putString("tracked_series_last_known_episodes_v1", gson.toJson(current))
+            .apply()
+    }
+
+    fun saveLastKnownEpisodes(map: Map<String, String>) = synchronized(episodeTrackingLock) {
+        prefs.edit()
+            .putString("tracked_series_last_known_episodes_v1", gson.toJson(map))
+            .apply()
+    }
+
+    fun getUnseenNewEpisodes(): List<UnseenNewEpisode> = synchronized(episodeTrackingLock) {
+        val json = prefs.getString("unseen_new_episodes_v1", null) ?: return emptyList()
+        try {
+            val type = object : TypeToken<List<UnseenNewEpisode>>() {}.type
+            (gson.fromJson<List<UnseenNewEpisode>>(json, type) ?: emptyList())
+                .sortedByDescending { it.detectedAt }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveUnseenNewEpisodes(items: List<UnseenNewEpisode>) = synchronized(episodeTrackingLock) {
+        prefs.edit()
+            .putString("unseen_new_episodes_v1", gson.toJson(items.take(20)))
+            .apply()
+    }
+
+    fun addUnseenNewEpisodes(newItems: List<UnseenNewEpisode>): List<UnseenNewEpisode> = synchronized(episodeTrackingLock) {
+        if (newItems.isEmpty()) return getUnseenNewEpisodes()
+        val merged = EpisodeTrackingHelper.mergeUnseenEpisodes(
+            existing = getUnseenNewEpisodes(),
+            newlyDetected = newItems
+        )
+        saveUnseenNewEpisodes(merged)
+        merged
+    }
+
+    fun markUnseenNewEpisodesSeen(seriesIds: Collection<String>? = null): List<UnseenNewEpisode> = synchronized(episodeTrackingLock) {
+        val remaining = if (seriesIds == null) {
+            emptyList()
+        } else {
+            val idSet = seriesIds.toSet()
+            getUnseenNewEpisodes().filterNot { it.seriesId in idSet }
+        }
+        saveUnseenNewEpisodes(remaining)
+        remaining
+    }
+
+    fun getNotifiedEpisodeKeys(): Map<String, String> = synchronized(episodeTrackingLock) {
+        val json = prefs.getString("notified_series_episodes_v1", null) ?: return emptyMap()
+        try {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            gson.fromJson<Map<String, String>>(json, type) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun markEpisodeNotified(seriesId: String, episodeKey: String) = synchronized(episodeTrackingLock) {
+        if (seriesId.isBlank() || episodeKey.isBlank()) return
+        val current = getNotifiedEpisodeKeys().toMutableMap()
+        current[seriesId] = episodeKey
+        prefs.edit()
+            .putString("notified_series_episodes_v1", gson.toJson(current))
+            .apply()
+    }
+
+    fun getLastEpisodeCheckAt(): Long {
+        return prefs.getLong("last_episode_check_at_v1", 0L)
+    }
+
+    fun saveLastEpisodeCheckAt(timestampMs: Long) {
+        prefs.edit().putLong("last_episode_check_at_v1", timestampMs).apply()
+    }
+
+    fun hasPromptedNotificationPermission(): Boolean {
+        return prefs.getBoolean("notification_permission_prompted_v1", false)
+    }
+
+    fun markNotificationPermissionPrompted() {
+        prefs.edit().putBoolean("notification_permission_prompted_v1", true).apply()
     }
 
     // --- PLATFORM ORDER PREFERENCE (PLATFORMLAR SIRALAMASI) ---

@@ -49,9 +49,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.falcontv.data.cast.FalconCastTvAdvertiser
 import com.example.falcontv.data.model.AppOrientationMode
+import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.player.WebPlayerScreen
@@ -79,15 +81,23 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var notificationUpdateTapCount by mutableIntStateOf(0)
+    private var pendingNotificationSeries by mutableStateOf<Pair<Long, Pair<String, ContentItem>>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         UpdateNotificationHelper.ensureNotificationChannel(this)
-        handleUpdateLaunchIntent(intent)
+        NewEpisodeNotificationHelper.ensureNotificationChannel(this)
+        handleLaunchIntent(intent)
         setContent {
             FalconTvApp(
-                notificationUpdateTapCount = notificationUpdateTapCount
+                notificationUpdateTapCount = notificationUpdateTapCount,
+                pendingNotificationSeries = pendingNotificationSeries,
+                onNotificationSeriesHandled = { handledToken ->
+                    if (pendingNotificationSeries?.first == handledToken) {
+                        pendingNotificationSeries = null
+                    }
+                }
             )
         }
     }
@@ -112,13 +122,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleUpdateLaunchIntent(intent)
+        handleLaunchIntent(intent)
     }
 
-    private fun handleUpdateLaunchIntent(intent: Intent?) {
+    private fun handleLaunchIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_CHECK, false) == true) {
             intent.removeExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_CHECK)
             notificationUpdateTapCount++
+        }
+        NewEpisodeNotificationHelper.consumeSeriesLaunchFromIntent(intent)?.let { launched ->
+            pendingNotificationSeries = System.nanoTime() to launched
         }
     }
 }
@@ -126,6 +139,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FalconTvApp(
     notificationUpdateTapCount: Int = 0,
+    pendingNotificationSeries: Pair<Long, Pair<String, ContentItem>>? = null,
+    onNotificationSeriesHandled: (Long) -> Unit = {},
     viewModel: MainViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -215,6 +230,17 @@ fun FalconTvApp(
         }
     }
 
+    LaunchedEffect(pendingNotificationSeries) {
+        val pending = pendingNotificationSeries ?: return@LaunchedEffect
+        val (token, seriesPayload) = pending
+        showSplashOverlay = false
+        viewModel.handleNotificationSeriesTap(
+            seriesId = seriesPayload.first,
+            contentItem = seriesPayload.second
+        )
+        onNotificationSeriesHandled(token)
+    }
+
     val isTvDevice = remember(context) { isTelevisionDevice(context) }
 
     // TV modunda yerel ağda NSD ("_falcontv._tcp.") + port 8989 HTTP Cast alıcısı yayınla
@@ -264,15 +290,16 @@ fun FalconTvApp(
 
     ForceHideImeOnPauseEffect()
 
-    LaunchedEffect(showSplashOverlay, appSettings.autoCheckUpdates, hasNotificationPermission, isTvDevice) {
+    LaunchedEffect(showSplashOverlay, hasNotificationPermission, isTvDevice) {
         if (!isTvDevice &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !showSplashOverlay &&
-            appSettings.autoCheckUpdates &&
             !hasNotificationPermission &&
-            !hasPromptedNotificationPermission
+            !hasPromptedNotificationPermission &&
+            !viewModel.hasPromptedNotificationPermission()
         ) {
             hasPromptedNotificationPermission = true
+            viewModel.markNotificationPermissionPrompted()
             runCatching {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -516,6 +543,7 @@ fun FalconTvApp(
             onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
             onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
             onClearError = { viewModel.clearStreamError() },
+            isSplashVisible = showSplashOverlay,
             viewModel = viewModel
         )
     }

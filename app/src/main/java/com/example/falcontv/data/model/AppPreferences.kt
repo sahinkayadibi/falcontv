@@ -512,3 +512,362 @@ object AccountHelper {
             }
     }
 }
+
+/**
+ * Lightweight descriptor of a TV series tracked for new episode notifications
+ * (derived from the user's Favorites and Continue Watching lists).
+ */
+data class TrackedSeriesRef(
+    val seriesId: String,
+    val title: String,
+    val detailUrl: String,
+    val posterUrl: String = "",
+    val category: String = "Dizi",
+    val providerName: String = "",
+    val year: String = ""
+)
+
+/**
+ * Comparable season/episode tuple used to detect strictly newer episodes without
+ * string-sorting pitfalls (e.g. S2 B10 > S2 B9).
+ */
+data class EpisodeNumberKey(
+    val season: Int,
+    val episode: Int
+) : Comparable<EpisodeNumberKey> {
+    val storageKey: String
+        get() = "S${season}E${episode}"
+
+    val displayLabel: String
+        get() = "S${season} B${episode}"
+
+    override fun compareTo(other: EpisodeNumberKey): Int {
+        val seasonCmp = season.compareTo(other.season)
+        return if (seasonCmp != 0) seasonCmp else episode.compareTo(other.episode)
+    }
+}
+
+/**
+ * Represents a newly aired/added episode that has not yet been acknowledged by the user
+ * in the in-app top notification strip.
+ */
+data class UnseenNewEpisode(
+    val seriesId: String,
+    val seriesTitle: String,
+    val detailUrl: String,
+    val posterUrl: String = "",
+    val category: String = "Dizi",
+    val providerName: String = "",
+    val year: String = "",
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val episodeKey: String,
+    val episodeLabel: String,
+    val episodeTitle: String = "",
+    val detectedAt: Long = System.currentTimeMillis()
+) {
+    fun toContentItem(): ContentItem = ContentItem(
+        id = seriesId,
+        title = seriesTitle,
+        posterUrl = posterUrl,
+        detailUrl = detailUrl,
+        category = category.ifBlank { "Dizi" },
+        providerName = providerName,
+        year = year
+    )
+}
+
+data class SeriesEpisodeEvaluation(
+    val seriesId: String,
+    val updatedLastKnownKey: String,
+    val isInitialBaseline: Boolean,
+    val unseenNewEpisode: UnseenNewEpisode?
+)
+
+object EpisodeTrackingHelper {
+    private val SEASON_EPISODE_PATTERNS = listOf(
+        Regex("""(?i)\bS(?:eason|ezon)?\s*(\d{1,3})\s*[.\-_:/ ]*\s*(?:E|B|Ep|Episode|B[öo]l[üu]m)\s*(\d{1,4})\b"""),
+        Regex("""(?i)\b(\d{1,3})\s*x\s*(\d{1,4})\b"""),
+        Regex("""(?i)(\d{1,3})\s*\.?\s*sezon\D{0,12}(\d{1,4})\s*\.?\s*b[öo]l[üu]m"""),
+        Regex("""(?i)season=(\d{1,3})[^0-9]*episode=(\d{1,4})"""),
+        Regex("""(?i)sezon[-_/ ]*(\d{1,3})[-_/ ]*bolum[-_/ ]*(\d{1,4})""")
+    )
+
+    private val EPISODE_ONLY_PATTERNS = listOf(
+        Regex("""(?i)(\d{1,4})\s*\.?\s*b[öo]l[üu]m"""),
+        Regex("""(?i)\bb[öo]l[üu]m\s*(\d{1,4})\b"""),
+        Regex("""(?i)\b(?:ep|episode)\.?\s*(\d{1,4})\b""")
+    )
+
+    private val ISO_DATE_REGEX = Regex("""^(\d{4}-\d{2}-\d{2})""")
+
+    fun canonicalSeriesId(detailUrl: String): String {
+        val trimmed = detailUrl.trim()
+        if (trimmed.isBlank()) return ""
+        return WatchProgressHelper.extractContentKey(trimmed)
+            .ifBlank { trimmed.lowercase(Locale.ROOT) }
+    }
+
+    fun isSeriesCandidate(item: ContentItem): Boolean {
+        val url = item.detailUrl.trim()
+        if (url.isBlank()) return false
+        val lowerUrl = url.lowercase(Locale.ROOT)
+        if (lowerUrl.startsWith("tmdb://tv/")) return true
+        if (lowerUrl.startsWith("tmdb://movie/")) return false
+        if (DiscoveryCatalogs.isDirectLiveOrStreamContentItem(item)) return false
+        if (lowerUrl.endsWith(".m3u8") || lowerUrl.endsWith(".mp4") || lowerUrl.contains(".m3u8?")) {
+            return false
+        }
+
+        val lowerCat = item.category.lowercase(Locale.ROOT)
+        if (lowerCat.contains("canlı") || lowerCat.contains("canli") ||
+            lowerCat.contains("live tv") || lowerCat.contains("iptv") || lowerCat.contains("m3u")
+        ) {
+            return false
+        }
+
+        val explicitSeriesSignal =
+            lowerCat.contains("dizi") ||
+                lowerCat.contains("series") ||
+                lowerCat.contains("anime") ||
+                lowerCat.contains("sezon") ||
+                lowerCat.contains("tv show") ||
+                lowerUrl.contains("/dizi") ||
+                lowerUrl.contains("/series") ||
+                lowerUrl.contains("/anime") ||
+                lowerUrl.contains("/season") ||
+                lowerUrl.contains("/bolum") ||
+                lowerUrl.startsWith("inatbox://series") ||
+                lowerUrl.startsWith("inatbox://tv")
+        if (explicitSeriesSignal) return true
+
+        val explicitMovieSignal =
+            lowerCat.contains("film") ||
+                lowerCat.contains("movie") ||
+                lowerCat.contains("sinema") ||
+                lowerUrl.contains("/film") ||
+                lowerUrl.contains("/movie") ||
+                lowerUrl.startsWith("inatbox://movie")
+        return !explicitMovieSignal
+    }
+
+    fun isSeriesProgress(progress: WatchProgress): Boolean {
+        val detailUrl = progress.contentDetailUrl.trim().ifBlank { progress.episodeUrl.trim() }
+        if (detailUrl.isBlank()) return false
+        val lowerUrl = detailUrl.lowercase(Locale.ROOT)
+        if (lowerUrl.startsWith("tmdb://movie/")) return false
+        if (lowerUrl.endsWith(".m3u8") || lowerUrl.endsWith(".mp4") || lowerUrl.contains(".m3u8?")) {
+            return false
+        }
+        return progress.isSeries ||
+            lowerUrl.startsWith("tmdb://tv/") ||
+            parseEpisodeKey(progress.episodeCode) != null ||
+            parseEpisodeKey(progress.episodeUrl) != null
+    }
+
+    fun buildTrackedSeriesList(
+        favorites: List<ContentItem>,
+        continueWatching: List<WatchProgress>,
+        hiddenItems: List<ContentItem> = emptyList()
+    ): List<TrackedSeriesRef> {
+        val byId = LinkedHashMap<String, TrackedSeriesRef>()
+
+        favorites.forEach { item ->
+            if (!isSeriesCandidate(item)) return@forEach
+            if (HiddenContentHelper.isHidden(item, hiddenItems)) return@forEach
+            val id = canonicalSeriesId(item.detailUrl)
+            if (id.isBlank()) return@forEach
+            if (!byId.containsKey(id)) {
+                byId[id] = TrackedSeriesRef(
+                    seriesId = id,
+                    title = item.title.trim().ifBlank { "Dizi" },
+                    detailUrl = item.detailUrl.trim(),
+                    posterUrl = item.posterUrl,
+                    category = item.category.ifBlank { "Dizi" },
+                    providerName = item.providerName,
+                    year = item.year
+                )
+            }
+        }
+
+        continueWatching.forEach { progress ->
+            if (!isSeriesProgress(progress)) return@forEach
+            if (HiddenContentHelper.isHiddenProgress(progress, hiddenItems)) return@forEach
+            val detailUrl = progress.contentDetailUrl.trim().ifBlank { progress.episodeUrl.trim() }
+            val id = canonicalSeriesId(detailUrl)
+            if (id.isBlank()) return@forEach
+            val existing = byId[id]
+            if (existing == null) {
+                byId[id] = TrackedSeriesRef(
+                    seriesId = id,
+                    title = progress.title.trim().ifBlank { "Dizi" },
+                    detailUrl = detailUrl,
+                    posterUrl = progress.posterUrl.ifBlank { progress.backdropUrl },
+                    category = progress.category.ifBlank { "Dizi" },
+                    providerName = if (detailUrl.startsWith("tmdb://", ignoreCase = true)) "TMDb" else "",
+                    year = progress.year
+                )
+            } else if (existing.posterUrl.isBlank() && progress.posterUrl.isNotBlank()) {
+                byId[id] = existing.copy(posterUrl = progress.posterUrl)
+            }
+        }
+
+        return byId.values.toList()
+    }
+
+    fun parseEpisodeKey(raw: String?): EpisodeNumberKey? {
+        if (raw.isNullOrBlank()) return null
+        val text = raw.trim()
+        for (pattern in SEASON_EPISODE_PATTERNS) {
+            val match = pattern.find(text) ?: continue
+            val season = match.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+            val episode = match.groupValues.getOrNull(2)?.toIntOrNull() ?: continue
+            if (season > 0 && episode > 0) {
+                return EpisodeNumberKey(season = season, episode = episode)
+            }
+        }
+        for (pattern in EPISODE_ONLY_PATTERNS) {
+            val match = pattern.find(text) ?: continue
+            val episode = match.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+            if (episode > 0) {
+                return EpisodeNumberKey(season = 1, episode = episode)
+            }
+        }
+        return null
+    }
+
+    fun extractLatestEpisode(episodes: List<Episode>): Pair<EpisodeNumberKey, Episode>? {
+        if (episodes.isEmpty()) return null
+        var bestKey: EpisodeNumberKey? = null
+        var bestEpisode: Episode? = null
+        episodes.forEach { ep ->
+            val key = parseEpisodeKey(ep.episodeCode)
+                ?: parseEpisodeKey(ep.url)
+                ?: parseEpisodeKey(ep.title)
+                ?: return@forEach
+            if (bestKey == null || key > bestKey!!) {
+                bestKey = key
+                bestEpisode = ep
+            }
+        }
+        val finalKey = bestKey ?: return null
+        val finalEpisode = bestEpisode ?: return null
+        return finalKey to finalEpisode
+    }
+
+    fun isAiredOnOrBefore(airDate: String?, todayIsoDate: String): Boolean {
+        val raw = airDate?.trim().orEmpty()
+        val match = ISO_DATE_REGEX.find(raw)?.groupValues?.getOrNull(1) ?: return false
+        if (todayIsoDate.length < 10) return true
+        return match <= todayIsoDate.take(10)
+    }
+
+    fun isNewerEpisode(candidateKey: String, lastKnownKey: String?): Boolean {
+        if (candidateKey.isBlank() || lastKnownKey.isNullOrBlank()) return false
+        val candidate = parseEpisodeKey(candidateKey)
+        val previous = parseEpisodeKey(lastKnownKey)
+        if (candidate != null && previous != null) {
+            return candidate > previous
+        }
+        return !candidateKey.equals(lastKnownKey, ignoreCase = true)
+    }
+
+    /**
+     * Evaluates a tracked series against its latest fetched episode:
+     * - If the series has no saved baseline yet, records [latestKey] as the initial baseline
+     *   WITHOUT producing an unseen notification (prevents false alerts for older episodes).
+     * - If [latestKey] is strictly newer than the saved baseline, advances the baseline and
+     *   produces an [UnseenNewEpisode].
+     */
+    fun evaluateSeriesEpisodeUpdate(
+        tracked: TrackedSeriesRef,
+        latestKey: EpisodeNumberKey,
+        latestEpisodeTitle: String = "",
+        lastKnownMap: Map<String, String>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): SeriesEpisodeEvaluation {
+        val previousKey = lastKnownMap[tracked.seriesId]
+        if (previousKey.isNullOrBlank()) {
+            return SeriesEpisodeEvaluation(
+                seriesId = tracked.seriesId,
+                updatedLastKnownKey = latestKey.storageKey,
+                isInitialBaseline = true,
+                unseenNewEpisode = null
+            )
+        }
+
+        if (!isNewerEpisode(latestKey.storageKey, previousKey)) {
+            return SeriesEpisodeEvaluation(
+                seriesId = tracked.seriesId,
+                updatedLastKnownKey = previousKey,
+                isInitialBaseline = false,
+                unseenNewEpisode = null
+            )
+        }
+
+        val unseen = UnseenNewEpisode(
+            seriesId = tracked.seriesId,
+            seriesTitle = tracked.title,
+            detailUrl = tracked.detailUrl,
+            posterUrl = tracked.posterUrl,
+            category = tracked.category.ifBlank { "Dizi" },
+            providerName = tracked.providerName,
+            year = tracked.year,
+            seasonNumber = latestKey.season,
+            episodeNumber = latestKey.episode,
+            episodeKey = latestKey.storageKey,
+            episodeLabel = latestKey.displayLabel,
+            episodeTitle = latestEpisodeTitle.trim(),
+            detectedAt = nowMillis
+        )
+        return SeriesEpisodeEvaluation(
+            seriesId = tracked.seriesId,
+            updatedLastKnownKey = latestKey.storageKey,
+            isInitialBaseline = false,
+            unseenNewEpisode = unseen
+        )
+    }
+
+    fun mergeUnseenEpisodes(
+        existing: List<UnseenNewEpisode>,
+        newlyDetected: List<UnseenNewEpisode>,
+        maxItems: Int = 20
+    ): List<UnseenNewEpisode> {
+        if (existing.isEmpty() && newlyDetected.isEmpty()) return emptyList()
+        val bySeries = LinkedHashMap<String, UnseenNewEpisode>()
+        (existing + newlyDetected).forEach { entry ->
+            val current = bySeries[entry.seriesId]
+            if (current == null) {
+                bySeries[entry.seriesId] = entry
+            } else {
+                val currentKey = parseEpisodeKey(current.episodeKey)
+                val incomingKey = parseEpisodeKey(entry.episodeKey)
+                val incomingWins = when {
+                    incomingKey != null && currentKey != null ->
+                        incomingKey > currentKey ||
+                            (incomingKey == currentKey && entry.detectedAt >= current.detectedAt)
+                    else -> entry.detectedAt >= current.detectedAt
+                }
+                if (incomingWins) {
+                    bySeries[entry.seriesId] = entry
+                }
+            }
+        }
+        return bySeries.values
+            .sortedByDescending { it.detectedAt }
+            .take(maxItems)
+    }
+
+    fun formatBannerPrimaryText(lead: UnseenNewEpisode): String {
+        return "Yeni Bölüm: ${lead.seriesTitle} • ${lead.episodeLabel}"
+    }
+
+    fun formatBannerMoreBadge(totalCount: Int): String? {
+        val extra = totalCount - 1
+        return if (extra > 0) "+$extra dizi daha" else null
+    }
+
+    fun formatPhoneNotificationBody(episode: UnseenNewEpisode): String {
+        return "${episode.seriesTitle} - ${episode.episodeLabel} yayında!"
+    }
+}

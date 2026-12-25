@@ -160,7 +160,9 @@ fun FalconTopHeaderBar(
     onSearchBarFocusChanged: (Boolean) -> Unit = {},
     onSearchSubmitted: (String) -> Unit = {},
     onMoveDownToContent: (() -> Boolean)? = null,
-    onMoveLeftToSideRail: (() -> Boolean)? = null
+    onMoveLeftToSideRail: (() -> Boolean)? = null,
+    onMoveUpToNotificationBanner: (() -> Boolean)? = null,
+    applyStatusBarPadding: Boolean = true
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -225,7 +227,7 @@ fun FalconTopHeaderBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 12.dp, vertical = 6.dp)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -276,6 +278,9 @@ fun FalconTopHeaderBar(
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type == KeyEventType.KeyDown) {
                                             when (keyEvent.key) {
+                                                Key.DirectionUp -> {
+                                                    onMoveUpToNotificationBanner?.invoke() ?: false
+                                                }
                                                 Key.DirectionDown -> {
                                                     onMoveDownToContent?.invoke() ?: focusManager.moveFocus(FocusDirection.Down)
                                                 }
@@ -466,8 +471,12 @@ fun FalconTopHeaderBar(
                     )
                     .onFocusChanged { isMyListFocused = it.isFocused }
                     .onPreviewKeyEvent { keyEvent ->
-                        if (isTv && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
-                            onMoveDownToContent?.invoke() ?: false
+                        if (isTv && keyEvent.type == KeyEventType.KeyDown) {
+                            when (keyEvent.key) {
+                                Key.DirectionUp -> onMoveUpToNotificationBanner?.invoke() ?: false
+                                Key.DirectionDown -> onMoveDownToContent?.invoke() ?: false
+                                else -> false
+                            }
                         } else {
                             false
                         }

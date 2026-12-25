@@ -3,15 +3,22 @@ package com.example.falcontv.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -32,6 +39,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -58,6 +66,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
@@ -126,11 +135,13 @@ import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.DownloadedItem
+import com.example.falcontv.data.model.EpisodeTrackingHelper
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.HomeCategoryRowState
 import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
@@ -159,7 +170,8 @@ fun HomeScreen(
     onToggleFavorite: (ContentItem) -> Unit,
     onResumeWatchProgress: (WatchProgress) -> Unit = {},
     onRemoveContinueWatching: (WatchProgress) -> Unit = {},
-    onClearError: () -> Unit
+    onClearError: () -> Unit,
+    isSplashVisible: Boolean = false
 ) {
     val strings = LocalFalconStrings.current
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -208,6 +220,7 @@ fun HomeScreen(
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
     val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
+    val unseenNewEpisodes by viewModel.unseenNewEpisodes.collectAsState()
 
     val visibleSavedItems = remember(savedItems, hiddenItems) {
         HiddenContentHelper.filterVisibleItems(savedItems, hiddenItems)
@@ -294,6 +307,7 @@ fun HomeScreen(
     val useSideRail = isTv || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val focusManager = LocalFocusManager.current
     val topBarFocusRequester = remember { FocusRequester() }
+    val newEpisodeBannerFocusRequester = remember { FocusRequester() }
     val sideRailActiveFocusRequester = remember { FocusRequester() }
     val activeContentFocusRequester = remember { FocusRequester() }
     val myListCategoryFocusRequester = remember { FocusRequester() }
@@ -304,6 +318,28 @@ fun HomeScreen(
     var isHistoryBarFocused by remember { mutableStateOf(false) }
     var searchHistoryPinnedOnTouch by remember { mutableStateOf(false) }
     var lastFocusedContentRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var displayedNewEpisodeBannerItems by remember { mutableStateOf<List<UnseenNewEpisode>>(emptyList()) }
+    var isNewEpisodeBannerVisible by remember { mutableStateOf(false) }
+    var isNewEpisodeBannerFocused by remember { mutableStateOf(false) }
+
+    val unseenNewEpisodeBatchKey = remember(unseenNewEpisodes) {
+        unseenNewEpisodes.joinToString("|") { "${it.seriesId}:${it.episodeKey}" }
+    }
+
+    LaunchedEffect(unseenNewEpisodeBatchKey, isSplashVisible) {
+        if (!isSplashVisible && unseenNewEpisodes.isNotEmpty()) {
+            val snapshot = unseenNewEpisodes
+            displayedNewEpisodeBannerItems = snapshot
+            isNewEpisodeBannerVisible = true
+            delay(6_000L)
+            val wasFocused = isNewEpisodeBannerFocused
+            isNewEpisodeBannerVisible = false
+            if (wasFocused) {
+                topBarFocusRequester.safeRequestFocus()
+            }
+            viewModel.markUnseenNewEpisodesSeen(snapshot.map { it.seriesId })
+        }
+    }
     var restoreTabContentFocusTop by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var restoreTabContentFocus by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var tabSelectFocusRequestId by remember { mutableIntStateOf(0) }
@@ -422,46 +458,81 @@ fun HomeScreen(
                 activeBottomTab == BottomNavTab.SETTINGS -> "Ayarlarda ara..."
                 else -> strings.searchPlaceholder
             }
-            FalconTopHeaderBar(
-                searchQuery = searchQuery,
-                searchPlaceholder = searchPlaceholder,
-                isMyListActive = isMyListView,
-                savedCount = savedItems.size,
-                onSearchQueryChanged = onSearchQueryChanged,
-                onToggleMyList = {
-                    searchHistoryPinnedOnTouch = false
-                    if (isMyListView) {
-                        viewModel.selectBottomTab(BottomNavTab.HOME)
-                        tabSelectFocusRequestId++
-                    } else {
-                        viewModel.openMyListSection(MyListSection.SAVED)
-                        tabSelectFocusRequestId++
-                    }
-                },
-                topBarFocusRequester = topBarFocusRequester,
-                onSearchBarFocusChanged = { focused ->
-                    isSearchBarFocused = focused
-                    if (!isTv && focused) {
-                        searchHistoryPinnedOnTouch = true
-                    }
-                },
-                onSearchSubmitted = { submitted ->
-                    viewModel.commitSearchToHistory(submitted)
-                    searchHistoryPinnedOnTouch = false
-                },
-                onMoveDownToContent = {
-                    if (showSearchHistoryStrip && searchHistoryFirstFocusRequester.safeRequestFocus()) {
-                        true
-                    } else {
-                        focusTopContent()
-                    }
-                },
-                onMoveLeftToSideRail = if (useSideRail) {
-                    { sideRailActiveFocusRequester.safeRequestFocus() }
-                } else {
-                    null
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
+                    FalconNewEpisodeTopBanner(
+                        visible = isNewEpisodeBannerVisible && displayedNewEpisodeBannerItems.isNotEmpty(),
+                        episodes = displayedNewEpisodeBannerItems,
+                        isTv = isTv,
+                        bannerFocusRequester = newEpisodeBannerFocusRequester,
+                        onFocusChanged = { focused -> isNewEpisodeBannerFocused = focused },
+                        onBannerClick = { leadEpisode ->
+                            isNewEpisodeBannerVisible = false
+                            isNewEpisodeBannerFocused = false
+                            viewModel.openUnseenNewEpisodeDetail(leadEpisode)
+                        },
+                        onMoveDownToSearchBar = { topBarFocusRequester.safeRequestFocus() },
+                        onMoveLeftToSideRail = if (useSideRail) {
+                            { sideRailActiveFocusRequester.safeRequestFocus() }
+                        } else {
+                            null
+                        }
+                    )
+                    FalconTopHeaderBar(
+                        searchQuery = searchQuery,
+                        searchPlaceholder = searchPlaceholder,
+                        isMyListActive = isMyListView,
+                        savedCount = savedItems.size,
+                        onSearchQueryChanged = onSearchQueryChanged,
+                        onToggleMyList = {
+                            searchHistoryPinnedOnTouch = false
+                            if (isMyListView) {
+                                viewModel.selectBottomTab(BottomNavTab.HOME)
+                                tabSelectFocusRequestId++
+                            } else {
+                                viewModel.openMyListSection(MyListSection.SAVED)
+                                tabSelectFocusRequestId++
+                            }
+                        },
+                        topBarFocusRequester = topBarFocusRequester,
+                        onSearchBarFocusChanged = { focused ->
+                            isSearchBarFocused = focused
+                            if (!isTv && focused) {
+                                searchHistoryPinnedOnTouch = true
+                            }
+                        },
+                        onSearchSubmitted = { submitted ->
+                            viewModel.commitSearchToHistory(submitted)
+                            searchHistoryPinnedOnTouch = false
+                        },
+                        onMoveDownToContent = {
+                            if (showSearchHistoryStrip && searchHistoryFirstFocusRequester.safeRequestFocus()) {
+                                true
+                            } else {
+                                focusTopContent()
+                            }
+                        },
+                        onMoveLeftToSideRail = if (useSideRail) {
+                            { sideRailActiveFocusRequester.safeRequestFocus() }
+                        } else {
+                            null
+                        },
+                        onMoveUpToNotificationBanner = if (isNewEpisodeBannerVisible && displayedNewEpisodeBannerItems.isNotEmpty()) {
+                            { newEpisodeBannerFocusRequester.safeRequestFocus() }
+                        } else {
+                            null
+                        },
+                        applyStatusBarPadding = false
+                    )
                 }
-            )
+            }
         },
         bottomBar = {
             if (!useSideRail) {
@@ -2486,6 +2557,199 @@ fun FalconSideRail(
             focusRequester = if (isSettingsSelected) activeTabFocusRequester else null,
             onClick = { onTabSelected(BottomNavTab.SETTINGS) }
         )
+    }
+}
+
+/**
+ * Arama kutusunun hemen üstünde (en tepede) görünen, Falcon TV mor vurgu renginde (#8B5CF6)
+ * nefes alan çerçeveli koyu buzlu cam yeni bölüm bildirim şeridi.
+ * Açılışta D-Pad odağını asla çalmaz; görünürken tıklanırsa veya TV'de odaklanıp OK basılırsa
+ * doğrudan ilgili dizinin detay ekranını açar.
+ */
+@Composable
+private fun FalconNewEpisodeTopBanner(
+    visible: Boolean,
+    episodes: List<UnseenNewEpisode>,
+    isTv: Boolean,
+    bannerFocusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
+    onBannerClick: (UnseenNewEpisode) -> Unit,
+    onMoveDownToSearchBar: () -> Boolean,
+    onMoveLeftToSideRail: (() -> Boolean)? = null
+) {
+    val lead = episodes.firstOrNull()
+    val extraBadge = EpisodeTrackingHelper.formatBannerMoreBadge(episodes.size)
+
+    AnimatedVisibility(
+        visible = visible && lead != null,
+        enter = slideInVertically(
+            initialOffsetY = { fullHeight -> -fullHeight },
+            animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = 280)),
+        exit = shrinkVertically(
+            shrinkTowards = Alignment.Top,
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 220))
+    ) {
+        if (lead != null) {
+            val accentPurple = Color(0xFF8B5CF6)
+            val pulseTransition = rememberInfiniteTransition(label = "newEpisodeBannerPulse")
+            val borderPulseAlpha by pulseTransition.animateFloat(
+                initialValue = 0.36f,
+                targetValue = 0.98f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1_150, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "borderPulseAlpha"
+            )
+            val iconGlowAlpha by pulseTransition.animateFloat(
+                initialValue = 0.45f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "iconGlowAlpha"
+            )
+            val iconPulseScale by pulseTransition.animateFloat(
+                initialValue = 0.94f,
+                targetValue = 1.10f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "iconPulseScale"
+            )
+
+            var isFocused by remember { mutableStateOf(false) }
+            val bannerShape = RoundedCornerShape(14.dp)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 12.dp, vertical = 2.dp)
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 2.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .scale(if (isFocused) 1.015f else 1f)
+                        .clip(bannerShape)
+                        .focusRequester(bannerFocusRequester)
+                        .onFocusChanged { state ->
+                            isFocused = state.isFocused
+                            onFocusChanged(state.isFocused)
+                        }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                when (keyEvent.key) {
+                                    Key.DirectionDown -> onMoveDownToSearchBar()
+                                    Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                        .clickable { onBannerClick(lead) },
+                    shape = bannerShape,
+                    color = Color.Transparent,
+                    border = BorderStroke(
+                        width = if (isFocused) 2.2.dp else 1.4.dp,
+                        color = if (isFocused) Color.White else accentPurple.copy(alpha = borderPulseAlpha)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color(0xEB151226),
+                                        Color(0xE622173B),
+                                        Color(0xEB131222)
+                                    )
+                                )
+                            )
+                            .drawBehind {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            accentPurple.copy(alpha = 0.16f * borderPulseAlpha),
+                                            Color.Transparent,
+                                            accentPurple.copy(alpha = 0.12f * borderPulseAlpha)
+                                        )
+                                    )
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .scale(iconPulseScale)
+                                .clip(CircleShape)
+                                .background(accentPurple.copy(alpha = 0.24f * iconGlowAlpha))
+                                .border(
+                                    width = 1.dp,
+                                    color = accentPurple.copy(alpha = 0.72f * iconGlowAlpha),
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = "Yeni bölüm bildirimi",
+                                tint = Color(0xFFE9D5FF).copy(alpha = iconGlowAlpha),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        Text(
+                            text = "✨ ${EpisodeTrackingHelper.formatBannerPrimaryText(lead)}",
+                            color = Color(0xFFF5F3FF),
+                            fontSize = if (isTv) 14.sp else 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        if (extraBadge != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(accentPurple.copy(alpha = 0.28f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = accentPurple.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = extraBadge,
+                                    color = Color(0xFFE9D5FF),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = Color(0xFFC4B5FD),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

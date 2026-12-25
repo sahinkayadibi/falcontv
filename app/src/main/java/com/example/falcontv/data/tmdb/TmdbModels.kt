@@ -179,7 +179,8 @@ data class TmdbTvDetail(
     @SerializedName("videos") val videos: TmdbVideos? = null,
     @SerializedName("images") val images: TmdbImages? = null,
     @SerializedName("seasons") val seasons: List<TmdbTvSeasonSummary>? = null,
-    @SerializedName("original_language") val originalLanguage: String? = null
+    @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("last_episode_to_air") val lastEpisodeToAir: TmdbLastEpisodeToAir? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -199,6 +200,14 @@ data class TmdbTvDetail(
     val bestLogoUrl: String?
         get() = images?.bestLogoUrl
 }
+
+data class TmdbLastEpisodeToAir(
+    @SerializedName("id") val id: Int = 0,
+    @SerializedName("name") val name: String? = null,
+    @SerializedName("episode_number") val episodeNumber: Int = 0,
+    @SerializedName("season_number") val seasonNumber: Int = 0,
+    @SerializedName("air_date") val airDate: String? = null
+)
 
 data class TmdbTvSeasonSummary(
     @SerializedName("season_number") val seasonNumber: Int,

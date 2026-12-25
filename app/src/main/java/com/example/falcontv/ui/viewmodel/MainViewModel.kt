@@ -47,7 +47,13 @@ import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.EpisodeTrackingHelper
+import com.example.falcontv.data.model.TrackedSeriesRef
+import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.notification.NewEpisodeChecker
+import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
+import com.example.falcontv.data.notification.NewEpisodeWorkScheduler
 import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.recommendation.HomeCategoryLoader
 import com.example.falcontv.data.recommendation.RecommendationEngine
@@ -136,6 +142,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = MediaRepository(application)
     private val tmdbClient = TmdbClient("b449f32abc0c4d9b7178470eb59fd20e")
     private val externalSubtitleClient = ExternalSubtitleClient()
+    private val newEpisodeChecker by lazy { NewEpisodeChecker(application, repository, tmdbClient) }
+    private val baselineCheckedSeriesIds = ConcurrentHashMap.newKeySet<String>()
+    private var startupEpisodeCheckJob: Job? = null
+
+    private val _unseenNewEpisodes = MutableStateFlow<List<UnseenNewEpisode>>(emptyList())
+    val unseenNewEpisodes: StateFlow<List<UnseenNewEpisode>> = _unseenNewEpisodes.asStateFlow()
 
     private val _savedRepositories = MutableStateFlow<List<SavedRepo>>(emptyList())
     val savedRepositories: StateFlow<List<SavedRepo>> = _savedRepositories.asStateFlow()
@@ -503,12 +515,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadHomeShowcaseData()
         UpdateWorkScheduler.syncSchedule(getApplication(), _appSettings.value.autoCheckUpdates)
         scheduleSilentStartupUpdateCheck()
+        refreshUnseenNewEpisodes()
+        NewEpisodeWorkScheduler.syncSchedule(getApplication())
+        scheduleLightweightStartupEpisodeCheck()
     }
 
     fun onAppResumed() {
         syncManager.start()
         syncManager.refreshLocalAddressLabel()
         syncManager.checkCloudUpdatesIfDueAsync(minIntervalMs = 2_000L)
+        refreshUnseenNewEpisodes()
         if (_userAccount.value.isSignedIn && _userAccount.value.syncChannelId.isNotBlank()) {
             syncManager.scheduleDebouncedAutoSync(delayMs = 800L)
         }
@@ -639,6 +655,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeWatchProgressMeta = updated
         repository.saveWatchProgress(updated)
         refreshWatchProgress()
+        recordSeriesBaselineFromProgressIfNeeded(updated)
         syncManager.scheduleDebouncedAutoSync(delayMs = 15_000L)
     }
 
@@ -936,6 +953,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshFavorites()
         invalidatePersonalizedHomeCategories()
         syncManager.scheduleDebouncedAutoSync()
+        if (isNowFavorite) {
+            recordSeriesBaselineFromItemIfNeeded(item)
+        }
 
         // If this is a Live TV / M3U channel, immediately pin it to the top (or restore its normal spot on un-favorite)
         val itemFavKey = DiscoveryCatalogs.liveTvFavoriteKey(item.detailUrl)
@@ -1315,6 +1335,119 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 checkForAppUpdates(manual = true)
             }
         }
+    }
+
+    // --- NEW EPISODE TRACKING & IN-APP / PHONE NOTIFICATIONS ---
+
+    fun refreshUnseenNewEpisodes() {
+        _unseenNewEpisodes.value = repository.getUnseenNewEpisodes()
+    }
+
+    fun markUnseenNewEpisodesSeen(seriesIds: Collection<String>? = null) {
+        val idsToCancel = seriesIds ?: _unseenNewEpisodes.value.map { it.seriesId }
+        val remaining = repository.markUnseenNewEpisodesSeen(seriesIds)
+        _unseenNewEpisodes.value = remaining
+        idsToCancel.forEach { id ->
+            NewEpisodeNotificationHelper.cancelSeriesNotification(getApplication(), id)
+        }
+    }
+
+    fun openUnseenNewEpisodeDetail(episode: UnseenNewEpisode) {
+        markUnseenNewEpisodesSeen(null)
+        openContentDetail(episode.toContentItem())
+    }
+
+    fun handleNotificationSeriesTap(seriesId: String, contentItem: ContentItem) {
+        if (seriesId.isNotBlank()) {
+            markUnseenNewEpisodesSeen(listOf(seriesId))
+            NewEpisodeNotificationHelper.cancelSeriesNotification(getApplication(), seriesId)
+        }
+        openContentDetail(contentItem)
+    }
+
+    fun hasPromptedNotificationPermission(): Boolean = repository.hasPromptedNotificationPermission()
+
+    fun markNotificationPermissionPrompted() {
+        repository.markNotificationPermissionPrompted()
+    }
+
+    private fun scheduleLightweightStartupEpisodeCheck() {
+        if (startupEpisodeCheckJob?.isActive == true) return
+        startupEpisodeCheckJob = viewModelScope.launch {
+            delay(3_200L)
+            val now = System.currentTimeMillis()
+            val lastChecked = repository.getLastEpisodeCheckAt()
+            if (lastChecked > 0L && (now - lastChecked) < 10L * 60_000L) {
+                refreshUnseenNewEpisodes()
+                return@launch
+            }
+            runCatching {
+                val result = newEpisodeChecker.checkTrackedSeries(maxSeriesToCheck = 15)
+                _unseenNewEpisodes.value = result.allUnseen
+            }
+        }
+    }
+
+    private fun recordSeriesBaselineFromItemIfNeeded(item: ContentItem) {
+        if (!EpisodeTrackingHelper.isSeriesCandidate(item)) return
+        val seriesId = EpisodeTrackingHelper.canonicalSeriesId(item.detailUrl)
+        if (seriesId.isBlank()) return
+        if (!baselineCheckedSeriesIds.add(seriesId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                newEpisodeChecker.recordInitialBaselineIfMissing(
+                    TrackedSeriesRef(
+                        seriesId = seriesId,
+                        title = item.title,
+                        detailUrl = item.detailUrl,
+                        posterUrl = item.posterUrl,
+                        category = item.category.ifBlank { "Dizi" },
+                        providerName = item.providerName,
+                        year = item.year
+                    )
+                )
+            }
+        }
+    }
+
+    private fun recordSeriesBaselineFromProgressIfNeeded(progress: WatchProgress) {
+        if (!EpisodeTrackingHelper.isSeriesProgress(progress)) return
+        val detailUrl = progress.contentDetailUrl.trim().ifBlank { progress.episodeUrl.trim() }
+        val seriesId = EpisodeTrackingHelper.canonicalSeriesId(detailUrl)
+        if (seriesId.isBlank()) return
+        if (!baselineCheckedSeriesIds.add(seriesId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                newEpisodeChecker.recordInitialBaselineIfMissing(
+                    TrackedSeriesRef(
+                        seriesId = seriesId,
+                        title = progress.title,
+                        detailUrl = detailUrl,
+                        posterUrl = progress.posterUrl.ifBlank { progress.backdropUrl },
+                        category = progress.category.ifBlank { "Dizi" },
+                        providerName = if (detailUrl.startsWith("tmdb://", ignoreCase = true)) "TMDb" else "",
+                        year = progress.year
+                    )
+                )
+            }
+        }
+    }
+
+    private fun syncSeriesEpisodeBaselineOnDetailOpened(
+        detailUrl: String,
+        latestAiredKey: String? = null,
+        episodes: List<Episode> = emptyList()
+    ) {
+        val seriesId = EpisodeTrackingHelper.canonicalSeriesId(detailUrl)
+        if (seriesId.isBlank()) return
+        if (_unseenNewEpisodes.value.any { it.seriesId == seriesId }) {
+            markUnseenNewEpisodesSeen(listOf(seriesId))
+        }
+        val keyToRecord = latestAiredKey?.takeIf { it.isNotBlank() }
+            ?: EpisodeTrackingHelper.extractLatestEpisode(episodes)?.first?.storageKey
+            ?: return
+        baselineCheckedSeriesIds.add(seriesId)
+        repository.saveLastKnownEpisode(seriesId, keyToRecord)
     }
 
     fun checkForAppUpdates(manual: Boolean = true) {
@@ -3424,12 +3557,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var trailerUrl = ""
                 var tvEpisodes = emptyList<Episode>()
                 var logoUrl: String? = null
+                var tmdbLastAiredKey: String? = null
 
                 if (tmdbId > 0) {
                     if (isTv) {
                         tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
                             title = tv.name
                             originalTitle = tv.originalName.orEmpty()
+                            val todayIso = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
+                            tmdbLastAiredKey = tv.lastEpisodeToAir
+                                ?.takeIf { ep ->
+                                    ep.seasonNumber > 0 && ep.episodeNumber > 0 &&
+                                        (ep.airDate.isNullOrBlank() || EpisodeTrackingHelper.isAiredOnOrBefore(ep.airDate, todayIso))
+                                }
+                                ?.let { "S${it.seasonNumber}E${it.episodeNumber}" }
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
                             logoUrl = tv.bestLogoUrl
                             val orderedSeasons = tv.seasons.orEmpty()
@@ -3535,6 +3676,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     similarItems = similarFromCatalog
                 )
                 _isLoadingDetail.value = false
+                if (isTv) {
+                    syncSeriesEpisodeBaselineOnDetailOpened(
+                        detailUrl = contentItem.detailUrl,
+                        latestAiredKey = tmdbLastAiredKey,
+                        episodes = if (tmdbLastAiredKey == null) episodes else emptyList()
+                    )
+                }
 
                 // Pre-resolve HDFilmCehennemi (+ Dizibox for TV series) in parallel while the user
                 // views the details so playback starts quickly and both sources are ready in-player.
@@ -3673,6 +3821,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     similarItems = if (finalDetail.similarItems.isEmpty()) similarFromCatalog else finalDetail.similarItems
                 )
                 _isLoadingDetail.value = false
+                if (detectedIsSeries && finalDetail.episodes.isNotEmpty()) {
+                    syncSeriesEpisodeBaselineOnDetailOpened(
+                        detailUrl = contentItem.detailUrl,
+                        episodes = finalDetail.episodes
+                    )
+                }
 
                 // Pre-extract direct movie or target series episode in background while user views detail screen
                 val targetPreExtractUrl = if (!detectedIsSeries && finalDetail.episodes.size == 1) {
