@@ -178,15 +178,7 @@ fun ContentDetailScreen(
     var previousRequestedOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
 
     val youtubeId = remember(detail.trailerUrl) {
-        if (detail.trailerUrl.contains("embed/")) {
-            detail.trailerUrl.substringAfter("embed/").substringBefore("?")
-        } else if (detail.trailerUrl.contains("v=")) {
-            detail.trailerUrl.substringAfter("v=").substringBefore("&")
-        } else if (detail.trailerUrl.contains("youtu.be/")) {
-            detail.trailerUrl.substringAfter("youtu.be/").substringBefore("?")
-        } else {
-            detail.trailerUrl.substringAfterLast("/")
-        }
+        extractYouTubeId(detail.trailerUrl)
     }
 
     LaunchedEffect(showTrailerControls) {
@@ -226,127 +218,154 @@ fun ContentDetailScreen(
                     .background(Color.Black)
                     .clickable { showTrailerControls = !showTrailerControls }
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(ctx).apply {
-                            val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
-                                .controls(0)
-                                .rel(0)
-                                .ivLoadPolicy(3)
-                                .build()
+                if (youtubeId == null) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Fragman bulunamadı",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                } else {
+                    var isInitialized by remember { mutableStateOf(false) }
 
-                            val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
-                                override fun onReady(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer) {
-                                    youtubePlayerInstance = youTubePlayer
-                                    youTubePlayer.loadVideo(youtubeId, 0f)
+                    AndroidView(
+                        factory = { ctx ->
+                            com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(ctx).apply {
+                                enableAutomaticInitialization = false
+                                if (!isInitialized) {
+                                    isInitialized = true
+                                    val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
+                                        .controls(0)
+                                        .rel(0)
+                                        .ivLoadPolicy(3)
+                                        .build()
+
+                                    val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
+                                        override fun onReady(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer) {
+                                            youtubePlayerInstance = youTubePlayer
+                                            youTubePlayer.loadVideo(youtubeId, 0f)
+                                        }
+                                        override fun onStateChange(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState) {
+                                            isTrailerPlaying = state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING
+                                        }
+                                        override fun onCurrentSecond(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, second: Float) {
+                                            trailerCurrentTime = second
+                                        }
+                                        override fun onVideoDuration(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, duration: Float) {
+                                            trailerTotalDuration = duration
+                                        }
+                                    }
+                                    initialize(listener, options)
                                 }
-                                override fun onStateChange(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState) {
-                                    isTrailerPlaying = state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING
-                                }
-                                override fun onCurrentSecond(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, second: Float) {
-                                    trailerCurrentTime = second
-                                }
-                                override fun onVideoDuration(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, duration: Float) {
-                                    trailerTotalDuration = duration
+                                runCatching {
+                                    lifecycleOwner.lifecycle.addObserver(this)
                                 }
                             }
-                            initialize(listener, options)
-                            lifecycleOwner.lifecycle.addObserver(this)
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        onRelease = { view ->
+                            isInitialized = false
+                            youtubePlayerInstance?.pause()
+                            runCatching {
+                                lifecycleOwner.lifecycle.removeObserver(view)
+                            }
+                            runCatching {
+                                view.release()
+                            }
+                            youtubePlayerInstance = null
                         }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    onRelease = {
-                        youtubePlayerInstance?.pause()
-                        lifecycleOwner.lifecycle.removeObserver(it)
-                        it.release()
-                        youtubePlayerInstance = null
-                    }
-                )
+                    )
 
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showTrailerControls,
-                    enter = androidx.compose.animation.fadeIn(),
-                    exit = androidx.compose.animation.fadeOut(),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(bottom = 16.dp, start = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (isTrailerPlaying) youtubePlayerInstance?.pause() else youtubePlayerInstance?.play()
-                                    showTrailerControls = true
-                                },
-                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showTrailerControls,
+                        enter = androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.fadeOut(),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(bottom = 16.dp, start = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (isTrailerPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Oynat/Duraklat",
-                                    tint = Color.White
+                                IconButton(
+                                    onClick = {
+                                        if (isTrailerPlaying) youtubePlayerInstance?.pause() else youtubePlayerInstance?.play()
+                                        showTrailerControls = true
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTrailerPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Oynat/Duraklat",
+                                        tint = Color.White
+                                    )
+                                }
+                                Text(
+                                    text = "${formatSeconds(trailerCurrentTime)} / ${formatSeconds(trailerTotalDuration)}",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
-                            Text(
-                                text = "${formatSeconds(trailerCurrentTime)} / ${formatSeconds(trailerTotalDuration)}",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(bottom = 16.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        if (isTrailerMuted) youtubePlayerInstance?.unMute() else youtubePlayerInstance?.mute()
+                                        isTrailerMuted = !isTrailerMuted
+                                        showTrailerControls = true
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTrailerMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                        contentDescription = "Sesi Aç/Kapat",
+                                        tint = Color.White
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        isTrailerFullscreen = !isTrailerFullscreen
+                                        showTrailerControls = true
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTrailerFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                        contentDescription = "Tam Ekran",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+
+                            androidx.compose.material3.Slider(
+                                value = trailerCurrentTime,
+                                onValueChange = { trailerCurrentTime = it; showTrailerControls = true },
+                                onValueChangeFinished = { youtubePlayerInstance?.seekTo(trailerCurrentTime) },
+                                valueRange = 0f..trailerTotalDuration.coerceAtLeast(1f),
+                                colors = androidx.compose.material3.SliderDefaults.colors(
+                                    thumbColor = Color(0xFF8B5CF6),
+                                    activeTrackColor = Color(0xFF8B5CF6),
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(10.dp)
                             )
                         }
-
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(bottom = 16.dp, end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (isTrailerMuted) youtubePlayerInstance?.unMute() else youtubePlayerInstance?.mute()
-                                    isTrailerMuted = !isTrailerMuted
-                                    showTrailerControls = true
-                                },
-                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = if (isTrailerMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                    contentDescription = "Sesi Aç/Kapat",
-                                    tint = Color.White
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    isTrailerFullscreen = !isTrailerFullscreen
-                                    showTrailerControls = true
-                                },
-                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = if (isTrailerFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                    contentDescription = "Tam Ekran",
-                                    tint = Color.White
-                                )
-                            }
-                        }
-
-                        androidx.compose.material3.Slider(
-                            value = trailerCurrentTime,
-                            onValueChange = { trailerCurrentTime = it; showTrailerControls = true },
-                            onValueChangeFinished = { youtubePlayerInstance?.seekTo(trailerCurrentTime) },
-                            valueRange = 0f..trailerTotalDuration.coerceAtLeast(1f),
-                            colors = androidx.compose.material3.SliderDefaults.colors(
-                                thumbColor = Color(0xFF8B5CF6),
-                                activeTrackColor = Color(0xFF8B5CF6),
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                            ),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(10.dp)
-                        )
                     }
                 }
             }
@@ -850,8 +869,12 @@ fun ContentDetailScreen(
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
-                                        activeTab = "Fragmanlar"
-                                        isInlineTrailerPlaying = true
+                                        if (youtubeId != null) {
+                                            activeTab = "Fragmanlar"
+                                            isInlineTrailerPlaying = true
+                                        } else {
+                                            Toast.makeText(context, "Fragman bulunamadı", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -1481,7 +1504,13 @@ fun ContentDetailScreen(
                                 .fillMaxWidth()
                                 .focusRequester(trailerCardFocusRequester)
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
-                                .clickable { isInlineTrailerPlaying = true },
+                                .clickable {
+                                    if (youtubeId != null) {
+                                        isInlineTrailerPlaying = true
+                                    } else {
+                                        Toast.makeText(context, "Fragman bulunamadı", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = ambientCardColor),
                             border = BorderStroke(1.dp, ambientBorderColor)
@@ -2102,6 +2131,36 @@ private fun ActorFilmographyDialog(
             }
         }
     }
+}
+
+private fun extractYouTubeId(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    val trimmed = url.trim()
+    val youtubeIdRegex = Regex("^[a-zA-Z0-9_-]{11}$")
+    if (youtubeIdRegex.matches(trimmed)) {
+        return trimmed
+    }
+    val candidate = when {
+        trimmed.contains("embed/") -> {
+            trimmed.substringAfter("embed/").substringBefore("?").substringBefore("&").substringBefore("/")
+        }
+        trimmed.contains("v=") -> {
+            trimmed.substringAfter("v=").substringBefore("&").substringBefore("?").substringBefore("/")
+        }
+        trimmed.contains("youtu.be/") -> {
+            trimmed.substringAfter("youtu.be/").substringBefore("?").substringBefore("&").substringBefore("/")
+        }
+        trimmed.contains("shorts/") -> {
+            trimmed.substringAfter("shorts/").substringBefore("?").substringBefore("&").substringBefore("/")
+        }
+        trimmed.contains("v/") -> {
+            trimmed.substringAfter("v/").substringBefore("?").substringBefore("&").substringBefore("/")
+        }
+        else -> {
+            trimmed.substringAfterLast("/").substringBefore("?").substringBefore("&")
+        }
+    }
+    return if (youtubeIdRegex.matches(candidate)) candidate else null
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
