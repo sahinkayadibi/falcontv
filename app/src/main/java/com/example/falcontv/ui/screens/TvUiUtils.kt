@@ -11,6 +11,13 @@ import android.os.Build
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -59,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
@@ -200,20 +208,36 @@ fun Modifier.tvSafeOverscanPadding(
 }
 
 /**
- * Kumanda (D-Pad) odağı geldiğinde net çerçeve, isteğe bağlı hafif arka plan aydınlatması ve
+ * Kumanda (D-Pad) odağı geldiğinde net çerçeve, mor ambient gölge/parıltı ve
  * ölçeklendirme (scale) geri bildirimi verir.
  */
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(14.dp),
     borderColor: Color = Color.White,
     borderWidth: Dp = 2.5.dp,
-    scaleOnFocus: Float = 1.03f,
-    focusedBackgroundColor: Color = Color.Transparent
+    scaleOnFocus: Float = 1.05f,
+    focusedBackgroundColor: Color = Color.Transparent,
+    glowColor: Color = Color(0xFF8B5CF6)
 ): Modifier = composed {
     var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) scaleOnFocus else 1f,
+        animationSpec = tween(durationMillis = 180),
+        label = "tv_focus_scale"
+    )
     this
         .onFocusChanged { isFocused = it.hasFocus }
-        .scale(if (isFocused) scaleOnFocus else 1f)
+        .scale(scale)
+        .then(
+            if (isFocused) {
+                Modifier.shadow(
+                    elevation = 12.dp,
+                    shape = shape,
+                    ambientColor = glowColor,
+                    spotColor = glowColor
+                )
+            } else Modifier
+        )
         .clip(shape)
         .then(
             if (isFocused && focusedBackgroundColor != Color.Transparent) {
@@ -229,6 +253,28 @@ fun Modifier.tvFocusHighlight(
                 Modifier
             }
         )
+}
+
+/**
+ * Ana sayfa ve raflar yüklenirken kullanılan koyu gri iskelet (shimmer) efekti.
+ */
+@Composable
+fun Modifier.shimmerEffect(
+    shape: Shape = RoundedCornerShape(12.dp)
+): Modifier = composed {
+    val transition = rememberInfiniteTransition(label = "shimmer_transition")
+    val alpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.65f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "shimmer_alpha"
+    )
+    this
+        .clip(shape)
+        .background(Color(0xFF282838).copy(alpha = alpha), shape)
 }
 
 /**

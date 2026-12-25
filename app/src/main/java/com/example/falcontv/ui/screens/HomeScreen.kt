@@ -1,7 +1,10 @@
 package com.example.falcontv.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1910,14 +1913,23 @@ fun ContinueWatchingCard(
     val isTv = remember(context) { isTelevisionDevice(context) }
     var isCardFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isCardFocused) 1.04f else 1f,
-        animationSpec = tween(durationMillis = 220),
+        targetValue = if (isCardFocused) 1.05f else 1f,
+        animationSpec = tween(durationMillis = 200),
         label = "cw_scale"
     )
 
+    val remainingText = remember(progress) {
+        val remaining = WatchProgressHelper.formatRemainingLabel(progress)
+        if (progress.episodeCode.isNotBlank()) {
+            "${progress.episodeCode} • $remaining"
+        } else {
+            remaining
+        }
+    }
+
     Column(
         modifier = modifier
-            .width(196.dp)
+            .width(if (isTv) 220.dp else 190.dp)
             .scale(scale)
             .onFocusChanged { isCardFocused = it.hasFocus }
             .clickable { onClick() }
@@ -1925,13 +1937,10 @@ fun ContinueWatchingCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(114.dp)
+                .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF1A1A26))
-                .then(
-                    if (isCardFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(12.dp))
-                    else Modifier
-                )
+                .background(Color(0xFF14141F))
+                .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1f)
         ) {
             val imageUrl = progress.backdropUrl.ifBlank { progress.posterUrl }
             if (imageUrl.isNotBlank()) {
@@ -1943,66 +1952,48 @@ fun ContinueWatchingCard(
                 )
             }
 
+            // Dark gradient overlay
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.15f),
-                                Color.Black.copy(alpha = 0.72f)
-                            )
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.82f)
+                            ),
+                            startY = 0.35f
                         )
                     )
             )
 
-            // Center Play Pill
+            // Center Play Icon
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                color = Color(0xFF8B5CF6).copy(alpha = 0.9f),
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(40.dp)
+                    .size(36.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "Devam Et",
                     tint = Color.White,
                     modifier = Modifier
-                        .padding(8.dp)
+                        .padding(7.dp)
                         .fillMaxSize()
                 )
             }
 
-            // Episode Code badge (for series)
-            if (progress.episodeCode.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = progress.episodeCode,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            // Remove from Continue Watching button
+            // Remove button
             Surface(
                 shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.6f),
+                color = Color.Black.copy(alpha = 0.65f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
-                    .size(24.dp)
+                    .size(22.dp)
                     .focusProperties { canFocus = !isTv }
-                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.15f)
                     .clickable { onRemove() }
             ) {
                 Icon(
@@ -2010,70 +2001,50 @@ fun ContinueWatchingCard(
                     contentDescription = "Kaldır",
                     tint = Color.White,
                     modifier = Modifier
-                        .padding(4.dp)
+                        .padding(3.dp)
                         .fillMaxSize()
                 )
             }
 
-            // Timestamp chip bottom-right above progress bar
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = Color.Black.copy(alpha = 0.65f),
+            // Left bottom info: Episode code & remaining time
+            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 6.dp, bottom = 8.dp)
+                    .align(Alignment.BottomStart)
+                    .padding(start = 8.dp, bottom = 8.dp, end = 8.dp)
             ) {
                 Text(
-                    text = WatchProgressHelper.formatTimestamp(progress.positionMs),
+                    text = progress.title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
                     color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = remainingText,
+                    fontSize = 10.5.sp,
+                    color = Color(0xFFD1D5DB),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Progress bar along bottom edge
+            // Thin purple progress bar at bottom edge
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .background(Color.White.copy(alpha = 0.25f))
+                    .height(3.5.dp)
+                    .background(Color.White.copy(alpha = 0.2f))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(progress.progressFraction.coerceIn(0.03f, 1f))
-                        .background(MaterialTheme.colorScheme.primary)
+                        .background(Color(0xFF8B5CF6))
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Text(
-            text = progress.title,
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        val subtitleText = buildString {
-            if (progress.episodeTitle.isNotBlank() && !progress.episodeTitle.equals(progress.title, ignoreCase = true)) {
-                append(progress.episodeTitle)
-                append(" • ")
-            }
-            append(WatchProgressHelper.formatRemainingLabel(progress))
-        }
-        Text(
-            text = subtitleText,
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -2290,11 +2261,18 @@ fun FalconSideRail(
     )
     val isSettingsSelected = !isMyListView && activeBottomTab == BottomNavTab.SETTINGS
 
+    var isRailFocused by remember { mutableStateOf(false) }
+    val expandedWidth by animateDpAsState(
+        targetValue = if (isRailFocused) 200.dp else 64.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "railWidth"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(68.dp)
-            .background(Color(0xFF121216).copy(alpha = 0.95f))
+            .width(expandedWidth)
+            .background(Color(0xFF121216).copy(alpha = 0.85f))
             .drawBehind {
                 drawLine(
                     color = Color.White.copy(alpha = 0.08f),
@@ -2311,6 +2289,7 @@ fun FalconSideRail(
                     false
                 }
             }
+            .onFocusChanged { isRailFocused = it.hasFocus }
             .padding(horizontal = 4.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -2327,7 +2306,8 @@ fun FalconSideRail(
                 val attachActiveRequester = isSelected || (isMyListView && tab == BottomNavTab.HOME)
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .fillMaxWidth()
+                        .height(56.dp)
                         .then(
                             if (attachActiveRequester) Modifier.focusRequester(activeTabFocusRequester)
                             else Modifier
@@ -2339,27 +2319,29 @@ fun FalconSideRail(
                             else Color.Transparent
                         )
                         .clickable { onTabSelected(tab) },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 2.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = label,
                             tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(24.dp)
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = label,
-                            fontSize = 9.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (isRailFocused) {
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -2374,7 +2356,8 @@ fun FalconSideRail(
         )
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .fillMaxWidth()
+                .height(56.dp)
                 .then(
                     if (isSettingsSelected) Modifier.focusRequester(activeTabFocusRequester)
                     else Modifier
@@ -2386,27 +2369,29 @@ fun FalconSideRail(
                     else Color.Transparent
                 )
                 .clickable { onTabSelected(BottomNavTab.SETTINGS) },
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.CenterStart
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 2.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 16.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = strings.settings,
                     tint = if (isSettingsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(24.dp)
                 )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = strings.settings,
-                    fontSize = 9.sp,
-                    fontWeight = if (isSettingsSelected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isSettingsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (isRailFocused) {
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Text(
+                        text = strings.settings,
+                        fontSize = 14.sp,
+                        fontWeight = if (isSettingsSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSettingsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
