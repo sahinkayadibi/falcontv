@@ -9,6 +9,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
@@ -176,6 +177,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -189,6 +191,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -781,6 +786,7 @@ fun VideoPlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     val isLowRamDevice = remember(context) { DeviceMemoryProfile.isLowMemoryDevice(context) }
     val focusManager = LocalFocusManager.current
@@ -1032,6 +1038,56 @@ fun VideoPlayerScreen(
                     AppOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
             }
+        }
+    }
+
+    // Fullscreen Immersive Mode: Hides top status bar and bottom navigation bar,
+    // enables short edges display cutout mode, restores system bars on ON_RESUME / modal dismiss,
+    // and reverts system bars on player dispose.
+    DisposableEffect(lifecycleOwner, activity, view) {
+        val window = activity?.window
+        val applyImmersiveMode = {
+            if (window != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                val insetsController = WindowCompat.getInsetsController(window, view)
+                insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+
+        applyImmersiveMode()
+
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                applyImmersiveMode()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            window?.let { win ->
+                val insetsController = WindowCompat.getInsetsController(win, view)
+                insetsController.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    LaunchedEffect(activeModal) {
+        if (activeModal == PlayerSettingsModal.NONE && activity?.window != null) {
+            val window = activity.window
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            val insetsController = WindowCompat.getInsetsController(window, view)
+            insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -3771,7 +3827,7 @@ fun VideoPlayerScreen(
         ) {
             if (!isTv) {
                 AnimatedVisibility(
-                    visible = errorMessage == null && !isFillLoadingVisible && (areControlsVisible || !isPlaying),
+                    visible = errorMessage == null && !isFillLoadingVisible && areControlsVisible,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -3806,7 +3862,7 @@ fun VideoPlayerScreen(
                 visible = topRightQualityBadgeText != null &&
                     errorMessage == null &&
                     !isFillLoadingVisible &&
-                    (!isPlaying || showQualityPulse || areControlsVisible),
+                    (areControlsVisible || showQualityPulse),
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
