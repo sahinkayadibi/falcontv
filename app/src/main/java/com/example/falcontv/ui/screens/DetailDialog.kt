@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -164,8 +166,8 @@ fun ContentDetailScreen(
     val primaryPlayFocusRequester = remember { FocusRequester() }
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
-    var isInlineTrailerPlaying by remember { mutableStateOf(false) }
-    var isTrailerFullscreen by remember { mutableStateOf(false) }
+    var isInlineTrailerPlaying by remember(detail) { mutableStateOf(false) }
+    var isTrailerFullscreen by remember(detail) { mutableStateOf(false) }
     var youtubePlayerInstance by remember { mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer?>(null) }
     var isTrailerPlaying by remember { mutableStateOf(false) }
     var trailerCurrentTime by remember { mutableFloatStateOf(0f) }
@@ -179,6 +181,12 @@ fun ContentDetailScreen(
 
     val youtubeId = remember(detail.trailerUrl) {
         extractYouTubeId(detail.trailerUrl)
+    }
+
+    var hasVideoStarted by remember(youtubeId) { mutableStateOf(false) }
+    var trailerError by remember(youtubeId) { mutableStateOf<com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError?>(null) }
+    val trailerThumbnailUrl = remember(detail.backdropUrl, detail.posterUrl) {
+        detail.backdropUrl.orEmpty().ifBlank { detail.posterUrl }
     }
 
     LaunchedEffect(showTrailerControls) {
@@ -211,7 +219,7 @@ fun ContentDetailScreen(
         isTrailerFullscreen = false
     }
 
-    val trailerPlayerContent = remember(youtubeId) {
+    val trailerPlayerContent = remember(youtubeId, trailerThumbnailUrl) {
         movableContentOf { modifier: Modifier ->
             Box(
                 modifier = modifier
@@ -230,12 +238,78 @@ fun ContentDetailScreen(
                             fontWeight = FontWeight.Medium
                         )
                     }
+                } else if (trailerError != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF1E293B))
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Bu fragman gömülü oynatmaya izin vermiyor",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Surface(
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://www.youtube.com/watch?v=$youtubeId")
+                                    )
+                                    runCatching { context.startActivity(intent) }.onFailure {
+                                        Toast.makeText(context, "YouTube açılamadı", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFEF4444),
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "YouTube'da Aç",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     var isInitialized by remember { mutableStateOf(false) }
 
                     AndroidView(
                         factory = { ctx ->
                             com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(ctx).apply {
+                                layoutParams = android.view.ViewGroup.LayoutParams(
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                                 enableAutomaticInitialization = false
                                 if (!isInitialized) {
                                     isInitialized = true
@@ -243,6 +317,7 @@ fun ContentDetailScreen(
                                         .controls(0)
                                         .rel(0)
                                         .ivLoadPolicy(3)
+                                        .origin("https://www.youtube.com")
                                         .build()
 
                                     val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
@@ -250,13 +325,33 @@ fun ContentDetailScreen(
                                             youtubePlayerInstance = youTubePlayer
                                             youTubePlayer.loadVideo(youtubeId, 0f)
                                         }
-                                        override fun onStateChange(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState) {
-                                            isTrailerPlaying = state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING
+                                        override fun onStateChange(
+                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                                            state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState
+                                        ) {
+                                            if (state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING) {
+                                                isTrailerPlaying = true
+                                                hasVideoStarted = true
+                                            } else {
+                                                isTrailerPlaying = false
+                                            }
                                         }
-                                        override fun onCurrentSecond(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, second: Float) {
+                                        override fun onError(
+                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                                            error: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError
+                                        ) {
+                                            trailerError = error
+                                        }
+                                        override fun onCurrentSecond(
+                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                                            second: Float
+                                        ) {
                                             trailerCurrentTime = second
                                         }
-                                        override fun onVideoDuration(youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer, duration: Float) {
+                                        override fun onVideoDuration(
+                                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                                            duration: Float
+                                        ) {
                                             trailerTotalDuration = duration
                                         }
                                     }
@@ -270,6 +365,8 @@ fun ContentDetailScreen(
                         modifier = Modifier.fillMaxSize(),
                         onRelease = { view ->
                             isInitialized = false
+                            hasVideoStarted = false
+                            trailerError = null
                             youtubePlayerInstance?.pause()
                             runCatching {
                                 lifecycleOwner.lifecycle.removeObserver(view)
@@ -281,8 +378,40 @@ fun ContentDetailScreen(
                         }
                     )
 
+                    if (!hasVideoStarted) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (trailerThumbnailUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = trailerThumbnailUrl,
+                                    contentDescription = "Fragman Kapak",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.4f))
+                            )
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(36.dp),
+                                color = Color.White,
+                                strokeWidth = 3.dp
+                            )
+                        }
+                    }
+
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = showTrailerControls,
+                        visible = showTrailerControls && hasVideoStarted,
                         enter = androidx.compose.animation.fadeIn(),
                         exit = androidx.compose.animation.fadeOut(),
                         modifier = Modifier.fillMaxSize()

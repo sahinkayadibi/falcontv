@@ -213,7 +213,6 @@ jobs:
             if [ "${{ inputs.mandatory }}" = "true" ]; then
               echo "[ZORUNLU]"
             fi
-            echo "versionCode: ${V_CODE}"
           } > "${BODY_FILE}"
 
           echo "body_file=${BODY_FILE}" >> "$GITHUB_OUTPUT"

@@ -2495,6 +2495,13 @@ fun AppUpdateDialog(
                 }
 
                 if (info != null) {
+                    val currentVersionStr = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    val targetVersionStr = if (info.versionCode != null && info.versionCode > 0) {
+                        "v${info.versionName} (${info.versionCode})"
+                    } else {
+                        "v${info.versionName}"
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -2506,7 +2513,7 @@ fun AppUpdateDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "v${BuildConfig.VERSION_NAME}  →  v${info.versionName}",
+                                text = "$currentVersionStr  →  $targetVersionStr",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary

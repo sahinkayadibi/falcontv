@@ -183,7 +183,7 @@ object AppUpdateHelper {
             .filterNot { line ->
                 val trimmed = line.trim()
                 trimmed.contains("Full Changelog", ignoreCase = true) ||
-                trimmed.contains("versionCode:", ignoreCase = true) ||
+                trimmed.contains("versionCode", ignoreCase = true) ||
                 trimmed.equals("[ZORUNLU]", ignoreCase = true) ||
                 trimmed.equals("[MANDATORY]", ignoreCase = true)
             }
