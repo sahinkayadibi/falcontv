@@ -372,28 +372,43 @@ fun ContentDetailScreen(
                                     isSquareIcon = detail.isPlatformLogoSquare
                                 )
                                 if (platformLogo != null) {
-                                    if (platformLogo.isSquareIcon) {
-                                        AsyncImage(
-                                            model = platformLogo.model,
-                                            contentDescription = detail.providerName.ifBlank { "Platform" },
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(6.dp)
-                                                .size(20.dp)
-                                                .clip(RoundedCornerShape(5.dp))
-                                        )
-                                    } else {
-                                        AsyncImage(
-                                            model = platformLogo.model,
-                                            contentDescription = detail.providerName.ifBlank { "Platform" },
-                                            contentScale = ContentScale.Fit,
-                                            alignment = Alignment.TopStart,
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(6.dp)
-                                                .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
-                                        )
+                                    when {
+                                        platformLogo.isCompactLogo -> {
+                                            AsyncImage(
+                                                model = platformLogo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Fit,
+                                                alignment = Alignment.TopStart,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(6.dp)
+                                                    .sizeIn(maxWidth = 24.dp, maxHeight = 20.dp)
+                                            )
+                                        }
+                                        platformLogo.isSquareIcon -> {
+                                            AsyncImage(
+                                                model = platformLogo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(6.dp)
+                                                    .size(20.dp)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                            )
+                                        }
+                                        else -> {
+                                            AsyncImage(
+                                                model = platformLogo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Fit,
+                                                alignment = Alignment.TopStart,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(6.dp)
+                                                    .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -467,23 +482,35 @@ fun ContentDetailScreen(
                                         isSquareIcon = detail.isPlatformLogoSquare
                                     )
                                     if (logo != null) {
-                                        if (logo.isSquareIcon) {
-                                            AsyncImage(
-                                                model = logo.model,
-                                                contentDescription = detail.providerName.ifBlank { "Platform" },
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(20.dp)
-                                                    .clip(RoundedCornerShape(5.dp))
-                                            )
-                                        } else {
-                                            AsyncImage(
-                                                model = logo.model,
-                                                contentDescription = detail.providerName.ifBlank { "Platform" },
-                                                contentScale = ContentScale.Fit,
-                                                modifier = Modifier
-                                                    .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
-                                            )
+                                        when {
+                                            logo.isCompactLogo -> {
+                                                AsyncImage(
+                                                    model = logo.model,
+                                                    contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .sizeIn(maxWidth = 32.dp, maxHeight = 22.dp)
+                                                )
+                                            }
+                                            logo.isSquareIcon -> {
+                                                AsyncImage(
+                                                    model = logo.model,
+                                                    contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                )
+                                            }
+                                            else -> {
+                                                AsyncImage(
+                                                    model = logo.model,
+                                                    contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
+                                                )
+                                            }
                                         }
                                     }
                                     val qualityBadge = technicalBadges.firstOrNull { !it.showStar }
@@ -811,23 +838,35 @@ fun ContentDetailScreen(
                         ) {
                             if (verticalPlatformLogo != null) {
                                 item(key = "platform_logo") {
-                                    if (verticalPlatformLogo.isSquareIcon) {
-                                        AsyncImage(
-                                            model = verticalPlatformLogo.model,
-                                            contentDescription = detail.providerName.ifBlank { "Platform" },
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .clip(RoundedCornerShape(5.dp))
-                                        )
-                                    } else {
-                                        AsyncImage(
-                                            model = verticalPlatformLogo.model,
-                                            contentDescription = detail.providerName.ifBlank { "Platform" },
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
-                                        )
+                                    when {
+                                        verticalPlatformLogo.isCompactLogo -> {
+                                            AsyncImage(
+                                                model = verticalPlatformLogo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .sizeIn(maxWidth = 32.dp, maxHeight = 22.dp)
+                                            )
+                                        }
+                                        verticalPlatformLogo.isSquareIcon -> {
+                                            AsyncImage(
+                                                model = verticalPlatformLogo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                            )
+                                        }
+                                        else -> {
+                                            AsyncImage(
+                                                model = verticalPlatformLogo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

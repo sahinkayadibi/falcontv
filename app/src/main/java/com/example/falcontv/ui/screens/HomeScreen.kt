@@ -2115,28 +2115,43 @@ fun FalconPosterCard(
                 isSquareIcon = contentItem.isPlatformLogoSquare
             )
             if (platformLogo != null) {
-                if (platformLogo.isSquareIcon) {
-                    AsyncImage(
-                        model = platformLogo.model,
-                        contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                    )
-                } else {
-                    AsyncImage(
-                        model = platformLogo.model,
-                        contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                        contentScale = ContentScale.Fit,
-                        alignment = Alignment.TopStart,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
-                    )
+                when {
+                    platformLogo.isCompactLogo -> {
+                        AsyncImage(
+                            model = platformLogo.model,
+                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.TopStart,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                                .sizeIn(maxWidth = 24.dp, maxHeight = 20.dp)
+                        )
+                    }
+                    platformLogo.isSquareIcon -> {
+                        AsyncImage(
+                            model = platformLogo.model,
+                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                                .size(20.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                        )
+                    }
+                    else -> {
+                        AsyncImage(
+                            model = platformLogo.model,
+                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.TopStart,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                                .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
+                        )
+                    }
                 }
             }
 

@@ -82,6 +82,13 @@ fun getPlatformLogoRes(nameOrId: String?): Int? {
     }
 }
 
+fun isCompactPlatformLogoRes(resId: Int?): Boolean {
+    return resId == R.drawable.logo_prime_dark ||
+        resId == R.drawable.logo_kanald_dark ||
+        resId == R.drawable.logo_startv_dark ||
+        resId == R.drawable.logo_hbomax_dark
+}
+
 @DrawableRes
 fun getPlatformTransparentLogoRes(nameOrId: String?): Int? {
     if (nameOrId.isNullOrBlank()) return null
@@ -90,6 +97,10 @@ fun getPlatformTransparentLogoRes(nameOrId: String?): Int? {
     return when {
         key == "tabii" || key == "trt tabii" || key.contains("tabii") -> R.drawable.logo_tabii_dark
         key == "blutv" || key == "hbo max (blutv)" || key.contains("blutv") -> R.drawable.logo_blutv_dark
+        key == "amazon prime video" || key == "prime video" || key == "amazon" || key == "prime" || key.contains("amazon prime") || key.contains("prime video") -> R.drawable.logo_prime_dark
+        key == "kanal d" || key == "kanald" || key.contains("kanal d") -> R.drawable.logo_kanald_dark
+        key == "star tv" || key == "startv" || key == "star" || key.contains("star tv") -> R.drawable.logo_startv_dark
+        key == "hbo max" || key == "max" || key == "max (hbo)" || key == "hbo" || key.contains("hbo max") || key.contains("hbo") -> R.drawable.logo_hbomax_dark
         key == "gain" || key == "gain tv" || GAIN_WORD_REGEX.containsMatchIn(key) -> R.drawable.logo_gain_dark
         key == "tod" || key == "tod tv" || key == "bein connect" || TOD_WORD_REGEX.containsMatchIn(key) || key.contains("bein") -> R.drawable.logo_tod_dark
         else -> null
@@ -115,7 +126,8 @@ data class PlatformLogoInfo(
 
 data class ResolvedPlatformLogo(
     val model: Any,
-    val isSquareIcon: Boolean
+    val isSquareIcon: Boolean,
+    val isCompactLogo: Boolean = false
 )
 
 private fun isLikelyWatchProviderSquareUrl(url: String): Boolean {
@@ -179,25 +191,36 @@ fun resolvePlatformLogo(
     platformIds: List<String>? = null,
     isSquareIcon: Boolean = false
 ): ResolvedPlatformLogo? {
-    getPlatformTransparentLogoRes(providerName)?.let {
-        return ResolvedPlatformLogo(model = it, isSquareIcon = false)
+    getPlatformTransparentLogoRes(providerName)?.let { resId ->
+        return ResolvedPlatformLogo(
+            model = resId,
+            isSquareIcon = false,
+            isCompactLogo = isCompactPlatformLogoRes(resId)
+        )
     }
-    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogoRes(it) }?.let {
-        return ResolvedPlatformLogo(model = it, isSquareIcon = false)
+    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogoRes(it) }?.let { resId ->
+        return ResolvedPlatformLogo(
+            model = resId,
+            isSquareIcon = false,
+            isCompactLogo = isCompactPlatformLogoRes(resId)
+        )
     }
 
     platformLogoUrl?.trim()?.takeIf { it.isNotBlank() }?.let { url ->
         return ResolvedPlatformLogo(
             model = url,
-            isSquareIcon = isSquareIcon || isLikelyWatchProviderSquareUrl(url)
+            isSquareIcon = isSquareIcon || isLikelyWatchProviderSquareUrl(url),
+            isCompactLogo = false
         )
     }
 
     getPlatformTransparentLogo(providerName)?.let { model ->
-        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int)
+        val compact = (model as? Int)?.let { isCompactPlatformLogoRes(it) } ?: false
+        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int, isCompactLogo = compact)
     }
     platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogo(it) }?.let { model ->
-        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int)
+        val compact = (model as? Int)?.let { isCompactPlatformLogoRes(it) } ?: false
+        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int, isCompactLogo = compact)
     }
 
     return null
