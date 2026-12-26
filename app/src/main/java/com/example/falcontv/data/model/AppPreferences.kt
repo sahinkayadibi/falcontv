@@ -457,6 +457,7 @@ data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val language: AppLanguage = AppLanguage.TURKISH,
     val showSplashAnimation: Boolean = true,
+    val playIntroSound: Boolean? = null,
     val orientationMode: AppOrientationMode = AppOrientationMode.AUTO,
     val autoCheckUpdates: Boolean = true,
     val updateFeedUrl: String = com.example.falcontv.data.update.AppUpdateHelper.DEFAULT_UPDATE_FEED_URL,

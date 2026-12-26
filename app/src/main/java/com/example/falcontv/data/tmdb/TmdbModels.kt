@@ -154,10 +154,13 @@ data class TmdbMovieDetail(
         get() = releaseDate?.take(4) ?: ""
 
     val youtubeTrailerKey: String?
-        get() = videos?.results?.firstOrNull { 
-            (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) && 
-            it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() 
-        }?.key
+        get() {
+            val ytVideos = videos?.results?.filter { it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() } ?: return null
+            return ytVideos.firstOrNull { it.type.equals("Trailer", ignoreCase = true) }?.key
+                ?: ytVideos.firstOrNull { it.type.equals("Teaser", ignoreCase = true) }?.key
+                ?: ytVideos.firstOrNull { it.type.equals("Clip", ignoreCase = true) }?.key
+                ?: ytVideos.firstOrNull()?.key
+        }
 
     val bestLogoUrl: String?
         get() = images?.bestLogoUrl
@@ -192,10 +195,13 @@ data class TmdbTvDetail(
         get() = firstAirDate?.take(4) ?: ""
 
     val youtubeTrailerKey: String?
-        get() = videos?.results?.firstOrNull {
-            (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true)) &&
-                it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank()
-        }?.key
+        get() {
+            val ytVideos = videos?.results?.filter { it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() } ?: return null
+            return ytVideos.firstOrNull { it.type.equals("Trailer", ignoreCase = true) }?.key
+                ?: ytVideos.firstOrNull { it.type.equals("Teaser", ignoreCase = true) }?.key
+                ?: ytVideos.firstOrNull { it.type.equals("Clip", ignoreCase = true) }?.key
+                ?: ytVideos.firstOrNull()?.key
+        }
 
     val bestLogoUrl: String?
         get() = images?.bestLogoUrl

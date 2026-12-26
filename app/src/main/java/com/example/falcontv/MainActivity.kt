@@ -69,7 +69,6 @@ import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
-import com.example.falcontv.ui.screens.SplashAnimationOverlay
 import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
 import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
@@ -776,6 +775,7 @@ fun FalconTvApp(
                 onLanguageChange = { viewModel.setAppLanguage(it) },
                 onOrientationModeChange = { viewModel.setAppOrientationMode(it) },
                 onShowSplashAnimationChange = { viewModel.setShowSplashAnimation(it) },
+                onPlayIntroSoundChange = { viewModel.setPlayIntroSound(it) },
                 onAutoCheckUpdatesChange = { enabled ->
                     viewModel.setAutoCheckUpdates(enabled)
                     if (!isTvDevice &&
@@ -932,9 +932,14 @@ fun FalconTvApp(
         }
     }
 
-                    if (showSplashOverlay) {
-                        SplashAnimationOverlay(
-                            onFinished = { showSplashOverlay = false }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSplashOverlay,
+                        exit = androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(500)) +
+                               androidx.compose.animation.scaleOut(targetScale = 1.1f, animationSpec = androidx.compose.animation.core.tween(500))
+                    ) {
+                        com.example.falcontv.ui.screens.IntroScreen(
+                            playIntroSound = appSettings.playIntroSound ?: isTvDevice,
+                            onIntroFinished = { showSplashOverlay = false }
                         )
                     }
                 }

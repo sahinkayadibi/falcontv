@@ -1384,6 +1384,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _appSettings.value = updated
     }
 
+    fun setPlayIntroSound(enabled: Boolean) {
+        val updated = _appSettings.value.copy(playIntroSound = enabled)
+        repository.saveAppSettings(updated)
+        _appSettings.value = updated
+    }
+
     fun setAppOrientationMode(mode: AppOrientationMode) {
         val updated = _appSettings.value.copy(orientationMode = mode)
         repository.saveAppSettings(updated)

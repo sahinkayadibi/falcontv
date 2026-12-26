@@ -1832,6 +1832,7 @@ fun AppSettingsSheet(
     onLanguageChange: (AppLanguage) -> Unit,
     onOrientationModeChange: (AppOrientationMode) -> Unit,
     onShowSplashAnimationChange: (Boolean) -> Unit,
+    onPlayIntroSoundChange: (Boolean) -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},
     onUpdateFeedUrlSave: (String) -> Unit = {},
@@ -2012,6 +2013,34 @@ fun AppSettingsSheet(
                     Switch(
                         checked = settings.showSplashAnimation,
                         onCheckedChange = onShowSplashAnimationChange
+                    )
+                }
+            }
+
+            // d2. Açılış Sesi (Açık / Kapalı)
+            val contextForTv = androidx.compose.ui.platform.LocalContext.current
+            val isTvDevice = remember(contextForTv) { isTelevisionDevice(contextForTv) }
+            val playIntroSound = settings.playIntroSound ?: isTvDevice
+            SettingSectionCard(
+                icon = Icons.Default.Audiotrack,
+                title = "Açılış Sesi (Intro)",
+                subtitle = "Uygulama açılışında intro sesini çal",
+                highlighted = focusSection == "intro_sound"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (playIntroSound) strings.enabledLabel else strings.disabledLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (playIntroSound) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Switch(
+                        checked = playIntroSound,
+                        onCheckedChange = onPlayIntroSoundChange
                     )
                 }
             }

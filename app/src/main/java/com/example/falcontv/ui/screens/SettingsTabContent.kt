@@ -454,6 +454,14 @@ fun SettingsTabContent(
                 onClick = { onOpenAppSettings("splash") }
             ),
             SettingsRowModel(
+                id = "app_intro_sound",
+                icon = Icons.Default.Audiotrack,
+                title = "Açılış Sesi (Intro)",
+                subtitle = "Uygulama açılışında intro sesini çal",
+                badgeText = if (appSettings.playIntroSound ?: isTv) strings.enabledLabel else strings.disabledLabel,
+                onClick = { onOpenAppSettings("intro_sound") }
+            ),
+            SettingsRowModel(
                 id = "app_ai_healing",
                 icon = Icons.Default.SmartToy,
                 title = "AI Kaynak Onarma (Gemini)",

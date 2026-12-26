@@ -119,7 +119,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.palette.graphics.Palette
-import kotlin.math.roundToInt
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -134,6 +133,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 
 
@@ -2621,72 +2621,64 @@ private fun InlineYouTubePlayerSurface(
     val currentOnPlaybackStartedOrBuffering by rememberUpdatedState(onPlaybackStartedOrBuffering)
     val currentOnError by rememberUpdatedState(onError)
 
-    val playerView = remember(youtubeId, lifecycleOwner) {
-        com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(context).apply {
-            layoutParams = android.view.ViewGroup.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            enableAutomaticInitialization = false
-        }
-    }
+    androidx.compose.runtime.key(youtubeId) {
+        AndroidView(
+            factory = { ctx ->
+                com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView(ctx).apply {
+                    layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    enableAutomaticInitialization = false
 
-    DisposableEffect(lifecycleOwner, playerView, youtubeId) {
-        val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
-            .controls(1)
-            .autoplay(1)
-            .rel(0)
-            .fullscreen(0)
-            .build()
+                    val options = com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions.Builder()
+                        .controls(1)
+                        .rel(0)
+                        .ivLoadPolicy(3)
+                        .origin("https://www.youtube.com")
+                        .build()
 
-        val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
-            override fun onReady(
-                youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
-            ) {
-                youTubePlayer.loadVideo(youtubeId, 0f)
-            }
+                    val listener = object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
+                        override fun onReady(
+                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
+                        ) {
+                            android.util.Log.d("InlineTrailer", "onReady for youtubeId: $youtubeId")
+                            youTubePlayer.loadVideo(youtubeId, 0f)
+                        }
 
-            override fun onStateChange(
-                youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
-                state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState
-            ) {
-                if (
-                    state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING ||
-                    state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.BUFFERING
-                ) {
-                    currentOnPlaybackStartedOrBuffering()
+                        override fun onStateChange(
+                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                            state: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState
+                        ) {
+                            android.util.Log.d("InlineTrailer", "onStateChange: $state")
+                            if (
+                                state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.PLAYING ||
+                                state == com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerState.BUFFERING
+                            ) {
+                                currentOnPlaybackStartedOrBuffering()
+                            }
+                        }
+
+                        override fun onError(
+                            youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
+                            error: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError
+                        ) {
+                            android.util.Log.e("InlineTrailer", "onError: $error")
+                            currentOnError(error)
+                        }
+                    }
+
+                    lifecycleOwner.lifecycle.addObserver(this)
+                    initialize(listener, options)
                 }
-            }
-
-            override fun onError(
-                youTubePlayer: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer,
-                error: com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants.PlayerError
-            ) {
-                currentOnError(error)
-            }
-        }
-
-        runCatching {
-            lifecycleOwner.lifecycle.addObserver(playerView)
-        }
-        runCatching {
-            playerView.initialize(listener, options)
-        }
-
-        onDispose {
-            runCatching {
-                lifecycleOwner.lifecycle.removeObserver(playerView)
-            }
-            runCatching {
-                playerView.release()
-            }
-        }
+            },
+            onRelease = { view ->
+                lifecycleOwner.lifecycle.removeObserver(view)
+                view.release()
+            },
+            modifier = modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        )
     }
-
-    AndroidView(
-        factory = { playerView },
-        modifier = modifier
-    )
 }
 
 private fun formatTrailerErrorDetails(
