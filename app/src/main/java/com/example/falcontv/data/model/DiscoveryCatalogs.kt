@@ -68,11 +68,46 @@ fun getPlatformLogoRes(nameOrId: String?): Int? {
 
     return when {
         key == "tabii" || key == "trt tabii" || key.contains("tabii") -> R.drawable.logo_tabii
-        key == "blutv" || key == "hbo max (blutv)" || key == "hbo max" || key == "max (hbo)" || key.contains("blutv") -> R.drawable.logo_blutv
+        key == "blutv" || key == "hbo max (blutv)" || key.contains("blutv") -> R.drawable.logo_blutv
         key == "gain" || key == "gain tv" || key.contains("gain") -> R.drawable.logo_gain
         key == "tod" || key == "tod tv" || key == "bein connect" || key.contains("tod") || key.contains("bein") -> R.drawable.logo_tod
         else -> null
     }
+}
+
+@DrawableRes
+fun getPlatformTransparentLogoRes(nameOrId: String?): Int? {
+    if (nameOrId.isNullOrBlank()) return null
+    val raw = nameOrId.trim()
+    val key = raw.lowercase(Locale.ROOT)
+        .lowercase(Locale.forLanguageTag("tr"))
+        .replace("i\u0307", "i")
+        .replace('ı', 'i')
+
+    return when {
+        key == "tabii" || key == "trt tabii" || key.contains("tabii") -> R.drawable.logo_tabii_dark
+        key == "blutv" || key == "hbo max (blutv)" || key.contains("blutv") -> R.drawable.logo_blutv_dark
+        key == "gain" || key == "gain tv" || key.contains("gain") -> R.drawable.logo_gain_dark
+        key == "tod" || key == "tod tv" || key == "bein connect" || key.contains("tod") || key.contains("bein") -> R.drawable.logo_tod_dark
+        else -> null
+    }
+}
+
+fun getPlatformTransparentLogo(providerName: String?): Any? {
+    if (providerName.isNullOrBlank()) return null
+    val localRes = getPlatformTransparentLogoRes(providerName)
+    if (localRes != null) return localRes
+
+    val key = providerName.trim().lowercase(Locale.ROOT).lowercase(Locale.forLanguageTag("tr")).replace("i\u0307", "i").replace('ı', 'i')
+    val cachedUrl = DiscoveryCatalogs.platformLogoCache[key]
+    if (cachedUrl != null) return cachedUrl
+    val cachedById = DiscoveryCatalogs.platformLogoCache.entries.find { it.key == key }?.value
+    if (cachedById != null) return cachedById
+
+    val p = DiscoveryCatalogs.DEFAULT_PLATFORMS.find {
+        it.id == key || it.name.lowercase(Locale.ROOT).lowercase(Locale.forLanguageTag("tr")) == key || it.shortMark.lowercase(Locale.ROOT).lowercase(Locale.forLanguageTag("tr")) == key
+    }
+    return p?.logoUrl
 }
 
 data class StreamingPlatform(
@@ -127,6 +162,7 @@ data class HeroBannerItem(
 }
 
 object DiscoveryCatalogs {
+    val platformLogoCache = mutableMapOf<String, String>()
 
     val DEFAULT_MOVIE_GENRES: List<GenreCategory> = listOf(
         GenreCategory(0, "Tümü"),

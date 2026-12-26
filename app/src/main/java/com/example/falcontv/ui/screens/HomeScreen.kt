@@ -158,6 +158,7 @@ import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.getPlatformLogoRes
+import com.example.falcontv.data.model.getPlatformTransparentLogo
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
@@ -2104,11 +2105,32 @@ fun FalconPosterCard(
                 )
             }
 
+            val transparentLogo = getPlatformTransparentLogo(contentItem.providerName)
+            if (transparentLogo != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(
+                            color = Color.Black.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(6.dp)
+                        )
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    AsyncImage(
+                        model = transparentLogo,
+                        contentDescription = contentItem.providerName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.height(19.dp)
+                    )
+                }
+            }
+
             if (contentItem.rating.isNotBlank()) {
                 PosterRatingBadge(
                     rating = contentItem.rating,
                     modifier = Modifier
-                        .align(Alignment.TopStart)
+                        .align(Alignment.BottomStart)
                         .padding(6.dp)
                 )
             }

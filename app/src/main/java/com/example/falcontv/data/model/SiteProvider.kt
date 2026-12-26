@@ -113,6 +113,7 @@ data class ContentDetail(
     val imdbRating: String = "8.6",
     val tmdbRating: String = "%89",
     val ageRating: String = "",
+    val providerName: String = "",
     val contentWarnings: List<SmartSign> = emptyList(),
     val genres: List<String> = listOf("Tarih", "Dram", "Aksiyon", "Savaş"),
     val trailerUrl: String = "",

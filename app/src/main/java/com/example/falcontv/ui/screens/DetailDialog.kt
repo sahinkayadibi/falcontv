@@ -97,6 +97,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -122,6 +123,7 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.model.getPlatformTransparentLogo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -159,9 +161,12 @@ fun ContentDetailScreen(
     onClearStreamError: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val isTv = remember(context) { isTelevisionDevice(context) }
+    val isHorizontalLayout = isTv || isLandscape
     val primaryPlayFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
@@ -294,8 +299,356 @@ fun ContentDetailScreen(
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
-            // 1. INFUSE / PLEX HERO BACKDROP & HEADER AREA
-            item {
+            if (isHorizontalLayout) {
+                item {
+                    val heroHeight = 420.dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(heroHeight)
+                            .background(cinematicDarkBase)
+                    ) {
+                        if (heroBackdropUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = heroBackdropUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.0f to cinematicDarkBase,
+                                        0.4f to cinematicDarkBase.copy(alpha = 0.8f),
+                                        0.8f to Color.Transparent
+                                    )
+                                )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.5f to Color.Transparent,
+                                        0.8f to cinematicDarkBase.copy(alpha = 0.8f),
+                                        1.0f to cinematicDarkBase
+                                    )
+                                )
+                        )
+
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(16.dp)
+                                .background(Color.Black.copy(alpha = 0.4f), CircleShape)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 32.dp, bottom = 24.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Box(modifier = Modifier.width(160.dp).aspectRatio(2f/3f)) {
+                                AsyncImage(
+                                    model = detail.posterUrl,
+                                    contentDescription = detail.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
+                                )
+                                val platformLogo = getPlatformTransparentLogo(detail.providerName)
+                                if (platformLogo != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(6.dp)
+                                            .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                            .padding(4.dp)
+                                    ) {
+                                        AsyncImage(
+                                            model = platformLogo,
+                                            contentDescription = detail.providerName,
+                                            modifier = Modifier.height(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.padding(start = 24.dp).widthIn(max = 600.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = detail.title,
+                                    fontSize = 32.sp,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = Color(0xFF8B5CF6),
+                                        shape = RoundedCornerShape(4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isSeries) "DİZİ" else "FİLM",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    detail.genres.take(2).forEach { genre ->
+                                        Surface(
+                                            color = Color.White.copy(alpha = 0.15f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            Text(
+                                                text = genre,
+                                                fontSize = 11.sp,
+                                                color = Color.White.copy(alpha = 0.9f),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val logo = getPlatformTransparentLogo(detail.providerName)
+                                    if (logo != null) {
+                                        AsyncImage(
+                                            model = logo,
+                                            contentDescription = detail.providerName,
+                                            modifier = Modifier.height(20.dp)
+                                        )
+                                    }
+                                    val qualityBadge = technicalBadges.firstOrNull { !it.showStar }
+                                    if (qualityBadge != null) {
+                                        Surface(
+                                            color = qualityBadge.containerColor,
+                                            border = BorderStroke(1.dp, qualityBadge.borderColor),
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = qualityBadge.label,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = qualityBadge.textColor,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    
+                                    var metaText = "${detail.year} • ${detail.duration}"
+                                    val imdbBadge = technicalBadges.firstOrNull { it.showStar }
+                                    if (imdbBadge != null) {
+                                        metaText += " • ★ ${imdbBadge.label}"
+                                    }
+                                    if (detail.ageRating.isNotBlank()) {
+                                        metaText += " • ${detail.ageRating}"
+                                    }
+                                    Text(
+                                        text = metaText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White.copy(alpha = 0.8f)
+                                    )
+                                }
+
+                                Text(
+                                    text = if (detail.description.isNotBlank()) detail.description else "Falcon TV özel koleksiyonundan sürükleyici bir yapım. Sinematik atmosferi ve güçlü hikayesiyle keyifli seyirler dileriz!",
+                                    fontSize = 13.sp,
+                                    color = Color.LightGray,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 18.sp,
+                                    modifier = Modifier.widthIn(max = 540.dp)
+                                )
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.focusGroup()
+                                ) {
+                                    val primaryEpisode = resumeCandidate?.first ?: detail.episodes.firstOrNull()
+                                    val resumeProgress = resumeCandidate?.second
+
+                                    Button(
+                                        onClick = {
+                                            if (primaryEpisode != null && primaryEpisode.url.isNotBlank()) {
+                                                onPlayEpisode(primaryEpisode)
+                                            } else {
+                                                Toast.makeText(context, "Bu içerik için oynatılabilir kaynak bulunamadı.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .height(44.dp)
+                                            .focusRequester(primaryPlayFocusRequester)
+                                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderColor = Color(0xFF8B5CF6), borderWidth = 3.dp, scaleOnFocus = 1.05f)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = "Oynat", tint = Color.Black)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = when {
+                                                    resumeProgress != null -> "İzlemeye Devam Et"
+                                                    isSeries -> "Oynat"
+                                                    else -> "Oynat"
+                                                },
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.Black
+                                            )
+                                        }
+                                    }
+
+                                    val actionModifier = Modifier
+                                        .height(44.dp)
+                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.05f)
+
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.15f),
+                                        modifier = actionModifier.clickable {
+                                            if (!youtubeId.isNullOrBlank()) {
+                                                activeTab = "Fragmanlar"
+                                                isInlineTrailerPlaying = true
+                                            } else {
+                                                Toast.makeText(context, "Geçerli fragman bağlantısı bulunamadı", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        ) {
+                                            Icon(Icons.Default.Movie, contentDescription = "Fragman", tint = Color(0xFFFF4757), modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Fragman", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.15f),
+                                        modifier = actionModifier.clickable {
+                                            val added = onToggleFavorite()
+                                            val msg = if (added) "${detail.title} Favorilerim'e eklendi" else "${detail.title} Favorilerim'den çıkarıldı"
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        ) {
+                                            Icon(if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Favori", tint = if (isFavorite) Color(0xFFE11D48) else Color.White, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(if (isFavorite) "Favori" else "Favorile", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.15f),
+                                        modifier = actionModifier.clickable {
+                                            val added = onToggleSaved()
+                                            val msg = if (added) "${detail.title} Kaydettiklerim'e eklendi" else "${detail.title} Kaydettiklerim'den çıkarıldı"
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        ) {
+                                            Icon(if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, contentDescription = "Kaydet", tint = if (isSaved) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(if (isSaved) "Kaydedildi" else "Kaydet", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                    
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.15f),
+                                        modifier = actionModifier.clickable {
+                                            val isNowHidden = onToggleHidden()
+                                            if (isNowHidden) {
+                                                Toast.makeText(context, "${detail.title} gizlendi", Toast.LENGTH_SHORT).show()
+                                                onDismiss()
+                                            } else {
+                                                Toast.makeText(context, "${detail.title} tekrar görünür yapıldı", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        ) {
+                                            Icon(if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Gizle", tint = if (isHidden) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(if (isHidden) "Gizlendi" else "Gizle", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                item {
+                    Column(modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp).focusGroup()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(24.dp)
+                        ) {
+                            itemsIndexed(sectionTabs) { index, tab ->
+                                val isSelected = activeTab == tab
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clickable { activeTab = tab }
+                                        .tvFocusHighlight(shape = RoundedCornerShape(4.dp), scaleOnFocus = 1.05f)
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                ) {
+                                    Text(
+                                        text = tab.uppercase(),
+                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.5f),
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 14.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    if (isSelected) {
+                                        Box(modifier = Modifier.height(3.dp).width(24.dp).background(Color(0xFF8B5CF6), RoundedCornerShape(1.5.dp)))
+                                    } else {
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.1f), thickness = 1.dp)
+                    }
+                }
+            } else {
+                // 1. INFUSE / PLEX HERO BACKDROP & HEADER AREA
+                item {
                 val heroHeight = if (isTv) 340.dp else 380.dp
                 Box(
                     modifier = Modifier
@@ -905,6 +1258,7 @@ fun ContentDetailScreen(
                         }
                     }
                 }
+            }
             }
 
             // 5. BÖLÜMLER SEKSİYONU (SADECE DİZİLER İÇİN)

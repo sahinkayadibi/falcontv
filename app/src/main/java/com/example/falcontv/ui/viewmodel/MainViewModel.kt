@@ -2992,11 +2992,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (logoMap.isNotEmpty()) {
                 _orderedPlatforms.value = _orderedPlatforms.value.map { platform ->
+                    val liveLogo = platform.tmdbWatchProviderId?.let { logoMap[it] } ?: platform.logoUrl
+                    DiscoveryCatalogs.platformLogoCache[platform.id] = liveLogo
+                    DiscoveryCatalogs.platformLogoCache[platform.name.lowercase(Locale.ROOT)] = liveLogo
+                    
                     if (platform.localLogoRes != null) {
                         platform
                     } else {
-                        val liveLogo = platform.tmdbWatchProviderId?.let { logoMap[it] }
-                        if (!liveLogo.isNullOrBlank()) platform.copy(logoUrl = liveLogo) else platform
+                        val newLogo = platform.tmdbWatchProviderId?.let { logoMap[it] }
+                        if (!newLogo.isNullOrBlank()) platform.copy(logoUrl = newLogo) else platform
                     }
                 }
             }
