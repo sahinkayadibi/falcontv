@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -123,7 +124,7 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
-import com.example.falcontv.data.model.resolvePlatformLogoModel
+import com.example.falcontv.data.model.resolvePlatformLogo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -365,22 +366,33 @@ fun ContentDetailScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
                                 )
-                                val platformLogo = resolvePlatformLogoModel(detail.providerName, detail.platformLogoUrl)
+                                val platformLogo = resolvePlatformLogo(
+                                    providerName = detail.providerName,
+                                    platformLogoUrl = detail.platformLogoUrl,
+                                    isSquareIcon = detail.isPlatformLogoSquare
+                                )
                                 if (platformLogo != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(6.dp)
-                                            .background(Color.Black.copy(alpha = 0.40f), RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                                    ) {
+                                    if (platformLogo.isSquareIcon) {
                                         AsyncImage(
-                                            model = platformLogo,
+                                            model = platformLogo.model,
+                                            contentDescription = detail.providerName.ifBlank { "Platform" },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                                .size(20.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                        )
+                                    } else {
+                                        AsyncImage(
+                                            model = platformLogo.model,
                                             contentDescription = detail.providerName.ifBlank { "Platform" },
                                             contentScale = ContentScale.Fit,
+                                            alignment = Alignment.TopStart,
                                             modifier = Modifier
-                                                .height(19.dp)
-                                                .widthIn(max = 64.dp)
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                                .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
                                         )
                                     }
                                 }
@@ -449,16 +461,30 @@ fun ContentDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val logo = resolvePlatformLogoModel(detail.providerName, detail.platformLogoUrl)
+                                    val logo = resolvePlatformLogo(
+                                        providerName = detail.providerName,
+                                        platformLogoUrl = detail.platformLogoUrl,
+                                        isSquareIcon = detail.isPlatformLogoSquare
+                                    )
                                     if (logo != null) {
-                                        AsyncImage(
-                                            model = logo,
-                                            contentDescription = detail.providerName.ifBlank { "Platform" },
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .height(21.dp)
-                                                .widthIn(max = 88.dp)
-                                        )
+                                        if (logo.isSquareIcon) {
+                                            AsyncImage(
+                                                model = logo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                            )
+                                        } else {
+                                            AsyncImage(
+                                                model = logo.model,
+                                                contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
+                                            )
+                                        }
                                     }
                                     val qualityBadge = technicalBadges.firstOrNull { !it.showStar }
                                     if (qualityBadge != null) {
@@ -773,7 +799,11 @@ fun ContentDetailScreen(
                         }
 
                         // Minimal Kutucuklu Teknik Rozetler (Platform Logosu, 1080p, TR Dublaj, TR Altyazı, IMDb, Yıl, Süre)
-                        val verticalPlatformLogo = resolvePlatformLogoModel(detail.providerName, detail.platformLogoUrl)
+                        val verticalPlatformLogo = resolvePlatformLogo(
+                            providerName = detail.providerName,
+                            platformLogoUrl = detail.platformLogoUrl,
+                            isSquareIcon = detail.isPlatformLogoSquare
+                        )
                         LazyRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -781,14 +811,24 @@ fun ContentDetailScreen(
                         ) {
                             if (verticalPlatformLogo != null) {
                                 item(key = "platform_logo") {
-                                    AsyncImage(
-                                        model = verticalPlatformLogo,
-                                        contentDescription = detail.providerName.ifBlank { "Platform" },
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .height(21.dp)
-                                            .widthIn(max = 88.dp)
-                                    )
+                                    if (verticalPlatformLogo.isSquareIcon) {
+                                        AsyncImage(
+                                            model = verticalPlatformLogo.model,
+                                            contentDescription = detail.providerName.ifBlank { "Platform" },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                        )
+                                    } else {
+                                        AsyncImage(
+                                            model = verticalPlatformLogo.model,
+                                            contentDescription = detail.providerName.ifBlank { "Platform" },
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
+                                        )
+                                    }
                                 }
                             }
                             items(technicalBadges, key = { it.label }) { badge ->

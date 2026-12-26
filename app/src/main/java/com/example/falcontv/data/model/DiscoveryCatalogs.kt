@@ -99,7 +99,8 @@ fun getPlatformTransparentLogoRes(nameOrId: String?): Int? {
 data class PlatformLogoInfo(
     val name: String,
     val logoUrl: String? = null,
-    @param:DrawableRes val localLogoRes: Int? = null
+    @param:DrawableRes val localLogoRes: Int? = null,
+    val isSquareIcon: Boolean = false
 ) {
     val hasLogo: Boolean
         get() = localLogoRes != null || !logoUrl.isNullOrBlank()
@@ -108,13 +109,24 @@ data class PlatformLogoInfo(
         get() = localLogoRes ?: logoUrl?.takeIf { it.isNotBlank() }
 
     companion object {
-        val NONE = PlatformLogoInfo(name = "", logoUrl = null, localLogoRes = null)
+        val NONE = PlatformLogoInfo(name = "", logoUrl = null, localLogoRes = null, isSquareIcon = false)
     }
+}
+
+data class ResolvedPlatformLogo(
+    val model: Any,
+    val isSquareIcon: Boolean
+)
+
+private fun isLikelyWatchProviderSquareUrl(url: String): Boolean {
+    val cleanPath = url.substringBefore("?").lowercase(Locale.ROOT)
+    return cleanPath.endsWith(".jpg") || cleanPath.endsWith(".jpeg")
 }
 
 fun buildPlatformLogoInfo(
     rawName: String?,
-    tmdbLogoPathOrUrl: String?
+    tmdbLogoPathOrUrl: String?,
+    isSquareIcon: Boolean = false
 ): PlatformLogoInfo? {
     val cleanName = rawName?.trim().orEmpty()
     val localRes = getPlatformTransparentLogoRes(cleanName)
@@ -122,7 +134,8 @@ fun buildPlatformLogoInfo(
         return PlatformLogoInfo(
             name = cleanName.ifBlank { "Platform" },
             logoUrl = null,
-            localLogoRes = localRes
+            localLogoRes = localRes,
+            isSquareIcon = false
         )
     }
     val rawLogo = tmdbLogoPathOrUrl?.trim().orEmpty()
@@ -138,7 +151,8 @@ fun buildPlatformLogoInfo(
     return PlatformLogoInfo(
         name = cleanName,
         logoUrl = resolvedUrl,
-        localLogoRes = null
+        localLogoRes = null,
+        isSquareIcon = isSquareIcon
     )
 }
 
@@ -159,21 +173,45 @@ fun getPlatformTransparentLogo(providerName: String?): Any? {
     return p?.logoUrl?.takeIf { it.isNotBlank() }
 }
 
+fun resolvePlatformLogo(
+    providerName: String?,
+    platformLogoUrl: String? = null,
+    platformIds: List<String>? = null,
+    isSquareIcon: Boolean = false
+): ResolvedPlatformLogo? {
+    getPlatformTransparentLogoRes(providerName)?.let {
+        return ResolvedPlatformLogo(model = it, isSquareIcon = false)
+    }
+    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogoRes(it) }?.let {
+        return ResolvedPlatformLogo(model = it, isSquareIcon = false)
+    }
+
+    platformLogoUrl?.trim()?.takeIf { it.isNotBlank() }?.let { url ->
+        return ResolvedPlatformLogo(
+            model = url,
+            isSquareIcon = isSquareIcon || isLikelyWatchProviderSquareUrl(url)
+        )
+    }
+
+    getPlatformTransparentLogo(providerName)?.let { model ->
+        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int)
+    }
+    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogo(it) }?.let { model ->
+        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int)
+    }
+
+    return null
+}
+
 fun resolvePlatformLogoModel(
     providerName: String?,
     platformLogoUrl: String? = null,
     platformIds: List<String>? = null
-): Any? {
-    getPlatformTransparentLogoRes(providerName)?.let { return it }
-    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogoRes(it) }?.let { return it }
-
-    platformLogoUrl?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
-
-    getPlatformTransparentLogo(providerName)?.let { return it }
-    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogo(it) }?.let { return it }
-
-    return null
-}
+): Any? = resolvePlatformLogo(
+    providerName = providerName,
+    platformLogoUrl = platformLogoUrl,
+    platformIds = platformIds
+)?.model
 
 data class StreamingPlatform(
     val id: String,

@@ -2126,7 +2126,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
                         genreIds = tv.genreIds,
                         platforms = platformsTag,
-                        platformLogoUrl = singleFilterPlatformLogoUrl
+                        platformLogoUrl = singleFilterPlatformLogoUrl,
+                        isPlatformLogoSquare = singleFilterPlatformLogoUrl != null
                     )
                 }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                 DiscoverPageFetchResult(
@@ -2164,7 +2165,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
                         genreIds = m.genreIds,
                         platforms = platformsTag,
-                        platformLogoUrl = singleFilterPlatformLogoUrl
+                        platformLogoUrl = singleFilterPlatformLogoUrl,
+                        isPlatformLogoSquare = singleFilterPlatformLogoUrl != null
                     )
                 }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                 DiscoverPageFetchResult(
@@ -3109,12 +3111,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val localRes = getPlatformTransparentLogoRes(platform.id)
             ?: getPlatformTransparentLogoRes(platform.name)
         if (localRes != null) {
-            return PlatformLogoInfo(name = platform.name, logoUrl = null, localLogoRes = localRes)
+            return PlatformLogoInfo(name = platform.name, logoUrl = null, localLogoRes = localRes, isSquareIcon = false)
         }
+        val logoUrl = resolveStreamingPlatformLogoUrl(platform)
         return PlatformLogoInfo(
             name = platform.name,
-            logoUrl = resolveStreamingPlatformLogoUrl(platform),
-            localLogoRes = null
+            logoUrl = logoUrl,
+            localLogoRes = null,
+            isSquareIcon = !logoUrl.isNullOrBlank()
         )
     }
 
@@ -3130,10 +3134,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!cached.hasLogo) return item
         val nextProvider = cached.name.ifBlank { item.providerName }
         val nextLogoUrl = if (cached.localLogoRes != null) null else cached.logoUrl
-        if (nextProvider == item.providerName && nextLogoUrl == item.platformLogoUrl) return item
+        val nextIsSquare = if (cached.localLogoRes != null) false else cached.isSquareIcon
+        if (nextProvider == item.providerName &&
+            nextLogoUrl == item.platformLogoUrl &&
+            nextIsSquare == item.isPlatformLogoSquare
+        ) return item
         return item.copy(
             providerName = nextProvider,
-            platformLogoUrl = nextLogoUrl
+            platformLogoUrl = nextLogoUrl,
+            isPlatformLogoSquare = nextIsSquare
         )
     }
 
@@ -3305,7 +3314,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
                         genreIds = tv.genreIds,
                         platforms = listOf(platform.id),
-                        platformLogoUrl = assignedPlatformLogoUrl
+                        platformLogoUrl = assignedPlatformLogoUrl,
+                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon
                     )
                 }
             }
@@ -3327,7 +3337,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
                         genreIds = m.genreIds,
                         platforms = listOf(platform.id),
-                        platformLogoUrl = assignedPlatformLogoUrl
+                        platformLogoUrl = assignedPlatformLogoUrl,
+                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon
                     )
                 }
             }
@@ -3368,7 +3379,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             year = year,
                             rating = DiscoveryCatalogs.formatImdbScore(best.voteAverage),
                             platforms = listOf(platform.id),
-                            platformLogoUrl = assignedPlatformLogoUrl
+                            platformLogoUrl = assignedPlatformLogoUrl,
+                            isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon
                         )
                     }
                 }.awaitAll().filterNotNull()
@@ -4657,6 +4669,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     effectivePlatformInfo != null -> if (effectivePlatformInfo.localLogoRes != null) null else effectivePlatformInfo.logoUrl
                     else -> contentItem.platformLogoUrl
                 }
+                val finalIsPlatformLogoSquare = when {
+                    effectivePlatformInfo != null -> if (effectivePlatformInfo.localLogoRes != null) false else effectivePlatformInfo.isSquareIcon
+                    else -> contentItem.isPlatformLogoSquare
+                }
 
                 val episodes = if (isTv) {
                     tvEpisodes
@@ -4699,6 +4715,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     trailerUrl = trailerUrl,
                     logoUrl = logoUrl,
                     platformLogoUrl = finalPlatformLogoUrl,
+                    isPlatformLogoSquare = finalIsPlatformLogoSquare,
                     similarItems = emptyList()
                 )
 
@@ -4801,6 +4818,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     platformLogoUrl = when {
                                         resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) null else resolvedPlatform.logoUrl
                                         else -> finalDetail.platformLogoUrl
+                                    },
+                                    isPlatformLogoSquare = when {
+                                        resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) false else resolvedPlatform.isSquareIcon
+                                        else -> finalDetail.isPlatformLogoSquare
                                     }
                                 )
                             }
@@ -4836,6 +4857,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     platformLogoUrl = when {
                                         resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) null else resolvedPlatform.logoUrl
                                         else -> finalDetail.platformLogoUrl
+                                    },
+                                    isPlatformLogoSquare = when {
+                                        resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) false else resolvedPlatform.isSquareIcon
+                                        else -> finalDetail.isPlatformLogoSquare
                                     }
                                 )
                             }

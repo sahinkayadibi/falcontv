@@ -4,6 +4,7 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.PlatformLogoInfo
 import com.example.falcontv.data.model.buildPlatformLogoInfo
+import com.example.falcontv.data.model.getPlatformTransparentLogoRes
 import com.google.gson.annotations.SerializedName
 
 data class TmdbResponse<T>(
@@ -159,16 +160,26 @@ data class TmdbTvPlatformSummary(
         get() = resolveTvPlatformLogo(networks, watchProviders)
 }
 
-fun resolveTvPlatformLogo(
-    networks: List<TmdbNetwork>?,
-    watchProviders: TmdbItemWatchProvidersResponse?
-): PlatformLogoInfo? {
-    networks.orEmpty().forEach { net ->
-        val name = net.name?.trim().orEmpty()
-        if (name.isNotBlank()) {
-            buildPlatformLogoInfo(name, net.logoPath)?.let { return it }
+private fun findLocalPlatformLogo(names: Sequence<String?>): PlatformLogoInfo? {
+    for (rawName in names) {
+        val cleanName = rawName?.trim().orEmpty()
+        if (cleanName.isBlank()) continue
+        val localRes = getPlatformTransparentLogoRes(cleanName)
+        if (localRes != null) {
+            return PlatformLogoInfo(
+                name = cleanName,
+                logoUrl = null,
+                localLogoRes = localRes,
+                isSquareIcon = false
+            )
         }
     }
+    return null
+}
+
+private fun resolveFlatrateWatchProviderLogo(
+    watchProviders: TmdbItemWatchProvidersResponse?
+): PlatformLogoInfo? {
     val results = watchProviders?.results ?: return null
     val providerGroups = listOf(
         results["TR"]?.flatrate,
@@ -178,8 +189,47 @@ fun resolveTvPlatformLogo(
         group.orEmpty().forEach { provider ->
             val name = provider.providerName?.trim().orEmpty()
             if (name.isNotBlank()) {
-                buildPlatformLogoInfo(name, provider.logoPath)?.let { return it }
+                buildPlatformLogoInfo(
+                    rawName = name,
+                    tmdbLogoPathOrUrl = provider.logoPath,
+                    isSquareIcon = true
+                )?.let { return it }
             }
+        }
+    }
+    return null
+}
+
+fun resolveTvPlatformLogo(
+    networks: List<TmdbNetwork>?,
+    watchProviders: TmdbItemWatchProvidersResponse?
+): PlatformLogoInfo? {
+    val results = watchProviders?.results
+    val trFlatrate = results?.get("TR")?.flatrate.orEmpty()
+    val usFlatrate = results?.get("US")?.flatrate.orEmpty()
+    val networkList = networks.orEmpty()
+
+    // 1) Local transparent drawable matches (tabii, blutv [only BluTV, excl. global Max/HBO], gain, tod)
+    findLocalPlatformLogo(
+        sequence {
+            trFlatrate.forEach { yield(it.providerName) }
+            usFlatrate.forEach { yield(it.providerName) }
+            networkList.forEach { yield(it.name) }
+        }
+    )?.let { return it }
+
+    // 2) TMDB watch/providers (TR.flatrate, fallback US.flatrate) square icons
+    resolveFlatrateWatchProviderLogo(watchProviders)?.let { return it }
+
+    // 3) Fallback to networks (Show TV, Kanal D, Star TV, TRT 1, NOW, etc.)
+    networkList.forEach { net ->
+        val name = net.name?.trim().orEmpty()
+        if (name.isNotBlank()) {
+            buildPlatformLogoInfo(
+                rawName = name,
+                tmdbLogoPathOrUrl = net.logoPath,
+                isSquareIcon = false
+            )?.let { return it }
         }
     }
     return null
@@ -189,21 +239,19 @@ fun resolveMoviePlatformLogo(
     watchProviders: TmdbItemWatchProvidersResponse?
 ): PlatformLogoInfo? {
     val results = watchProviders?.results ?: return null
-    val providerGroups = listOf(
-        results["TR"]?.flatrate,
-        results["TR"]?.rent,
-        results["TR"]?.buy,
-        results["US"]?.flatrate
-    )
-    for (group in providerGroups) {
-        group.orEmpty().forEach { provider ->
-            val name = provider.providerName?.trim().orEmpty()
-            if (name.isNotBlank()) {
-                buildPlatformLogoInfo(name, provider.logoPath)?.let { return it }
-            }
+    val trFlatrate = results["TR"]?.flatrate.orEmpty()
+    val usFlatrate = results["US"]?.flatrate.orEmpty()
+
+    // 1) Local transparent drawable matches (tabii, blutv [only BluTV, excl. global Max/HBO], gain, tod)
+    findLocalPlatformLogo(
+        sequence {
+            trFlatrate.forEach { yield(it.providerName) }
+            usFlatrate.forEach { yield(it.providerName) }
         }
-    }
-    return null
+    )?.let { return it }
+
+    // 2) TMDB watch/providers (TR.flatrate, fallback US.flatrate) square icons
+    return resolveFlatrateWatchProviderLogo(watchProviders)
 }
 
 data class TmdbMovieDetail(
