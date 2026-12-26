@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -256,10 +259,10 @@ fun ContentDetailScreen(
         }
     }
 
-    LaunchedEffect(detail.title, detail.episodes.size, resumeCandidate?.first?.url, isTv) {
+    LaunchedEffect(Unit, detail.title, detail.episodes.size, resumeCandidate?.first?.url, isTv) {
         if (isTv) {
-            repeat(5) { attempt ->
-                delay(if (attempt == 0) 80L else 60L)
+            repeat(8) { attempt ->
+                delay(if (attempt == 0) 80L else 50L)
                 if (primaryPlayFocusRequester.safeRequestFocus()) {
                     return@LaunchedEffect
                 }
@@ -279,6 +282,7 @@ fun ContentDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .focusGroup()
             .background(screenBackgroundBrush)
     ) {
         // 2. İçerik (Infuse / Plex tarzı üst-sağ net arka plan + sola ve alta koyu sinematik erime)
@@ -505,10 +509,13 @@ fun ContentDetailScreen(
                     val resumeProgress = resumeCandidate?.second
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusGroup(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val hasReplay = resumeProgress != null && primaryEpisode != null
                         Button(
                             onClick = {
                                 if (primaryEpisode != null && primaryEpisode.url.isNotBlank()) {
@@ -527,6 +534,10 @@ fun ContentDetailScreen(
                                 .weight(1f)
                                 .height(52.dp)
                                 .focusRequester(primaryPlayFocusRequester)
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    if (!hasReplay) right = FocusRequester.Cancel
+                                }
                                 .tvFocusHighlight(
                                     shape = RoundedCornerShape(30.dp),
                                     borderColor = Color(0xFF8B5CF6),
@@ -566,13 +577,14 @@ fun ContentDetailScreen(
                             }
                         }
 
-                        if (resumeProgress != null && primaryEpisode != null) {
+                        if (hasReplay) {
                             Surface(
                                 shape = CircleShape,
                                 color = ambientButtonColor,
                                 border = BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(52.dp)
+                                    .focusProperties { right = FocusRequester.Cancel }
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                                     .clickable { onPlayFromBeginning(primaryEpisode) }
                             ) {
@@ -620,13 +632,15 @@ fun ContentDetailScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // ACTION ICON BUTTONS (Kaydet, Favori, Fragman, İndir, Paylaş)
+                    // ACTION ICON BUTTONS (Kaydet, Favori, Fragman, İndir, Paylaş, Gizle)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusGroup(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Kaydettiklerim
+                        // Kaydettiklerim (En soldaki)
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
@@ -634,6 +648,7 @@ fun ContentDetailScreen(
                                 border = if (isSaved) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .focusProperties { left = FocusRequester.Cancel }
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
                                         val added = onToggleSaved()
@@ -796,7 +811,7 @@ fun ContentDetailScreen(
                             Text("Paylaş", fontSize = 11.sp, color = Color.Gray)
                         }
 
-                        // Bir daha gösterme / Gizle
+                        // Bir daha gösterme / Gizle (En sağdaki)
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
@@ -804,6 +819,7 @@ fun ContentDetailScreen(
                                 border = if (isHidden) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
+                                    .focusProperties { right = FocusRequester.Cancel }
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
                                     .clickable {
                                         val isNowHidden = onToggleHidden()
@@ -859,15 +875,23 @@ fun ContentDetailScreen(
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(vertical = 12.dp)
+                    modifier = Modifier
+                        .padding(vertical = 12.dp)
+                        .focusGroup()
                 ) {
-                    items(sectionTabs) { tab ->
+                    itemsIndexed(sectionTabs) { index, tab ->
                         val isSelected = activeTab == tab
+                        val isFirst = index == 0
+                        val isLast = index == sectionTabs.lastIndex
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = if (isSelected) Color(0xFF8B5CF6) else ambientButtonColor,
                             border = if (isSelected) null else BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier
+                                .focusProperties {
+                                    if (isFirst) left = FocusRequester.Cancel
+                                    if (isLast) right = FocusRequester.Cancel
+                                }
                                 .tvFocusHighlight(shape = RoundedCornerShape(20.dp), scaleOnFocus = 1.05f)
                                 .clickable { activeTab = tab }
                         ) {
@@ -907,14 +931,22 @@ fun ContentDetailScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         if (episodesBySeason.isNotEmpty()) {
+                            val seasonList = episodesBySeason.keys.toList()
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(vertical = 2.dp)
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                                modifier = Modifier.focusGroup()
                             ) {
-                                items(episodesBySeason.keys.toList()) { season ->
+                                itemsIndexed(seasonList) { index, season ->
                                     val isSelected = season == selectedSeason
+                                    val isFirst = index == 0
+                                    val isLast = index == seasonList.lastIndex
                                     Surface(
                                         modifier = Modifier
+                                            .focusProperties {
+                                                if (isFirst) left = FocusRequester.Cancel
+                                                if (isLast) right = FocusRequester.Cancel
+                                            }
                                             .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
                                             .clickable { selectedSeason = season },
                                         shape = RoundedCornerShape(14.dp),
@@ -1248,18 +1280,25 @@ fun ContentDetailScreen(
 
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.focusGroup()
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = displayCast,
-                                key = { actor -> "${actor.personId}_${actor.name}_${actor.character}" }
-                            ) { actor ->
+                                key = { _, actor -> "${actor.personId}_${actor.name}_${actor.character}" }
+                            ) { index, actor ->
+                                val isFirst = index == 0
+                                val isLast = index == displayCast.lastIndex
                                 val cardShape = RoundedCornerShape(14.dp)
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .width(96.dp)
                                         .clip(cardShape)
+                                        .focusProperties {
+                                            if (isFirst) left = FocusRequester.Cancel
+                                            if (isLast) right = FocusRequester.Cancel
+                                        }
                                         .tvFocusHighlight(
                                             shape = cardShape,
                                             scaleOnFocus = 1.07f,
@@ -1536,15 +1575,23 @@ fun ContentDetailScreen(
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusGroup()
                             ) {
-                                items(
+                                itemsIndexed(
                                     displaySimilarItems,
-                                    key = { item -> item.id.ifBlank { item.detailUrl.ifBlank { item.title } } }
-                                ) { similar ->
+                                    key = { _, item -> item.id.ifBlank { item.detailUrl.ifBlank { item.title } } }
+                                ) { index, similar ->
+                                    val isFirst = index == 0
+                                    val isLast = index == displaySimilarItems.lastIndex
                                     Card(
                                         modifier = Modifier
                                             .width(140.dp)
+                                            .focusProperties {
+                                                if (isFirst) left = FocusRequester.Cancel
+                                                if (isLast) right = FocusRequester.Cancel
+                                            }
                                             .tvFocusHighlight(
                                                 shape = RoundedCornerShape(14.dp),
                                                 borderColor = Color(0xFF8B5CF6),
@@ -2542,6 +2589,8 @@ private fun InlineTrailerWebView(
                 setBackgroundColor(android.graphics.Color.BLACK)
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
+                isFocusable = false
+                isFocusableInTouchMode = false
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
@@ -2570,9 +2619,11 @@ private fun InlineTrailerWebView(
             }
         },
         update = { webView ->
+            webView.isFocusable = false
+            webView.isFocusableInTouchMode = false
             webViewRef = webView
         },
-        modifier = modifier
+        modifier = modifier.focusProperties { canFocus = false }
     )
 }
 

@@ -39,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -519,32 +520,42 @@ fun FalconTvApp(
             onBack = { viewModel.dismissWebPlayer() }
         )
     } else {
-        HomeScreen(
-            catalogState = catalogState,
-            activeProvider = activeProvider,
-            searchQuery = searchQuery,
-            favoriteItems = favoriteItems,
-            continueWatchingItems = continueWatchingItems,
-            isLoadingDetail = isLoadingDetail,
-            isExtractingStream = (selectedContentDetail == null) && (isExtractingStream || sniffingPageUrl != null),
-            streamExtractError = if (selectedContentDetail == null) streamExtractError else null,
-            onOpenProviderManager = { viewModel.showProviderManager(true) },
-            onOpenSourceDialog = { viewModel.showSourceDialog(true) },
-            onRefresh = { viewModel.fetchCatalogForActiveProvider() },
-            onSearchQueryChanged = { query -> viewModel.searchActiveProvider(query) },
-            onContentItemSelected = { item ->
-                if (searchQuery.trim().length >= 2) {
-                    viewModel.commitSearchToHistory(searchQuery)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties {
+                    if (selectedContentDetail != null) {
+                        canFocus = false
+                    }
                 }
-                viewModel.openContentDetail(item)
-            },
-            onToggleFavorite = { item -> viewModel.toggleFavorite(item) },
-            onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
-            onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
-            onClearError = { viewModel.clearStreamError() },
-            isSplashVisible = showSplashOverlay,
-            viewModel = viewModel
-        )
+        ) {
+            HomeScreen(
+                catalogState = catalogState,
+                activeProvider = activeProvider,
+                searchQuery = searchQuery,
+                favoriteItems = favoriteItems,
+                continueWatchingItems = continueWatchingItems,
+                isLoadingDetail = isLoadingDetail,
+                isExtractingStream = (selectedContentDetail == null) && (isExtractingStream || sniffingPageUrl != null),
+                streamExtractError = if (selectedContentDetail == null) streamExtractError else null,
+                onOpenProviderManager = { viewModel.showProviderManager(true) },
+                onOpenSourceDialog = { viewModel.showSourceDialog(true) },
+                onRefresh = { viewModel.fetchCatalogForActiveProvider() },
+                onSearchQueryChanged = { query -> viewModel.searchActiveProvider(query) },
+                onContentItemSelected = { item ->
+                    if (searchQuery.trim().length >= 2) {
+                        viewModel.commitSearchToHistory(searchQuery)
+                    }
+                    viewModel.openContentDetail(item)
+                },
+                onToggleFavorite = { item -> viewModel.toggleFavorite(item) },
+                onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
+                onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
+                onClearError = { viewModel.clearStreamError() },
+                isSplashVisible = showSplashOverlay,
+                viewModel = viewModel
+            )
+        }
     }
 
     if (currentPlaying == null && playingWebPage == null) {
