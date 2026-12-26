@@ -206,8 +206,12 @@ fun ContentDetailScreen(
         listOf("Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
     }
 
-    var activeTab by remember(detail) {
+    var activeTab by remember(detail.title) {
         mutableStateOf(if (isSeries) "Bölümler" else "Oyuncular")
+    }
+
+    LaunchedEffect(detail.title) {
+        runCatching { listState.scrollToItem(0) }
     }
 
     LaunchedEffect(activeTab, isSeries) {
@@ -1521,60 +1525,82 @@ fun ContentDetailScreen(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                         )
 
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            items(displaySimilarItems) { similar ->
-                                Card(
-                                    modifier = Modifier
-                                        .width(130.dp)
-                                        .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.04f)
-                                        .clickable {
-                                            onSelectSimilarContent?.invoke(similar)
-                                        },
-                                    colors = CardDefaults.cardColors(containerColor = ambientCardColor),
-                                    border = BorderStroke(1.dp, ambientBorderColor),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Column {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(180.dp)
-                                                .background(ambientCardColor)
-                                        ) {
-                                            if (similar.posterUrl.isNotBlank()) {
-                                                AsyncImage(
-                                                    model = similar.posterUrl,
-                                                    contentDescription = similar.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
+                        if (displaySimilarItems.isEmpty()) {
+                            Text(
+                                text = "Benzer içerikler hazırlanıyor...",
+                                fontSize = 13.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                            )
+                        } else {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(
+                                    displaySimilarItems,
+                                    key = { item -> item.id.ifBlank { item.detailUrl.ifBlank { item.title } } }
+                                ) { similar ->
+                                    Card(
+                                        modifier = Modifier
+                                            .width(140.dp)
+                                            .tvFocusHighlight(
+                                                shape = RoundedCornerShape(14.dp),
+                                                borderColor = Color(0xFF8B5CF6),
+                                                borderWidth = 2.5.dp,
+                                                scaleOnFocus = 1.05f,
+                                                glowColor = Color(0xFF8B5CF6)
+                                            )
+                                            .clickable {
+                                                onSelectSimilarContent?.invoke(similar)
+                                            },
+                                        colors = CardDefaults.cardColors(containerColor = ambientCardColor),
+                                        border = BorderStroke(1.dp, ambientBorderColor),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Column {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(2f / 3f)
+                                                    .background(ambientCardColor)
+                                            ) {
+                                                if (similar.posterUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = similar.posterUrl,
+                                                        contentDescription = similar.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                                if (similar.rating.isNotBlank()) {
+                                                    PosterRatingBadge(
+                                                        rating = similar.rating,
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopStart)
+                                                            .padding(6.dp)
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Text(
+                                                    text = similar.title,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = if (similar.year.isNotBlank()) similar.year else similar.category,
+                                                    fontSize = 11.sp,
+                                                    color = Color.Gray,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            if (similar.rating.isNotBlank()) {
-                                                PosterRatingBadge(
-                                                    rating = similar.rating,
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopStart)
-                                                        .padding(6.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.padding(8.dp)) {
-                                            Text(
-                                                text = similar.title,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = similar.year,
-                                                fontSize = 11.sp,
-                                                color = Color.Gray
-                                            )
                                         }
                                     }
                                 }

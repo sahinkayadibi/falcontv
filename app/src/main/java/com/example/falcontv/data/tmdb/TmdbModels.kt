@@ -1,5 +1,7 @@
 package com.example.falcontv.data.tmdb
 
+import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.google.gson.annotations.SerializedName
 
 data class TmdbResponse<T>(
@@ -299,4 +301,29 @@ data class TmdbPersonCreditItem(
 data class TmdbPersonCombinedCreditsResponse(
     @SerializedName("cast") val cast: List<TmdbPersonCreditItem>?
 )
+
+fun TmdbMovie.toContentItem(): ContentItem = ContentItem(
+    id = "tmdb_movie_$id",
+    title = title,
+    posterUrl = fullPosterUrl,
+    backdropUrl = fullBackdropUrl,
+    detailUrl = "tmdb://movie/$id",
+    category = "Film",
+    providerName = "TMDb",
+    year = releaseYear,
+    rating = DiscoveryCatalogs.formatImdbScore(voteAverage)
+)
+
+fun TmdbTvShow.toContentItem(): ContentItem = ContentItem(
+    id = "tmdb_tv_$id",
+    title = name,
+    posterUrl = fullPosterUrl,
+    backdropUrl = fullBackdropUrl,
+    detailUrl = "tmdb://tv/$id",
+    category = "Dizi",
+    providerName = "TMDb",
+    year = releaseYear,
+    rating = DiscoveryCatalogs.formatImdbScore(voteAverage)
+)
+
 

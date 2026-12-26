@@ -25,6 +25,7 @@ import com.example.falcontv.data.model.EpisodeTrackingHelper
 import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.HOME_CATEGORY_MAX_PAGES
 import com.example.falcontv.data.model.HeroBannerItem
+import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.HomeCategoryDateHelper
 import com.example.falcontv.data.model.HomeCategoryRowState
 import com.example.falcontv.data.model.HomeCategoryType
@@ -74,6 +75,7 @@ import com.example.falcontv.data.sync.AccountSyncManager
 import com.example.falcontv.data.sync.SyncOutcome
 import com.example.falcontv.data.sync.SyncStatusState
 import com.example.falcontv.data.tmdb.TmdbClient
+import com.example.falcontv.data.tmdb.toContentItem
 import com.example.falcontv.data.update.AppUpdateHelper
 import com.example.falcontv.data.update.AppUpdateManager
 import com.example.falcontv.data.update.AppUpdateState
@@ -3994,6 +3996,195 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.distinctBy { it.detailUrl }
     }
 
+    fun getAllCatalogItems(): List<ContentItem> {
+        val itemsList = LinkedHashSet<ContentItem>()
+
+        (_catalogState.value as? CatalogUiState.Success)?.items?.let { itemsList.addAll(it) }
+        (_movieGenreState.value as? CatalogUiState.Success)?.items?.let { itemsList.addAll(it) }
+        (_seriesGenreState.value as? CatalogUiState.Success)?.items?.let { itemsList.addAll(it) }
+        (_forYouState.value as? CatalogUiState.Success)?.items?.let { itemsList.addAll(it) }
+        (_platformContentState.value as? CatalogUiState.Success)?.items?.let { itemsList.addAll(it) }
+
+        _homeCategoryRows.value.values.forEach { rowState ->
+            itemsList.addAll(rowState.items)
+        }
+
+        runCatching { itemsList.addAll(repository.getFavoriteItems()) }
+        runCatching { itemsList.addAll(repository.getSavedItems()) }
+
+        return itemsList.distinctBy { item ->
+            val key = HiddenContentHelper.canonicalKey(item.detailUrl)
+            if (key.isNotBlank()) key else HiddenContentHelper.normalizeTitle(item.title)
+        }
+    }
+
+    fun getSimilarItems(
+        currentItem: ContentItem,
+        currentDetail: ContentDetail? = null,
+        tmdbRecommendations: List<ContentItem> = emptyList()
+    ): List<ContentItem> {
+        val hidden = _hiddenItems.value
+        val catalog = getAllCatalogItems()
+
+        val targetIsSeries = currentDetail?.isSeries == true ||
+                (currentDetail?.episodes?.size ?: 0) > 1 ||
+                currentItem.category.contains("dizi", ignoreCase = true) ||
+                currentItem.category.contains("anime", ignoreCase = true) ||
+                currentItem.detailUrl.contains("tmdb://tv/", ignoreCase = true)
+
+        fun isSelf(cand: ContentItem): Boolean {
+            if (cand.id.isNotBlank() && currentItem.id.isNotBlank() && cand.id == currentItem.id) return true
+            if (cand.detailUrl.isNotBlank() && currentItem.detailUrl.isNotBlank()) {
+                val keyCand = HiddenContentHelper.canonicalKey(cand.detailUrl)
+                val keyTarget = HiddenContentHelper.canonicalKey(currentItem.detailUrl)
+                if (keyCand.isNotBlank() && keyCand == keyTarget) return true
+            }
+            val normCand = HiddenContentHelper.normalizeTitle(cand.title)
+            val normTarget = HiddenContentHelper.normalizeTitle(currentItem.title)
+            return normCand.isNotBlank() && normCand == normTarget
+        }
+
+        fun extractGenreTokens(rawCategory: String?, genreList: List<String>?): Set<String> {
+            val tokens = mutableSetOf<String>()
+            genreList?.forEach { g ->
+                g.split(",", "/", "•", "&", "|", "-").forEach { sub ->
+                    val norm = sub.trim().lowercase(Locale("tr", "TR"))
+                    if (norm.isNotBlank()) tokens.add(norm)
+                }
+            }
+            rawCategory?.split(",", "/", "•", "&", "|", "-")?.forEach { sub ->
+                val norm = sub.trim().lowercase(Locale("tr", "TR"))
+                if (norm.isNotBlank() && norm != "genel" && norm != "film" && norm != "dizi") {
+                    tokens.add(norm)
+                }
+            }
+            return tokens
+        }
+
+        val targetGenres = extractGenreTokens(currentDetail?.category ?: currentItem.category, currentDetail?.genres)
+        val targetCountry = (currentDetail?.country ?: "").lowercase(Locale("tr", "TR"))
+        val isTargetTr = targetCountry.contains("tr") ||
+                targetCountry.contains("türkiye") ||
+                currentItem.title.contains("yerli", ignoreCase = true) ||
+                currentItem.category.contains("yerli", ignoreCase = true)
+        val targetYearInt = Regex("""\b(19\d{2}|20\d{2})\b""").find(currentDetail?.year ?: currentItem.year)?.value?.toIntOrNull()
+
+        val validCandidates = catalog.filter { cand ->
+            !isSelf(cand) && !HiddenContentHelper.isHidden(cand, hidden)
+        }
+
+        val (sameTypeCandidates, otherTypeCandidates) = validCandidates.partition { cand ->
+            val candIsSeries = cand.category.contains("dizi", ignoreCase = true) ||
+                    cand.category.contains("anime", ignoreCase = true) ||
+                    cand.detailUrl.contains("tmdb://tv/", ignoreCase = true)
+            candIsSeries == targetIsSeries
+        }
+
+        val resultList = mutableListOf<ContentItem>()
+        val addedKeys = mutableSetOf<String>()
+
+        fun addItem(item: ContentItem): Boolean {
+            val key = HiddenContentHelper.canonicalKey(item.detailUrl).ifBlank {
+                HiddenContentHelper.normalizeTitle(item.title)
+            }
+            if (key.isBlank() || addedKeys.contains(key)) return false
+            addedKeys.add(key)
+            resultList.add(item)
+            return true
+        }
+
+        // 1. Prioritize TMDB recommendations (preferring catalog matches)
+        if (tmdbRecommendations.isNotEmpty()) {
+            for (rec in tmdbRecommendations) {
+                if (resultList.size >= 12) break
+                if (isSelf(rec) || HiddenContentHelper.isHidden(rec, hidden)) continue
+
+                val catalogMatch = sameTypeCandidates.firstOrNull { cand ->
+                    val candKey = HiddenContentHelper.canonicalKey(cand.detailUrl)
+                    val recKey = HiddenContentHelper.canonicalKey(rec.detailUrl)
+                    (candKey.isNotBlank() && candKey == recKey) ||
+                            HiddenContentHelper.normalizeTitle(cand.title) == HiddenContentHelper.normalizeTitle(rec.title)
+                }
+                if (catalogMatch != null) {
+                    addItem(catalogMatch)
+                } else {
+                    addItem(rec)
+                }
+            }
+        }
+
+        fun calculateScore(cand: ContentItem): Double {
+            var score = 0.0
+
+            val candGenres = extractGenreTokens(cand.category, null)
+            val commonCount = candGenres.count { targetGenres.contains(it) }
+            score += commonCount * 30.0
+
+            val candCatLower = cand.category.lowercase(Locale("tr", "TR"))
+            val candTitleLower = cand.title.lowercase(Locale("tr", "TR"))
+            val isCandTr = candCatLower.contains("tr") ||
+                    candCatLower.contains("türkiye") ||
+                    candCatLower.contains("yerli") ||
+                    candTitleLower.contains("yerli")
+            if (isTargetTr == isCandTr) {
+                score += 15.0
+            }
+
+            val candYearInt = Regex("""\b(19\d{2}|20\d{2})\b""").find(cand.year)?.value?.toIntOrNull()
+            if (targetYearInt != null && candYearInt != null) {
+                if (kotlin.math.abs(targetYearInt - candYearInt) <= 3) {
+                    score += 10.0
+                }
+            }
+
+            val ratingStr = DiscoveryCatalogs.sanitizeImdbScoreText(cand.rating)
+            val ratingVal = ratingStr.toDoubleOrNull() ?: 0.0
+            if (ratingVal > 0) {
+                score += ratingVal * 2.0
+            }
+
+            return score
+        }
+
+        // 2. Score and append same content type candidates
+        if (resultList.size < 12) {
+            val scoredSameType = sameTypeCandidates
+                .filter { cand ->
+                    val key = HiddenContentHelper.canonicalKey(cand.detailUrl).ifBlank {
+                        HiddenContentHelper.normalizeTitle(cand.title)
+                    }
+                    !addedKeys.contains(key)
+                }
+                .map { it to calculateScore(it) }
+                .sortedByDescending { it.second }
+
+            for ((item, _) in scoredSameType) {
+                if (resultList.size >= 12) break
+                addItem(item)
+            }
+        }
+
+        // 3. Fallback if still under 12: score and append other type candidates
+        if (resultList.size < 12) {
+            val scoredOtherType = otherTypeCandidates
+                .filter { cand ->
+                    val key = HiddenContentHelper.canonicalKey(cand.detailUrl).ifBlank {
+                        HiddenContentHelper.normalizeTitle(cand.title)
+                    }
+                    !addedKeys.contains(key)
+                }
+                .map { it to calculateScore(it) }
+                .sortedByDescending { it.second }
+
+            for ((item, _) in scoredOtherType) {
+                if (resultList.size >= 12) break
+                addItem(item)
+            }
+        }
+
+        return resultList.take(12)
+    }
+
     fun openContentDetail(contentItem: ContentItem) {
         // 1) If this item is a favorited/saved Live TV or M3U channel, play it directly without scraping HTML
         val matchedLiveChannel = _liveTvChannels.value.firstOrNull { ch ->
@@ -4074,11 +4265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isLoadingDetail.value = true
             _streamExtractError.value = null
 
-            val currentCatalogItems = (_catalogState.value as? CatalogUiState.Success)?.items ?: emptyList()
-            val similarFromCatalog = currentCatalogItems.filter { 
-                it.title != contentItem.title && 
-                (it.category.equals(contentItem.category, ignoreCase = true) || contentItem.category == "Genel")
-            }.take(6)
+            val initialCatalogSimilar = getSimilarItems(contentItem)
 
             if (contentItem.detailUrl.startsWith("tmdb://")) {
                 val uriStr = contentItem.detailUrl.substringAfter("tmdb://")
@@ -4100,6 +4287,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var tvEpisodes = emptyList<Episode>()
                 var logoUrl: String? = null
                 var tmdbLastAiredKey: String? = null
+
+                var tmdbRecs = emptyList<ContentItem>()
 
                 if (tmdbId > 0) {
                     if (isTv) {
@@ -4154,6 +4343,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                             }
                         }
+                        tmdbRecs = runCatching {
+                            tmdbClient.getTvRecommendations(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                        }.getOrDefault(emptyList())
                     } else {
                         tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
                             title = m.title
@@ -4173,6 +4365,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                             }
                         }
+                        tmdbRecs = runCatching {
+                            tmdbClient.getMovieRecommendations(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                        }.getOrDefault(emptyList())
                     }
                 }
 
@@ -4194,7 +4389,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "$title (${year}), yüksek kaliteli Türkçe alt yazı ve ses seçeneğiyle Falcon TV koleksiyonunda yer almaktadır. Keyifli seyirler dileriz!"
                 }
 
-                _selectedContentDetail.value = ContentDetail(
+                val baseTmdbDetail = ContentDetail(
                     title = title,
                     originalTitle = originalTitle,
                     posterUrl = posterUrl,
@@ -4215,7 +4410,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     genres = genres,
                     trailerUrl = trailerUrl,
                     logoUrl = logoUrl,
-                    similarItems = similarFromCatalog
+                    similarItems = emptyList()
+                )
+
+                _selectedContentDetail.value = baseTmdbDetail.copy(
+                    similarItems = getSimilarItems(contentItem, baseTmdbDetail, tmdbRecs)
                 )
                 _isLoadingDetail.value = false
                 if (isTv) {
@@ -4270,6 +4469,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     scrapedDetail.copy(posterUrl = contentItem.posterUrl)
                 } else scrapedDetail
 
+                finalDetail = finalDetail.copy(
+                    similarItems = getSimilarItems(contentItem, finalDetail)
+                )
+
+                var tmdbRecs = emptyList<ContentItem>()
+
                 // Try enriching with TMDB Search for real cast, backdrop, and overview
                 tmdbClient.searchMulti(contentItem.title).onSuccess { searchResults ->
                     val topResult = searchResults.firstOrNull()
@@ -4298,6 +4503,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     logoUrl = tv.bestLogoUrl ?: finalDetail.logoUrl
                                 )
                             }
+                            tmdbRecs = runCatching {
+                                tmdbClient.getTvRecommendations(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                            }.getOrDefault(emptyList())
                         } else {
                             tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
                                 var tUrl = finalDetail.trailerUrl
@@ -4321,6 +4529,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     logoUrl = m.bestLogoUrl ?: finalDetail.logoUrl
                                 )
                             }
+                            tmdbRecs = runCatching {
+                                tmdbClient.getMovieRecommendations(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                            }.getOrDefault(emptyList())
                         }
                     }
                 }
@@ -4357,10 +4568,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                        finalDetail.category.lowercase().contains("dizi") || 
                                        finalDetail.category.lowercase().contains("anime")
 
+                val updatedSimilar = getSimilarItems(contentItem, finalDetail, tmdbRecs)
+
                 _selectedContentDetail.value = finalDetail.copy(
                     description = cleanDescription,
                     isSeries = detectedIsSeries,
-                    similarItems = if (finalDetail.similarItems.isEmpty()) similarFromCatalog else finalDetail.similarItems
+                    similarItems = updatedSimilar
                 )
                 _isLoadingDetail.value = false
                 if (detectedIsSeries && finalDetail.episodes.isNotEmpty()) {
