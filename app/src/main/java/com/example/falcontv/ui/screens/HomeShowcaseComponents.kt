@@ -114,6 +114,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -707,6 +708,296 @@ fun FalconSearchHistoryStrip(
 }
 
 /**
+ * Dev Boyutlu İçi Boş Konturlu Sıra Numarası (Amazon Prime Video / Netflix Hero Stili).
+ */
+@Composable
+private fun DevHeroRankNumber(
+    rank: Int,
+    isDoubleDigit: Boolean,
+    isTv: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val rankFontSize = if (isDoubleDigit) {
+        if (isTv) 80.sp else 94.sp
+    } else {
+        if (isTv) 96.sp else 122.sp
+    }
+    val rankLetterSpacing = if (isDoubleDigit) (-6).sp else (-3).sp
+    val strokeWidth = if (isTv) 4.5f else 5.5f
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.BottomStart
+    ) {
+        // Arka siyah gölge konturu (100% okunurluk sağlar)
+        Text(
+            text = "$rank",
+            fontSize = rankFontSize,
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.SansSerif,
+            style = TextStyle(
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                drawStyle = Stroke(
+                    width = strokeWidth + 3f,
+                    join = StrokeJoin.Round
+                )
+            ),
+            color = Color.Black.copy(alpha = 0.65f),
+            letterSpacing = rankLetterSpacing,
+            maxLines = 1,
+            softWrap = false
+        )
+        // Ön kontur (içi hafif transparan/konturlu stil, dış çizgisi net gümüş-beyaz konturlu + yumuşak gölge)
+        Text(
+            text = "$rank",
+            fontSize = rankFontSize,
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.SansSerif,
+            style = TextStyle(
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                drawStyle = Stroke(
+                    width = strokeWidth,
+                    join = StrokeJoin.Round
+                ),
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    offset = Offset(0f, 4f),
+                    blurRadius = 12f
+                )
+            ),
+            color = Color(0xFFE2E8F0).copy(alpha = 0.92f),
+            letterSpacing = rankLetterSpacing,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * Hero Banner İçerik Kolonu (Rozetler, Başlık/Logo, Özet ve Aksiyon Butonları).
+ */
+@Composable
+private fun HeroBannerContentColumn(
+    hero: HeroBannerItem,
+    isTv: Boolean,
+    isCurrentPage: Boolean,
+    isSaved: Boolean,
+    onPlayNow: (HeroBannerItem) -> Unit,
+    onOpenDetails: (HeroBannerItem) -> Unit,
+    onToggleSave: (HeroBannerItem) -> Unit,
+    playButtonFocusRequester: FocusRequester?,
+    onMoveUpFromActions: (() -> Boolean)?,
+    onMoveDownFromActions: (() -> Boolean)?,
+    onMoveLeftToSideRail: (() -> Boolean)?,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        // Metadata Etiket Şeridi
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            HeroMetaPill(
+                text = hero.badgeLabel,
+                highlighted = true
+            )
+            if (hero.rating > 0.0) {
+                HeroMetaPill(
+                    text = "★ ${String.format(Locale.US, "%.1f", hero.rating)}"
+                )
+            }
+            if (hero.year.isNotBlank()) {
+                HeroMetaPill(text = hero.year)
+            }
+            if (hero.durationLabel.isNotBlank()) {
+                HeroMetaPill(text = hero.durationLabel)
+            }
+            if (hero.primaryGenre.isNotBlank()) {
+                HeroMetaPill(text = hero.primaryGenre)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(if (isTv) 5.dp else 10.dp))
+
+        var logoLoadFailed by remember(hero.logoUrl) { mutableStateOf(false) }
+        val showLogo = !hero.logoUrl.isNullOrBlank() && !logoLoadFailed
+
+        if (showLogo) {
+            val maxLogoHeight = if (isTv) 46.dp else 44.dp
+            AsyncImage(
+                model = hero.logoUrl,
+                contentDescription = hero.title,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.CenterStart,
+                onError = { logoLoadFailed = true },
+                modifier = Modifier
+                    .fillMaxWidth(if (isTv) 0.65f else 0.65f)
+                    .heightIn(max = maxLogoHeight)
+                    .padding(bottom = 3.dp)
+            )
+        } else {
+            Text(
+                text = hero.title,
+                color = Color.White,
+                fontSize = if (isTv) 19.sp else 24.sp,
+                lineHeight = if (isTv) 23.sp else 28.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = if (isTv) 1 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.height(if (isTv) 3.dp else 6.dp))
+
+        Text(
+            text = hero.overview,
+            color = Color.White.copy(alpha = 0.80f),
+            fontSize = if (isTv) 11.5.sp else 12.5.sp,
+            lineHeight = if (isTv) 15.sp else 17.sp,
+            maxLines = if (isTv) 1 else 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(if (isTv) 8.dp else 14.dp))
+
+        val actionButtonHeight = if (isTv) 38.dp else 46.dp
+        val actionButtonShape = RoundedCornerShape(if (isTv) 13.dp else 16.dp)
+
+        // Aksiyon Butonları: Hemen İzle | Detaylar | Kaydet
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onPreviewKeyEvent { ev ->
+                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.DirectionUp -> onMoveUpFromActions?.invoke() ?: false
+                            Key.DirectionDown -> onMoveDownFromActions?.invoke() ?: false
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = { onPlayNow(hero) },
+                shape = actionButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF7ED89A),
+                    contentColor = Color(0xFF0A2414)
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .then(
+                        if (isTv) Modifier.widthIn(min = 148.dp) else Modifier.weight(1.1f)
+                    )
+                    .height(actionButtonHeight)
+                    .then(
+                        if (isCurrentPage && playButtonFocusRequester != null) {
+                            Modifier.focusRequester(playButtonFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .then(
+                        if (onMoveLeftToSideRail != null) {
+                            Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                    onMoveLeftToSideRail()
+                                } else {
+                                    false
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .tvFocusHighlight(
+                        shape = actionButtonShape,
+                        borderColor = Color.White,
+                        borderWidth = 2.5.dp,
+                        scaleOnFocus = 1.04f
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(if (isTv) 18.dp else 20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Hemen İzle",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (isTv) 13.sp else 14.sp,
+                    maxLines = 1
+                )
+            }
+
+            OutlinedButton(
+                onClick = { onOpenDetails(hero) },
+                shape = actionButtonShape,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.White.copy(alpha = 0.12f),
+                    contentColor = Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .then(
+                        if (isTv) Modifier.widthIn(min = 132.dp) else Modifier.weight(0.95f)
+                    )
+                    .height(actionButtonHeight)
+                    .tvFocusHighlight(
+                        shape = actionButtonShape,
+                        scaleOnFocus = 1.04f
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = null,
+                    modifier = Modifier.size(if (isTv) 17.dp else 18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Detaylar",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (isTv) 13.sp else 14.sp,
+                    maxLines = 1
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = if (isSaved) {
+                    Color(0xFF7ED89A).copy(alpha = 0.24f)
+                } else {
+                    Color.White.copy(alpha = 0.12f)
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSaved) Color(0xFF7ED89A) else Color.White.copy(alpha = 0.24f)
+                ),
+                modifier = Modifier
+                    .size(actionButtonHeight)
+                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                    .clickable { onToggleSave(hero) }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isSaved) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd,
+                        contentDescription = if (isSaved) "Kaydedildi" else "Kaydet",
+                        tint = if (isSaved) Color(0xFF7ED89A) else Color.White,
+                        modifier = Modifier.size(if (isTv) 19.dp else 21.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * Ekli tasarıma uygun büyük trend film kart şeridi (kaydırılabilir + ok butonlu + alt nokta göstergeli).
  */
 @Composable
@@ -724,7 +1015,7 @@ fun HeroMovieCarousel(
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
-    val heroCardHeight = if (isTv) 206.dp else 352.dp
+    val heroCardHeight = if (isTv) 212.dp else 352.dp
 
     if (items.isEmpty()) {
         // Yüklenirken sade yer tutucu kart (TV'de odak alınabilir ki aşağı/yukarı navigasyon kesilmesin)
@@ -826,7 +1117,7 @@ fun HeroMovieCarousel(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Yalnızca alt kısımda (0.45f..1.0f) metin, logo ve butonların okunaklılığı için yumuşak dikey koyu degrade
+                // Yalnızca alt kısımda metin, logo ve butonların okunaklılığı için yumuşak dikey koyu degrade
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -846,69 +1137,12 @@ fun HeroMovieCarousel(
                 val rank = page + 1
                 val isDoubleDigit = rank >= 10
 
-                val rankFontSize = if (isDoubleDigit) {
-                    if (isTv) 70.sp else 94.sp
-                } else {
-                    if (isTv) 92.sp else 122.sp
-                }
-                val rankLetterSpacing = if (isDoubleDigit) (-7).sp else (-4).sp
-                val strokeWidth = if (isTv) 4.5f else 5.5f
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(
-                            start = if (isDoubleDigit) (if (isTv) 10.dp else 14.dp) else (if (isTv) 14.dp else 18.dp),
-                            top = if (isTv) 6.dp else 10.dp
-                        )
-                ) {
-                    // Arka siyah gölge konturu (100% okunurluk sağlar)
-                    Text(
-                        text = "$rank",
-                        fontSize = rankFontSize,
-                        fontWeight = FontWeight.Black,
-                        fontFamily = FontFamily.SansSerif,
-                        style = TextStyle(
-                            drawStyle = Stroke(
-                                width = strokeWidth + 3f,
-                                join = StrokeJoin.Round
-                            )
-                        ),
-                        color = Color.Black.copy(alpha = 0.65f),
-                        letterSpacing = rankLetterSpacing,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    // Ön kontur (içi tamamen şeffaf/boş, dış çizgisi net beyaz-gümüş konturlu + yumuşak gölge)
-                    Text(
-                        text = "$rank",
-                        fontSize = rankFontSize,
-                        fontWeight = FontWeight.Black,
-                        fontFamily = FontFamily.SansSerif,
-                        style = TextStyle(
-                            drawStyle = Stroke(
-                                width = strokeWidth,
-                                join = StrokeJoin.Round
-                            ),
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.65f),
-                                offset = Offset(0f, 4f),
-                                blurRadius = 12f
-                            )
-                        ),
-                        color = Color(0xFFE2E8F0),
-                        letterSpacing = rankLetterSpacing,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-
                 // Sağ Üst Önceki / Sonraki Ok Butonları
                 if (items.size > 1) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(if (isTv) 10.dp else 14.dp),
+                            .padding(if (isTv) 12.dp else 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
@@ -952,218 +1186,78 @@ fun HeroMovieCarousel(
                     }
                 }
 
-                // Alt İçerik Alanı (Rozetler, Başlık, Özet, Aksiyon Butonları)
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = 16.dp,
-                            vertical = if (isTv) 11.dp else 16.dp
-                        )
-                ) {
-                    // Metadata Etiket Şeridi
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        HeroMetaPill(
-                            text = hero.badgeLabel,
-                            highlighted = true
-                        )
-                        if (hero.rating > 0.0) {
-                            HeroMetaPill(
-                                text = "★ ${String.format(Locale.US, "%.1f", hero.rating)}"
-                            )
-                        }
-                        if (hero.year.isNotBlank()) {
-                            HeroMetaPill(text = hero.year)
-                        }
-                        if (hero.durationLabel.isNotBlank()) {
-                            HeroMetaPill(text = hero.durationLabel)
-                        }
-                        if (hero.primaryGenre.isNotBlank()) {
-                            HeroMetaPill(text = hero.primaryGenre)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(if (isTv) 6.dp else 10.dp))
-
-                    var logoLoadFailed by remember(hero.logoUrl) { mutableStateOf(false) }
-                    val showLogo = !hero.logoUrl.isNullOrBlank() && !logoLoadFailed
-
-                    if (showLogo) {
-                        val maxLogoHeight = if (isTv) 52.dp else 44.dp
-                        AsyncImage(
-                            model = hero.logoUrl,
-                            contentDescription = hero.title,
-                            contentScale = ContentScale.Fit,
-                            alignment = Alignment.CenterStart,
-                            onError = { logoLoadFailed = true },
-                            modifier = Modifier
-                                .fillMaxWidth(if (isTv) 0.55f else 0.65f)
-                                .heightIn(max = maxLogoHeight)
-                                .padding(bottom = 4.dp)
-                        )
-                    } else {
-                        Text(
-                            text = hero.title,
-                            color = Color.White,
-                            fontSize = if (isTv) 19.sp else 24.sp,
-                            lineHeight = if (isTv) 23.sp else 28.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = if (isTv) 1 else 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(if (isTv) 3.dp else 6.dp))
-
-                    Text(
-                        text = hero.overview,
-                        color = Color.White.copy(alpha = 0.80f),
-                        fontSize = if (isTv) 11.5.sp else 12.5.sp,
-                        lineHeight = if (isTv) 15.sp else 17.sp,
-                        maxLines = if (isTv) 1 else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Spacer(modifier = Modifier.height(if (isTv) 9.dp else 14.dp))
-
-                    val actionButtonHeight = if (isTv) 38.dp else 46.dp
-                    val actionButtonShape = RoundedCornerShape(if (isTv) 13.dp else 16.dp)
-
-                    // Aksiyon Butonları: Hemen İzle | Detaylar | Kaydet
+                if (isTv) {
+                    // TV (Büyük Ekran) MODU: Dev Sıra Numarası ve İçerik Bloğu Alt Yan Yana (Row)
+                    // Sıra numarası solda, rozet/logo/başlık/butonlar sağda -> Asla çakışmaz!
                     Row(
                         modifier = Modifier
+                            .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .onPreviewKeyEvent { ev ->
-                                if (isTv && ev.type == KeyEventType.KeyDown) {
-                                    when (ev.key) {
-                                        Key.DirectionUp -> onMoveUpFromActions?.invoke() ?: false
-                                        Key.DirectionDown -> onMoveDownFromActions?.invoke() ?: false
-                                        else -> false
-                                    }
-                                } else {
-                                    false
-                                }
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(
+                                start = 16.dp,
+                                end = if (items.size > 1) 54.dp else 16.dp,
+                                bottom = 12.dp,
+                                top = 8.dp
+                            ),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
-                        Button(
-                            onClick = { onPlayNow(hero) },
-                            shape = actionButtonShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF7ED89A),
-                                contentColor = Color(0xFF0A2414)
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .then(
-                                    if (isTv) Modifier.widthIn(min = 148.dp) else Modifier.weight(1.1f)
-                                )
-                                .height(actionButtonHeight)
-                                .then(
-                                    if (isCurrentPage && playButtonFocusRequester != null) {
-                                        Modifier.focusRequester(playButtonFocusRequester)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .then(
-                                    if (onMoveLeftToSideRail != null) {
-                                        Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                onMoveLeftToSideRail()
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .tvFocusHighlight(
-                                    shape = actionButtonShape,
-                                    borderColor = Color.White,
-                                    borderWidth = 2.5.dp,
-                                    scaleOnFocus = 1.04f
-                                )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(if (isTv) 18.dp else 20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Hemen İzle",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = if (isTv) 13.sp else 14.sp,
-                                maxLines = 1
-                            )
-                        }
+                        // Sol Taraf: Dev Sıra Numarası
+                        DevHeroRankNumber(
+                            rank = rank,
+                            isDoubleDigit = isDoubleDigit,
+                            isTv = true
+                        )
 
-                        OutlinedButton(
-                            onClick = { onOpenDetails(hero) },
-                            shape = actionButtonShape,
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = Color.White.copy(alpha = 0.12f),
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .then(
-                                    if (isTv) Modifier.widthIn(min = 132.dp) else Modifier.weight(0.95f)
-                                )
-                                .height(actionButtonHeight)
-                                .tvFocusHighlight(
-                                    shape = actionButtonShape,
-                                    scaleOnFocus = 1.04f
-                                )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                                modifier = Modifier.size(if (isTv) 17.dp else 18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Detaylar",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = if (isTv) 13.sp else 14.sp,
-                                maxLines = 1
-                            )
-                        }
-
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isSaved) {
-                                Color(0xFF7ED89A).copy(alpha = 0.24f)
-                            } else {
-                                Color.White.copy(alpha = 0.12f)
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isSaved) Color(0xFF7ED89A) else Color.White.copy(alpha = 0.24f)
-                            ),
-                            modifier = Modifier
-                                .size(actionButtonHeight)
-                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
-                                .clickable { onToggleSave(hero) }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isSaved) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd,
-                                    contentDescription = if (isSaved) "Kaydedildi" else "Kaydet",
-                                    tint = if (isSaved) Color(0xFF7ED89A) else Color.White,
-                                    modifier = Modifier.size(if (isTv) 19.dp else 21.dp)
-                                )
-                            }
-                        }
+                        // Sağ Taraf: Rozetler, Başlık/Logo, Özet, Aksiyon Butonları
+                        HeroBannerContentColumn(
+                            hero = hero,
+                            isTv = true,
+                            isCurrentPage = isCurrentPage,
+                            isSaved = isSaved,
+                            onPlayNow = onPlayNow,
+                            onOpenDetails = onOpenDetails,
+                            onToggleSave = onToggleSave,
+                            playButtonFocusRequester = playButtonFocusRequester,
+                            onMoveUpFromActions = onMoveUpFromActions,
+                            onMoveDownFromActions = onMoveDownFromActions,
+                            onMoveLeftToSideRail = onMoveLeftToSideRail,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
+                } else {
+                    // TELEFON MODU: Telefon düzenini bozmadan
+                    // Dev Sıra Numarası (TopStart)
+                    DevHeroRankNumber(
+                        rank = rank,
+                        isDoubleDigit = isDoubleDigit,
+                        isTv = false,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(
+                                start = if (isDoubleDigit) 14.dp else 18.dp,
+                                top = 10.dp
+                            )
+                    )
+
+                    // Alt İçerik Alanı (BottomStart)
+                    HeroBannerContentColumn(
+                        hero = hero,
+                        isTv = false,
+                        isCurrentPage = isCurrentPage,
+                        isSaved = isSaved,
+                        onPlayNow = onPlayNow,
+                        onOpenDetails = onOpenDetails,
+                        onToggleSave = onToggleSave,
+                        playButtonFocusRequester = playButtonFocusRequester,
+                        onMoveUpFromActions = onMoveUpFromActions,
+                        onMoveDownFromActions = onMoveDownFromActions,
+                        onMoveLeftToSideRail = onMoveLeftToSideRail,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp)
+                    )
                 }
             }
         }
