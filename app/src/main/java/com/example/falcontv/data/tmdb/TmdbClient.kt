@@ -78,6 +78,7 @@ class TmdbClient(private val apiKey: String) {
         watchRegion: String? = null,
         withWatchMonetizationTypes: String? = null,
         withOriginalLanguage: String? = null,
+        withoutOriginalLanguage: String? = null,
         primaryReleaseDateGte: String? = null,
         primaryReleaseDateLte: String? = null,
         withCast: List<Int> = emptyList(),
@@ -110,6 +111,9 @@ class TmdbClient(private val apiKey: String) {
             if (!withOriginalLanguage.isNullOrBlank()) {
                 append("&with_original_language=${encodeQuery(withOriginalLanguage)}")
             }
+            if (!withoutOriginalLanguage.isNullOrBlank()) {
+                append("&without_original_language=${encodeQuery(withoutOriginalLanguage)}")
+            }
             if (!primaryReleaseDateGte.isNullOrBlank()) {
                 append("&primary_release_date.gte=${encodeQuery(primaryReleaseDateGte)}")
             }
@@ -139,6 +143,7 @@ class TmdbClient(private val apiKey: String) {
         watchRegion: String? = null,
         withWatchMonetizationTypes: String? = null,
         withOriginalLanguage: String? = null,
+        withoutOriginalLanguage: String? = null,
         firstAirDateGte: String? = null,
         firstAirDateLte: String? = null,
         voteCountGte: Int? = null,
@@ -175,6 +180,9 @@ class TmdbClient(private val apiKey: String) {
             }
             if (!withOriginalLanguage.isNullOrBlank()) {
                 append("&with_original_language=${encodeQuery(withOriginalLanguage)}")
+            }
+            if (!withoutOriginalLanguage.isNullOrBlank()) {
+                append("&without_original_language=${encodeQuery(withoutOriginalLanguage)}")
             }
             if (!firstAirDateGte.isNullOrBlank()) {
                 append("&first_air_date.gte=${encodeQuery(firstAirDateGte)}")

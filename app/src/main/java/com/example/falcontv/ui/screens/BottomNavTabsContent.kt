@@ -125,9 +125,11 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import com.example.falcontv.ui.viewmodel.FilterSortState
+import com.example.falcontv.ui.viewmodel.OriginFilter
 import com.example.falcontv.ui.viewmodel.SortOrder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private enum class QuickMediaFilter(val label: String) {
     ALL("Tümü"),
@@ -250,11 +252,31 @@ fun GenrePosterTabContent(
         activeQuickFilter = deriveQuickFilter(selectedGenreId, filterState)
     }
 
-    val filteredItems = remember(catalogState, searchQuery) {
+    val filteredItems = remember(catalogState, searchQuery, filterState) {
         val raw = (catalogState as? CatalogUiState.Success)?.items.orEmpty()
+        var items = raw
+        val minY = filterState.minYear
+        if (minY != null) {
+            items = items.filter { item ->
+                val y = item.year.toIntOrNull()
+                y == null || y >= minY
+            }
+        }
+        val maxY = filterState.maxYear
+        if (maxY != null) {
+            items = items.filter { item ->
+                val y = item.year.toIntOrNull()
+                y == null || y <= maxY
+            }
+        }
+        if (filterState.originFilter == OriginFilter.LOCAL) {
+            items = items.filter { it.isLocalOrigin() }
+        } else if (filterState.originFilter == OriginFilter.FOREIGN) {
+            items = items.filter { !it.isLocalOrigin() }
+        }
         val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
-        if (normSearch.isBlank()) raw
-        else raw.filter { item ->
+        if (normSearch.isBlank()) items
+        else items.filter { item ->
             ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
                 ProviderContentMatcher.normalizeForFilter(item.category).contains(normSearch) ||
                 item.year.contains(normSearch)
@@ -533,14 +555,22 @@ fun GenrePosterTabContent(
                     }
                     if (filterState.minYear != null || filterState.maxYear != null) {
                         val lbl = when {
+                            filterState.minYear == 2025 && filterState.maxYear == null -> "2025+"
+                            filterState.minYear == 2024 && filterState.maxYear == 2024 -> "2024"
+                            filterState.minYear == 2020 && filterState.maxYear == 2023 -> "2020-2023"
+                            filterState.minYear == 2010 && filterState.maxYear == 2019 -> "2010-2019"
+                            filterState.minYear == null && filterState.maxYear == 2009 -> "2010 Öncesi"
                             filterState.minYear != null && filterState.maxYear != null -> {
                                 if (filterState.minYear == filterState.maxYear) "${filterState.minYear}"
                                 else "${filterState.minYear}-${filterState.maxYear}"
                             }
                             filterState.minYear != null -> "${filterState.minYear}+"
-                            else -> "${filterState.maxYear} Öncesi"
+                            else -> "2010 Öncesi"
                         }
                         item { AssistChip(onClick = {}, label = { Text(lbl) }) }
+                    }
+                    if (filterState.originFilter != OriginFilter.ALL) {
+                        item { AssistChip(onClick = {}, label = { Text(filterState.originFilter.label) }) }
                     }
                     if (filterState.trDubOnly) {
                         item { AssistChip(onClick = {}, label = { Text("TR Dublaj") }) }
@@ -2663,4 +2693,22 @@ private fun PlatformLogoOnlyTile(
             )
         }
     }
+}
+
+private fun ContentItem.isLocalOrigin(): Boolean {
+    val cat = category.lowercase(Locale.ROOT)
+    val tit = title.lowercase(Locale.ROOT)
+
+    val hasYerliKeyword = cat.contains("yerli") || cat.contains("türkiye") || cat.contains("turkiye") ||
+            cat.contains("türk dizisi") || cat.contains("türk filmi") ||
+            tit.contains("yerli dizi") || tit.contains("yerli film")
+
+    val isForeignDubSub = cat.contains("tr dublaj") || cat.contains("tr altyazı") ||
+            cat.contains("türkçe dublaj") || cat.contains("türkçe altyazı") ||
+            tit.contains("tr dublaj") || tit.contains("tr altyazı") ||
+            tit.contains("türkçe dublaj") || tit.contains("türkçe altyazı")
+
+    if (hasYerliKeyword) return true
+    if (isForeignDubSub) return false
+    return false
 }

@@ -137,6 +137,12 @@ data class CatalogPaginationState(
     val hasMore: Boolean = true
 )
 
+enum class OriginFilter(val label: String) {
+    ALL("Tümü"),
+    LOCAL("Yerli"),
+    FOREIGN("Yabancı")
+}
+
 data class FilterSortState(
     val selectedGenres: Set<Int> = emptySet(),
     val minRating: Double = 0.0,
@@ -144,7 +150,8 @@ data class FilterSortState(
     val minYear: Int? = null,
     val maxYear: Int? = null,
     val sortOrder: SortOrder = SortOrder.DEFAULT,
-    val trDubOnly: Boolean = false
+    val trDubOnly: Boolean = false,
+    val originFilter: OriginFilter = OriginFilter.ALL
 ) {
     val hasActiveFilters: Boolean
         get() = selectedGenres.isNotEmpty() ||
@@ -153,7 +160,8 @@ data class FilterSortState(
             minYear != null ||
             maxYear != null ||
             sortOrder != SortOrder.DEFAULT ||
-            trDubOnly
+            trDubOnly ||
+            originFilter != OriginFilter.ALL
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -414,7 +422,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val minYear: Int?,
         val maxYear: Int?,
         val sortOrder: SortOrder,
-        val trDubOnly: Boolean
+        val trDubOnly: Boolean,
+        val originFilter: OriginFilter = OriginFilter.ALL
     ) {
         val hasAnyFilter: Boolean
             get() = primaryGenreId > 0 ||
@@ -424,7 +433,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 minYear != null ||
                 maxYear != null ||
                 sortOrder != SortOrder.DEFAULT ||
-                trDubOnly
+                trDubOnly ||
+                originFilter != OriginFilter.ALL
     }
 
     private data class CachedDiscoverPageState(
@@ -1968,7 +1978,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         minYear = filter.minYear,
         maxYear = filter.maxYear,
         sortOrder = filter.sortOrder,
-        trDubOnly = filter.trDubOnly
+        trDubOnly = filter.trDubOnly,
+        originFilter = filter.originFilter
     )
 
     private fun buildSeriesQueryKey(
@@ -1986,7 +1997,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         minYear = filter.minYear,
         maxYear = filter.maxYear,
         sortOrder = filter.sortOrder,
-        trDubOnly = filter.trDubOnly
+        trDubOnly = filter.trDubOnly,
+        originFilter = filter.originFilter
     )
 
     private suspend fun fetchDiscoverCatalogPage(
@@ -2052,12 +2064,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
+        val withOrigLang = when (query.originFilter) {
+            OriginFilter.LOCAL -> "tr"
+            else -> null
+        }
+        val withoutOrigLang = when (query.originFilter) {
+            OriginFilter.FOREIGN -> "tr"
+            else -> null
+        }
+
         suspend fun runQuery(
             voteCountOverride: Int?,
             origLangOverride: String? = null,
+            withoutOrigLangOverride: String? = null,
             watchRegionOverride: String? = watchRegion,
             monetizationOverride: String? = monetization
         ): DiscoverPageFetchResult {
+            val effectiveWithLang = origLangOverride ?: withOrigLang
+            val effectiveWithoutLang = withoutOrigLangOverride ?: withoutOrigLang
             return if (query.isSeries) {
                 val res = tmdbClient.discoverTvShowsPage(
                     genreIds = effectiveGenres,
@@ -2065,7 +2089,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     networkIds = networkIds,
                     watchRegion = watchRegionOverride,
                     withWatchMonetizationTypes = monetizationOverride,
-                    withOriginalLanguage = origLangOverride,
+                    withOriginalLanguage = effectiveWithLang,
+                    withoutOriginalLanguage = effectiveWithoutLang,
                     firstAirDateGte = dateGte,
                     firstAirDateLte = dateLte,
                     voteCountGte = voteCountOverride,
@@ -2101,7 +2126,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     watchProviderIds = watchProviderIds,
                     watchRegion = watchRegionOverride,
                     withWatchMonetizationTypes = monetizationOverride,
-                    withOriginalLanguage = origLangOverride,
+                    withOriginalLanguage = effectiveWithLang,
+                    withoutOriginalLanguage = effectiveWithoutLang,
                     primaryReleaseDateGte = dateGte,
                     primaryReleaseDateLte = dateLte,
                     voteCountGte = voteCountOverride,
