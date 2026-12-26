@@ -41,6 +41,11 @@ object DeviceMemoryProfile {
 
 class FalconTvApplication : Application(), ImageLoaderFactory {
 
+    override fun onCreate() {
+        super.onCreate()
+        FalconBackgroundWorker.schedule(this)
+    }
+
     override fun newImageLoader(): ImageLoader {
         val lowRam = DeviceMemoryProfile.isLowMemoryDevice(this)
         val memoryPercent = if (lowRam) 0.12 else 0.20

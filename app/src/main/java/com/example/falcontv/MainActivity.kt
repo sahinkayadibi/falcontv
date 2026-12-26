@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         UpdateNotificationHelper.ensureNotificationChannel(this)
         NewEpisodeNotificationHelper.ensureNotificationChannel(this)
+        FalconBackgroundWorker.schedule(this)
         handleLaunchIntent(intent)
         setContent {
             FalconTvApp(
