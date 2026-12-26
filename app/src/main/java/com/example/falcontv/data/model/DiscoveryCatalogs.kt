@@ -3,6 +3,7 @@ package com.example.falcontv.data.model
 import androidx.annotation.DrawableRes
 import com.example.falcontv.R
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class BottomNavTab {
     HOME,
@@ -57,20 +58,26 @@ data class UserM3uPlaylist(
         get() = sourceUrl.isNotBlank()
 }
 
-@DrawableRes
-fun getPlatformLogoRes(nameOrId: String?): Int? {
-    if (nameOrId.isNullOrBlank()) return null
-    val raw = nameOrId.trim()
-    val key = raw.lowercase(Locale.ROOT)
+private val GAIN_WORD_REGEX = Regex("""\bgain\b""")
+private val TOD_WORD_REGEX = Regex("""\btod\b""")
+
+private fun normalizePlatformKey(nameOrId: String): String =
+    nameOrId.trim()
+        .lowercase(Locale.ROOT)
         .lowercase(Locale.forLanguageTag("tr"))
         .replace("i\u0307", "i")
         .replace('ı', 'i')
 
+@DrawableRes
+fun getPlatformLogoRes(nameOrId: String?): Int? {
+    if (nameOrId.isNullOrBlank()) return null
+    val key = normalizePlatformKey(nameOrId)
+
     return when {
         key == "tabii" || key == "trt tabii" || key.contains("tabii") -> R.drawable.logo_tabii
         key == "blutv" || key == "hbo max (blutv)" || key.contains("blutv") -> R.drawable.logo_blutv
-        key == "gain" || key == "gain tv" || key.contains("gain") -> R.drawable.logo_gain
-        key == "tod" || key == "tod tv" || key == "bein connect" || key.contains("tod") || key.contains("bein") -> R.drawable.logo_tod
+        key == "gain" || key == "gain tv" || GAIN_WORD_REGEX.containsMatchIn(key) -> R.drawable.logo_gain
+        key == "tod" || key == "tod tv" || key == "bein connect" || TOD_WORD_REGEX.containsMatchIn(key) || key.contains("bein") -> R.drawable.logo_tod
         else -> null
     }
 }
@@ -78,19 +85,61 @@ fun getPlatformLogoRes(nameOrId: String?): Int? {
 @DrawableRes
 fun getPlatformTransparentLogoRes(nameOrId: String?): Int? {
     if (nameOrId.isNullOrBlank()) return null
-    val raw = nameOrId.trim()
-    val key = raw.lowercase(Locale.ROOT)
-        .lowercase(Locale.forLanguageTag("tr"))
-        .replace("i\u0307", "i")
-        .replace('ı', 'i')
+    val key = normalizePlatformKey(nameOrId)
 
     return when {
         key == "tabii" || key == "trt tabii" || key.contains("tabii") -> R.drawable.logo_tabii_dark
         key == "blutv" || key == "hbo max (blutv)" || key.contains("blutv") -> R.drawable.logo_blutv_dark
-        key == "gain" || key == "gain tv" || key.contains("gain") -> R.drawable.logo_gain_dark
-        key == "tod" || key == "tod tv" || key == "bein connect" || key.contains("tod") || key.contains("bein") -> R.drawable.logo_tod_dark
+        key == "gain" || key == "gain tv" || GAIN_WORD_REGEX.containsMatchIn(key) -> R.drawable.logo_gain_dark
+        key == "tod" || key == "tod tv" || key == "bein connect" || TOD_WORD_REGEX.containsMatchIn(key) || key.contains("bein") -> R.drawable.logo_tod_dark
         else -> null
     }
+}
+
+data class PlatformLogoInfo(
+    val name: String,
+    val logoUrl: String? = null,
+    @param:DrawableRes val localLogoRes: Int? = null
+) {
+    val hasLogo: Boolean
+        get() = localLogoRes != null || !logoUrl.isNullOrBlank()
+
+    val model: Any?
+        get() = localLogoRes ?: logoUrl?.takeIf { it.isNotBlank() }
+
+    companion object {
+        val NONE = PlatformLogoInfo(name = "", logoUrl = null, localLogoRes = null)
+    }
+}
+
+fun buildPlatformLogoInfo(
+    rawName: String?,
+    tmdbLogoPathOrUrl: String?
+): PlatformLogoInfo? {
+    val cleanName = rawName?.trim().orEmpty()
+    val localRes = getPlatformTransparentLogoRes(cleanName)
+    if (localRes != null) {
+        return PlatformLogoInfo(
+            name = cleanName.ifBlank { "Platform" },
+            logoUrl = null,
+            localLogoRes = localRes
+        )
+    }
+    val rawLogo = tmdbLogoPathOrUrl?.trim().orEmpty()
+    if (rawLogo.isBlank() || rawLogo.endsWith(".svg", ignoreCase = true)) {
+        return null
+    }
+    val resolvedUrl = if (rawLogo.startsWith("http://", ignoreCase = true) || rawLogo.startsWith("https://", ignoreCase = true)) {
+        rawLogo
+    } else {
+        val normalizedPath = if (rawLogo.startsWith("/")) rawLogo else "/$rawLogo"
+        "https://image.tmdb.org/t/p/w185$normalizedPath"
+    }
+    return PlatformLogoInfo(
+        name = cleanName,
+        logoUrl = resolvedUrl,
+        localLogoRes = null
+    )
 }
 
 fun getPlatformTransparentLogo(providerName: String?): Any? {
@@ -98,16 +147,32 @@ fun getPlatformTransparentLogo(providerName: String?): Any? {
     val localRes = getPlatformTransparentLogoRes(providerName)
     if (localRes != null) return localRes
 
-    val key = providerName.trim().lowercase(Locale.ROOT).lowercase(Locale.forLanguageTag("tr")).replace("i\u0307", "i").replace('ı', 'i')
+    val key = normalizePlatformKey(providerName)
     val cachedUrl = DiscoveryCatalogs.platformLogoCache[key]
-    if (cachedUrl != null) return cachedUrl
-    val cachedById = DiscoveryCatalogs.platformLogoCache.entries.find { it.key == key }?.value
-    if (cachedById != null) return cachedById
+    if (!cachedUrl.isNullOrBlank()) return cachedUrl
 
     val p = DiscoveryCatalogs.DEFAULT_PLATFORMS.find {
-        it.id == key || it.name.lowercase(Locale.ROOT).lowercase(Locale.forLanguageTag("tr")) == key || it.shortMark.lowercase(Locale.ROOT).lowercase(Locale.forLanguageTag("tr")) == key
+        it.id == key ||
+            normalizePlatformKey(it.name) == key ||
+            normalizePlatformKey(it.shortMark) == key
     }
-    return p?.logoUrl
+    return p?.logoUrl?.takeIf { it.isNotBlank() }
+}
+
+fun resolvePlatformLogoModel(
+    providerName: String?,
+    platformLogoUrl: String? = null,
+    platformIds: List<String>? = null
+): Any? {
+    getPlatformTransparentLogoRes(providerName)?.let { return it }
+    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogoRes(it) }?.let { return it }
+
+    platformLogoUrl?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+
+    getPlatformTransparentLogo(providerName)?.let { return it }
+    platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogo(it) }?.let { return it }
+
+    return null
 }
 
 data class StreamingPlatform(
@@ -162,7 +227,7 @@ data class HeroBannerItem(
 }
 
 object DiscoveryCatalogs {
-    val platformLogoCache = mutableMapOf<String, String>()
+    val platformLogoCache = ConcurrentHashMap<String, String>()
 
     val DEFAULT_MOVIE_GENRES: List<GenreCategory> = listOf(
         GenreCategory(0, "Tümü"),

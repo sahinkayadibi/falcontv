@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -158,7 +159,7 @@ import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.getPlatformLogoRes
-import com.example.falcontv.data.model.getPlatformTransparentLogo
+import com.example.falcontv.data.model.resolvePlatformLogoModel
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
@@ -1218,6 +1219,7 @@ fun HomeScreen(
                                 onContentItemSelected = onContentItemSelected,
                                 onToggleFavorite = onToggleFavorite,
                                 onDismissHomeItem = { viewModel.dismissHomeContentItem(it) },
+                                onEnrichVisibleItems = { viewModel.enrichPlatformLogosForItems(it) },
                                 contentEntryFocusRequester = activeContentFocusRequester,
                                 onItemFocused = { lastFocusedContentRequester = it },
                                 onRegisterRestoreFocus = { restoreTabContentFocus = it },
@@ -1260,6 +1262,7 @@ fun HomeScreen(
                                 onContentItemSelected = onContentItemSelected,
                                 onToggleFavorite = onToggleFavorite,
                                 onOpenProviderManager = onOpenProviderManager,
+                                onEnrichVisibleItems = { viewModel.enrichPlatformLogosForItems(it) },
                                 feedListState = homeFeedListState,
                                 returnToCategory = returnToHomeCategory,
                                 onReturnToCategoryHandled = { returnToHomeCategory = null },
@@ -2105,23 +2108,29 @@ fun FalconPosterCard(
                 )
             }
 
-            val transparentLogo = getPlatformTransparentLogo(contentItem.providerName)
+            val transparentLogo = resolvePlatformLogoModel(
+                providerName = contentItem.providerName,
+                platformLogoUrl = contentItem.platformLogoUrl,
+                platformIds = contentItem.platforms
+            )
             if (transparentLogo != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
                         .background(
-                            color = Color.Black.copy(alpha = 0.35f),
+                            color = Color.Black.copy(alpha = 0.40f),
                             shape = RoundedCornerShape(6.dp)
                         )
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
                     AsyncImage(
                         model = transparentLogo,
-                        contentDescription = contentItem.providerName,
+                        contentDescription = contentItem.providerName.ifBlank { "Platform" },
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.height(19.dp)
+                        modifier = Modifier
+                            .height(19.dp)
+                            .widthIn(max = 58.dp)
                     )
                 }
             }

@@ -33,6 +33,7 @@ import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.PairedDevice
+import com.example.falcontv.data.model.PlatformLogoInfo
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
@@ -53,6 +54,8 @@ import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.model.getPlatformTransparentLogoRes
+import com.example.falcontv.data.model.resolvePlatformLogoModel
 import com.example.falcontv.data.notification.NewEpisodeChecker
 import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
 import com.example.falcontv.data.notification.NewEpisodeWorkScheduler
@@ -75,6 +78,7 @@ import com.example.falcontv.data.sync.AccountSyncManager
 import com.example.falcontv.data.sync.SyncOutcome
 import com.example.falcontv.data.sync.SyncStatusState
 import com.example.falcontv.data.tmdb.TmdbClient
+import com.example.falcontv.data.tmdb.resolveMoviePlatformLogo
 import com.example.falcontv.data.tmdb.toContentItem
 import com.example.falcontv.data.update.AppUpdateHelper
 import com.example.falcontv.data.update.AppUpdateManager
@@ -105,6 +109,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -504,6 +510,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _platformContentState = MutableStateFlow<CatalogUiState>(CatalogUiState.Success(emptyList()))
     val platformContentState: StateFlow<CatalogUiState> = _platformContentState.asStateFlow()
     private val platformContentCache = ConcurrentHashMap<String, List<ContentItem>>()
+    private val platformLogoCache = ConcurrentHashMap<Int, PlatformLogoInfo>()
+    private val platformLogoTypedCache = ConcurrentHashMap<String, PlatformLogoInfo>()
+    private val platformLogoInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val platformLogoEnrichSemaphore = Semaphore(4)
     private var platformContentJob: Job? = null
     private var didEnrichPlatformLogos = false
 
@@ -2073,6 +2083,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> null
         }
 
+        val singleFilterPlatform = matchedPlatforms.singleOrNull()
+        val singleFilterPlatformLogoUrl = singleFilterPlatform?.let { resolveStreamingPlatformLogoUrl(it) }
+
         suspend fun runQuery(
             voteCountOverride: Int?,
             origLangOverride: String? = null,
@@ -2108,13 +2121,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         backdropUrl = tv.fullBackdropUrl.takeIf { it.isNotBlank() },
                         detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
                         category = singleGenreLabel ?: DiscoveryCatalogs.resolveGenreName(tv.genreIds, isMovie = false),
-                        providerName = "TMDb",
+                        providerName = singleFilterPlatform?.name ?: "TMDb",
                         year = tv.releaseYear,
                         rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
                         genreIds = tv.genreIds,
-                        platforms = platformsTag
+                        platforms = platformsTag,
+                        platformLogoUrl = singleFilterPlatformLogoUrl
                     )
-                }.distinctBy { it.id }
+                }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                 DiscoverPageFetchResult(
                     items = mapped,
                     totalPages = body.totalPages.coerceIn(1, 500),
@@ -2145,13 +2159,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         backdropUrl = m.fullBackdropUrl.takeIf { it.isNotBlank() },
                         detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
                         category = singleGenreLabel ?: DiscoveryCatalogs.resolveGenreName(m.genreIds, isMovie = true),
-                        providerName = "TMDb",
+                        providerName = singleFilterPlatform?.name ?: "TMDb",
                         year = m.releaseYear,
                         rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
                         genreIds = m.genreIds,
-                        platforms = platformsTag
+                        platforms = platformsTag,
+                        platformLogoUrl = singleFilterPlatformLogoUrl
                     )
-                }.distinctBy { it.id }
+                }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                 DiscoverPageFetchResult(
                     items = mapped,
                     totalPages = body.totalPages.coerceIn(1, 500),
@@ -2248,19 +2263,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (mergedItems.isNotEmpty()) {
+                val withCachedLogos = applyCachedPlatformLogos(mergedItems)
                 val cachedState = CachedDiscoverPageState(
-                    items = mergedItems,
+                    items = withCachedLogos,
                     currentPage = loadedPage,
                     totalPages = totalPages.coerceAtLeast(loadedPage)
                 )
                 movieDiscoverCache[query] = cachedState
-                _movieGenreState.value = CatalogUiState.Success(mergedItems)
+                _movieGenreState.value = CatalogUiState.Success(withCachedLogos)
                 _moviePaginationState.value = CatalogPaginationState(
                     currentPage = cachedState.currentPage,
                     totalPages = cachedState.totalPages,
                     isLoadingMore = false,
                     hasMore = cachedState.hasMore
                 )
+                enrichPlatformLogosForItems(withCachedLogos, maxItems = 12)
             } else {
                 _moviePaginationState.value = CatalogPaginationState(
                     currentPage = 0,
@@ -2383,19 +2400,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (mergedItems.isNotEmpty()) {
+                val withCachedLogos = applyCachedPlatformLogos(mergedItems)
                 val cachedState = CachedDiscoverPageState(
-                    items = mergedItems,
+                    items = withCachedLogos,
                     currentPage = loadedPage,
                     totalPages = totalPages.coerceAtLeast(loadedPage)
                 )
                 seriesDiscoverCache[query] = cachedState
-                _seriesGenreState.value = CatalogUiState.Success(mergedItems)
+                _seriesGenreState.value = CatalogUiState.Success(withCachedLogos)
                 _seriesPaginationState.value = CatalogPaginationState(
                     currentPage = cachedState.currentPage,
                     totalPages = cachedState.totalPages,
                     isLoadingMore = false,
                     hasMore = cachedState.hasMore
                 )
+                enrichPlatformLogosForItems(withCachedLogos, maxItems = 12)
             } else {
                 _seriesPaginationState.value = CatalogPaginationState(
                     currentPage = 0,
@@ -3053,9 +3072,190 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun parseTmdbRef(detailUrl: String): Pair<Boolean, Int>? {
+        if (!detailUrl.startsWith("tmdb://", ignoreCase = true)) return null
+        val path = detailUrl.substringAfter("tmdb://")
+        val isTv = path.startsWith("tv/", ignoreCase = true)
+        val isMovie = path.startsWith("movie/", ignoreCase = true)
+        if (!isTv && !isMovie) return null
+        val id = path.substringAfter("/").substringBefore("?").trim().toIntOrNull() ?: return null
+        if (id <= 0) return null
+        return isTv to id
+    }
+
+    private fun recordPlatformLogoCache(isTv: Boolean, tmdbId: Int, info: PlatformLogoInfo) {
+        if (tmdbId <= 0) return
+        val typedKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
+        platformLogoTypedCache[typedKey] = info
+        if (info.hasLogo) {
+            platformLogoCache[tmdbId] = info
+        }
+    }
+
+    private fun resolveStreamingPlatformLogoUrl(platform: StreamingPlatform): String? {
+        if (getPlatformTransparentLogoRes(platform.id) != null ||
+            getPlatformTransparentLogoRes(platform.name) != null
+        ) {
+            return null
+        }
+        val rawUrl = DiscoveryCatalogs.platformLogoCache[platform.id]
+            ?.takeIf { it.isNotBlank() }
+            ?: platform.logoUrl.takeIf { it.isNotBlank() }
+            ?: return null
+        return rawUrl.replace("/t/p/original/", "/t/p/w185/")
+    }
+
+    private fun buildPlatformLogoInfoForStreamingPlatform(platform: StreamingPlatform): PlatformLogoInfo {
+        val localRes = getPlatformTransparentLogoRes(platform.id)
+            ?: getPlatformTransparentLogoRes(platform.name)
+        if (localRes != null) {
+            return PlatformLogoInfo(name = platform.name, logoUrl = null, localLogoRes = localRes)
+        }
+        return PlatformLogoInfo(
+            name = platform.name,
+            logoUrl = resolveStreamingPlatformLogoUrl(platform),
+            localLogoRes = null
+        )
+    }
+
+    private fun applyCachedPlatformLogo(item: ContentItem): ContentItem {
+        if (resolvePlatformLogoModel(item.providerName, item.platformLogoUrl, item.platforms) != null) {
+            return item
+        }
+        val (isTv, tmdbId) = parseTmdbRef(item.detailUrl) ?: return item
+        val typedKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
+        val cached = platformLogoTypedCache[typedKey]
+            ?: platformLogoCache[tmdbId]?.takeIf { platformLogoTypedCache[typedKey] == null }
+            ?: return item
+        if (!cached.hasLogo) return item
+        val nextProvider = cached.name.ifBlank { item.providerName }
+        val nextLogoUrl = if (cached.localLogoRes != null) null else cached.logoUrl
+        if (nextProvider == item.providerName && nextLogoUrl == item.platformLogoUrl) return item
+        return item.copy(
+            providerName = nextProvider,
+            platformLogoUrl = nextLogoUrl
+        )
+    }
+
+    private fun applyCachedPlatformLogos(items: List<ContentItem>): List<ContentItem> {
+        if (items.isEmpty()) return items
+        var changed = false
+        val updated = items.map { item ->
+            val next = applyCachedPlatformLogo(item)
+            if (next !== item) changed = true
+            next
+        }
+        return if (changed) updated else items
+    }
+
+    private fun applyPlatformLogosToCatalogStates() {
+        val currentRows = _homeCategoryRows.value
+        var rowsChanged = false
+        val nextRows = currentRows.mapValues { (_, row) ->
+            val updatedItems = applyCachedPlatformLogos(row.items)
+            if (updatedItems !== row.items) {
+                rowsChanged = true
+                row.copy(items = updatedItems)
+            } else {
+                row
+            }
+        }
+        if (rowsChanged) {
+            _homeCategoryRows.value = nextRows
+        }
+
+        val currentMovies = _homeFeaturedMovies.value
+        val nextMovies = applyCachedPlatformLogos(currentMovies)
+        if (nextMovies !== currentMovies) {
+            _homeFeaturedMovies.value = nextMovies
+        }
+
+        val currentSeries = _homeFeaturedSeries.value
+        val nextSeries = applyCachedPlatformLogos(currentSeries)
+        if (nextSeries !== currentSeries) {
+            _homeFeaturedSeries.value = nextSeries
+        }
+
+        val movieState = _movieGenreState.value
+        if (movieState is CatalogUiState.Success) {
+            val nextItems = applyCachedPlatformLogos(movieState.items)
+            if (nextItems !== movieState.items) {
+                _movieGenreState.value = CatalogUiState.Success(nextItems)
+            }
+        }
+
+        val seriesState = _seriesGenreState.value
+        if (seriesState is CatalogUiState.Success) {
+            val nextItems = applyCachedPlatformLogos(seriesState.items)
+            if (nextItems !== seriesState.items) {
+                _seriesGenreState.value = CatalogUiState.Success(nextItems)
+            }
+        }
+
+        val forYouState = _forYouState.value
+        if (forYouState is CatalogUiState.Success) {
+            val nextItems = applyCachedPlatformLogos(forYouState.items)
+            if (nextItems !== forYouState.items) {
+                _forYouState.value = CatalogUiState.Success(nextItems)
+            }
+        }
+    }
+
+    fun enrichPlatformLogosForItems(items: List<ContentItem>, maxItems: Int = 12) {
+        if (items.isEmpty() || maxItems <= 0) return
+        val targets = buildList {
+            val seenKeys = HashSet<String>()
+            for (item in items) {
+                if (size >= maxItems) break
+                if (resolvePlatformLogoModel(item.providerName, item.platformLogoUrl, item.platforms) != null) continue
+                val (isTv, tmdbId) = parseTmdbRef(item.detailUrl) ?: continue
+                val typedKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
+                if (!seenKeys.add(typedKey)) continue
+                if (platformLogoTypedCache.containsKey(typedKey)) continue
+                if (!platformLogoInFlight.add(typedKey)) continue
+                add(Triple(isTv, tmdbId, typedKey))
+            }
+        }
+        if (targets.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            var anyResolved = false
+            coroutineScope {
+                targets.map { (isTv, tmdbId, typedKey) ->
+                    async {
+                        try {
+                            val resolved = platformLogoEnrichSemaphore.withPermit {
+                                if (isTv) {
+                                    tmdbClient.getTvPlatformSummary(tmdbId).getOrNull()?.resolvedPlatformLogo
+                                } else {
+                                    tmdbClient.getMovieWatchProviders(tmdbId).getOrNull()?.let { resolveMoviePlatformLogo(it) }
+                                }
+                            }
+                            if (resolved != null && resolved.hasLogo) {
+                                recordPlatformLogoCache(isTv = isTv, tmdbId = tmdbId, info = resolved)
+                                anyResolved = true
+                            } else {
+                                platformLogoTypedCache[typedKey] = PlatformLogoInfo.NONE
+                            }
+                        } catch (_: Exception) {
+                            // Ignore transient network errors so item can be retried later
+                        } finally {
+                            platformLogoInFlight.remove(typedKey)
+                        }
+                    }
+                }.awaitAll()
+            }
+            if (anyResolved) {
+                applyPlatformLogosToCatalogStates()
+            }
+        }
+    }
+
     private suspend fun fetchPlatformItems(platform: StreamingPlatform): List<ContentItem> {
         val cached = platformContentCache[platform.id]
         if (!cached.isNullOrEmpty()) return cached
+        val assignedPlatformLogoUrl = resolveStreamingPlatformLogoUrl(platform)
+        val assignedPlatformLogoInfo = buildPlatformLogoInfoForStreamingPlatform(platform)
         val items = coroutineScope {
             val moviesDeferred = async {
                 val pid = platform.tmdbWatchProviderId ?: return@async emptyList()
@@ -3089,33 +3289,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val tvItems = tvDeferred.await().mapNotNull { tv ->
                 if (tv.name.isBlank() || tv.fullPosterUrl.isBlank()) null
-                else ContentItem(
-                    id = "plat_tv_${platform.id}_${tv.id}",
-                    title = tv.name,
-                    posterUrl = tv.fullPosterUrl,
-                    detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
-                    category = "Dizi",
-                    providerName = platform.name,
-                    year = tv.releaseYear,
-                    rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
-                    genreIds = tv.genreIds,
-                    platforms = listOf(platform.id)
-                )
+                else {
+                    if (assignedPlatformLogoInfo.hasLogo) {
+                        platformLogoTypedCache.putIfAbsent("tv:${tv.id}", assignedPlatformLogoInfo)
+                        platformLogoCache.putIfAbsent(tv.id, assignedPlatformLogoInfo)
+                    }
+                    ContentItem(
+                        id = "plat_tv_${platform.id}_${tv.id}",
+                        title = tv.name,
+                        posterUrl = tv.fullPosterUrl,
+                        detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
+                        category = "Dizi",
+                        providerName = platform.name,
+                        year = tv.releaseYear,
+                        rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
+                        genreIds = tv.genreIds,
+                        platforms = listOf(platform.id),
+                        platformLogoUrl = assignedPlatformLogoUrl
+                    )
+                }
             }
             val movieItems = moviesDeferred.await().mapNotNull { m ->
                 if (m.title.isBlank() || m.fullPosterUrl.isBlank()) null
-                else ContentItem(
-                    id = "plat_m_${platform.id}_${m.id}",
-                    title = m.title,
-                    posterUrl = m.fullPosterUrl,
-                    detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
-                    category = "Film",
-                    providerName = platform.name,
-                    year = m.releaseYear,
-                    rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
-                    genreIds = m.genreIds,
-                    platforms = listOf(platform.id)
-                )
+                else {
+                    if (assignedPlatformLogoInfo.hasLogo) {
+                        platformLogoTypedCache.putIfAbsent("movie:${m.id}", assignedPlatformLogoInfo)
+                        platformLogoCache.putIfAbsent(m.id, assignedPlatformLogoInfo)
+                    }
+                    ContentItem(
+                        id = "plat_m_${platform.id}_${m.id}",
+                        title = m.title,
+                        posterUrl = m.fullPosterUrl,
+                        detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
+                        category = "Film",
+                        providerName = platform.name,
+                        year = m.releaseYear,
+                        rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
+                        genreIds = m.genreIds,
+                        platforms = listOf(platform.id),
+                        platformLogoUrl = assignedPlatformLogoUrl
+                    )
+                }
             }
 
             val combined = mutableListOf<ContentItem>()
@@ -3140,6 +3354,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val title = (if (isTv) best.name else best.title).orEmpty().ifBlank { query }
                         val year = (if (isTv) best.firstAirDate else best.releaseDate).orEmpty().take(4)
                         val detailPath = if (isTv) "tv" else "movie"
+                        if (assignedPlatformLogoInfo.hasLogo) {
+                            platformLogoTypedCache.putIfAbsent("$detailPath:${best.id}", assignedPlatformLogoInfo)
+                            platformLogoCache.putIfAbsent(best.id, assignedPlatformLogoInfo)
+                        }
                         ContentItem(
                             id = "plat_fb_${platform.id}_${detailPath}_${best.id}",
                             title = title,
@@ -3148,7 +3366,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             category = if (isTv) "Dizi" else "Film",
                             providerName = platform.name,
                             year = year,
-                            rating = DiscoveryCatalogs.formatImdbScore(best.voteAverage)
+                            rating = DiscoveryCatalogs.formatImdbScore(best.voteAverage),
+                            platforms = listOf(platform.id),
+                            platformLogoUrl = assignedPlatformLogoUrl
                         )
                     }
                 }.awaitAll().filterNotNull()
@@ -3207,6 +3427,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     initialHeroes.map { hero ->
                         async {
                             val detail = tmdbClient.getMovieDetails(hero.tmdbId).getOrNull() ?: return@async hero
+                            detail.resolvedPlatformLogo?.takeIf { it.hasLogo }?.let { logoInfo ->
+                                recordPlatformLogoCache(isTv = false, tmdbId = hero.tmdbId, info = logoInfo)
+                            }
                             val runtimeText = detail.runtime?.takeIf { it > 0 }?.let { "$it dk" }.orEmpty()
                             val genreText = detail.genres?.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: hero.primaryGenre
                             val overviewText = detail.overview?.takeIf { it.isNotBlank() } ?: hero.overview
@@ -3252,7 +3475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
                                 genreIds = m.genreIds
                             )
-                        }.distinctBy { it.id }
+                        }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                     }
                     if (movies.isNotEmpty()) break
                 }
@@ -3277,6 +3500,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
+                    enrichPlatformLogosForItems(movies, maxItems = 12)
                 }
             }
         }
@@ -3306,7 +3530,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
                                 genreIds = tv.genreIds
                             )
-                        }.distinctBy { it.id }
+                        }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                     }
                     if (series.isNotEmpty()) break
                 }
@@ -3331,6 +3555,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
+                    enrichPlatformLogosForItems(series, maxItems = 12)
                 }
             }
         }
@@ -3376,23 +3601,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 startPage = 1,
                 existingIds = emptySet()
             )
+            val resolvedItems = applyCachedPlatformLogos(result.items)
             val now = System.currentTimeMillis()
             _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
                 val latest = this[category] ?: HomeCategoryRowState(category = category)
                 put(
                     category,
                     latest.copy(
-                        items = result.items,
+                        items = resolvedItems,
                         nextPageToLoad = result.nextPageToLoad,
                         totalPages = result.totalPages,
                         isLoadingInitial = false,
                         isLoadingMore = false,
                         hasLoadedInitial = true,
                         hasMore = result.hasMore,
-                        loadedAtMs = if (result.items.isNotEmpty()) now else latest.loadedAtMs,
+                        loadedAtMs = if (resolvedItems.isNotEmpty()) now else latest.loadedAtMs,
                         errorMessage = result.errorMessage
                     )
                 )
+            }
+            if (resolvedItems.isNotEmpty()) {
+                enrichPlatformLogosForItems(resolvedItems, maxItems = 10)
             }
         }
     }
@@ -3416,13 +3645,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 startPage = current.nextPageToLoad,
                 existingIds = existingIds
             )
+            val resolvedNewItems = applyCachedPlatformLogos(result.items)
             _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
                 val latest = this[category] ?: current
-                val merged = if (result.items.isEmpty()) {
+                val merged = if (resolvedNewItems.isEmpty()) {
                     latest.items
                 } else {
-                    val seen = latest.items.mapTo(HashSet(latest.items.size + result.items.size)) { it.id }
-                    latest.items + result.items.filter { seen.add(it.id) }
+                    val seen = latest.items.mapTo(HashSet(latest.items.size + resolvedNewItems.size)) { it.id }
+                    latest.items + resolvedNewItems.filter { seen.add(it.id) }
                 }
                 put(
                     category,
@@ -3435,6 +3665,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = result.errorMessage
                     )
                 )
+            }
+            if (resolvedNewItems.isNotEmpty()) {
+                enrichPlatformLogosForItems(resolvedNewItems, maxItems = 8)
             }
         }
     }
@@ -4316,6 +4549,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var tvEpisodes = emptyList<Episode>()
                 var logoUrl: String? = null
                 var tmdbLastAiredKey: String? = null
+                var resolvedPlatformInfo: PlatformLogoInfo? = null
 
                 var tmdbRecs = emptyList<ContentItem>()
 
@@ -4333,6 +4567,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 ?.let { "S${it.seasonNumber}E${it.episodeNumber}" }
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
                             logoUrl = tv.bestLogoUrl
+                            tv.resolvedPlatformLogo?.takeIf { it.hasLogo }?.let { info ->
+                                resolvedPlatformInfo = info
+                                recordPlatformLogoCache(isTv = true, tmdbId = tmdbId, info = info)
+                            }
                             val orderedSeasons = tv.seasons.orEmpty()
                                 .filter { it.seasonNumber > 0 }
                                 .sortedBy { it.seasonNumber }
@@ -4383,6 +4621,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (m.fullPosterUrl.isNotBlank()) posterUrl = m.fullPosterUrl
                             if (m.fullBackdropUrl.isNotBlank()) backdropUrl = m.fullBackdropUrl
                             logoUrl = m.bestLogoUrl
+                            m.resolvedPlatformLogo?.takeIf { it.hasLogo }?.let { info ->
+                                resolvedPlatformInfo = info
+                                recordPlatformLogoCache(isTv = false, tmdbId = tmdbId, info = info)
+                            }
                             if (m.releaseYear.isNotBlank()) year = m.releaseYear
                             rating = String.format(Locale.US, "%.1f", m.voteAverage)
                             duration = m.formattedDuration
@@ -4398,6 +4640,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             tmdbClient.getMovieRecommendations(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
                         }.getOrDefault(emptyList())
                     }
+                }
+
+                val cachedFallbackPlatform = if (resolvedPlatformInfo == null && tmdbId > 0) {
+                    platformLogoTypedCache["${if (isTv) "tv" else "movie"}:$tmdbId"]?.takeIf { it.hasLogo }
+                } else {
+                    null
+                }
+                val effectivePlatformInfo = resolvedPlatformInfo ?: cachedFallbackPlatform
+                val itemFallbackProvider = contentItem.providerName
+                    .takeUnless { it.isBlank() || it.equals("TMDb", ignoreCase = true) }
+                    .orEmpty()
+                val finalProviderName = effectivePlatformInfo?.name?.takeIf { it.isNotBlank() }
+                    ?: itemFallbackProvider.ifBlank { contentItem.platforms?.firstOrNull().orEmpty() }
+                val finalPlatformLogoUrl = when {
+                    effectivePlatformInfo != null -> if (effectivePlatformInfo.localLogoRes != null) null else effectivePlatformInfo.logoUrl
+                    else -> contentItem.platformLogoUrl
                 }
 
                 val episodes = if (isTv) {
@@ -4436,9 +4694,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     imdbRating = rating,
                     tmdbRating = "%${((rating.toDoubleOrNull() ?: 8.0) * 10).toInt()}",
                     ageRating = "",
+                    providerName = finalProviderName,
                     genres = genres,
                     trailerUrl = trailerUrl,
                     logoUrl = logoUrl,
+                    platformLogoUrl = finalPlatformLogoUrl,
                     similarItems = emptyList()
                 )
 
@@ -4446,6 +4706,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     similarItems = getSimilarItems(contentItem, baseTmdbDetail, tmdbRecs)
                 )
                 _isLoadingDetail.value = false
+                if (resolvedPlatformInfo?.hasLogo == true) {
+                    applyPlatformLogosToCatalogStates()
+                }
                 if (isTv) {
                     syncSeriesEpisodeBaselineOnDetailOpened(
                         detailUrl = contentItem.detailUrl,
@@ -4516,6 +4779,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 tv.youtubeTrailerKey?.let { key ->
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                                 }
+                                val resolvedPlatform = tv.resolvedPlatformLogo?.takeIf { it.hasLogo }
+                                if (resolvedPlatform != null) {
+                                    recordPlatformLogoCache(isTv = true, tmdbId = tmdbId, info = resolvedPlatform)
+                                }
                                 finalDetail = finalDetail.copy(
                                     title = tv.name.ifBlank { finalDetail.title },
                                     backdropUrl = if (tv.fullBackdropUrl.isNotBlank()) tv.fullBackdropUrl else finalDetail.backdropUrl,
@@ -4529,7 +4796,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         } ?: finalDetail.cast
                                     } else finalDetail.cast,
                                     trailerUrl = tUrl,
-                                    logoUrl = tv.bestLogoUrl ?: finalDetail.logoUrl
+                                    logoUrl = tv.bestLogoUrl ?: finalDetail.logoUrl,
+                                    providerName = resolvedPlatform?.name?.ifBlank { finalDetail.providerName } ?: finalDetail.providerName,
+                                    platformLogoUrl = when {
+                                        resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) null else resolvedPlatform.logoUrl
+                                        else -> finalDetail.platformLogoUrl
+                                    }
                                 )
                             }
                             tmdbRecs = runCatching {
@@ -4540,6 +4812,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 var tUrl = finalDetail.trailerUrl
                                 m.youtubeTrailerKey?.let { key ->
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                                }
+                                val resolvedPlatform = m.resolvedPlatformLogo?.takeIf { it.hasLogo }
+                                if (resolvedPlatform != null) {
+                                    recordPlatformLogoCache(isTv = false, tmdbId = tmdbId, info = resolvedPlatform)
                                 }
                                 finalDetail = finalDetail.copy(
                                     title = m.title.ifBlank { finalDetail.title },
@@ -4555,7 +4831,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         } ?: finalDetail.cast
                                     } else finalDetail.cast,
                                     trailerUrl = tUrl,
-                                    logoUrl = m.bestLogoUrl ?: finalDetail.logoUrl
+                                    logoUrl = m.bestLogoUrl ?: finalDetail.logoUrl,
+                                    providerName = resolvedPlatform?.name?.ifBlank { finalDetail.providerName } ?: finalDetail.providerName,
+                                    platformLogoUrl = when {
+                                        resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) null else resolvedPlatform.logoUrl
+                                        else -> finalDetail.platformLogoUrl
+                                    }
                                 )
                             }
                             tmdbRecs = runCatching {

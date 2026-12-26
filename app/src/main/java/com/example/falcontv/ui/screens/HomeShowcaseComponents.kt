@@ -1751,6 +1751,7 @@ fun HomeShowcaseFeed(
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     onOpenProviderManager: () -> Unit,
+    onEnrichVisibleItems: (List<ContentItem>) -> Unit = {},
     feedListState: LazyListState = rememberLazyListState(),
     returnToCategory: HomeCategoryType? = null,
     onReturnToCategoryHandled: () -> Unit = {},
@@ -2080,6 +2081,24 @@ fun HomeShowcaseFeed(
                     }.distinctUntilChanged().collect { (lastVisible, total) ->
                         if (total > 0 && lastVisible >= total - 4 && rowState.hasMore && !rowState.isLoadingMore && !rowState.isLoadingInitial) {
                             onLoadMoreCategory(category)
+                        }
+                    }
+                }
+
+                LaunchedEffect(rowListState, rowState.items.size) {
+                    snapshotFlow {
+                        val visible = rowListState.layoutInfo.visibleItemsInfo
+                        val firstIdx = visible.firstOrNull()?.index ?: 0
+                        val lastIdx = visible.lastOrNull()?.index ?: -1
+                        firstIdx to lastIdx
+                    }.distinctUntilChanged().collect { (firstIdx, lastIdx) ->
+                        val items = rowState.items
+                        if (items.isNotEmpty() && lastIdx >= firstIdx) {
+                            val start = firstIdx.coerceAtLeast(0)
+                            val end = (lastIdx + 3).coerceAtMost(items.lastIndex)
+                            if (start <= end) {
+                                onEnrichVisibleItems(items.subList(start, end + 1))
+                            }
                         }
                     }
                 }
@@ -2657,6 +2676,7 @@ fun HomeCategorySeeAllGrid(
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     onDismissHomeItem: (ContentItem) -> Unit,
+    onEnrichVisibleItems: (List<ContentItem>) -> Unit = {},
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
     onItemFocused: (FocusRequester) -> Unit = {},
     onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
@@ -2710,6 +2730,24 @@ fun HomeCategorySeeAllGrid(
         }.distinctUntilChanged().collect { (lastVisible, total) ->
             if (total > 0 && lastVisible >= total - 6 && rowState.hasMore && !rowState.isLoadingMore && !rowState.isLoadingInitial) {
                 onLoadMore()
+            }
+        }
+    }
+
+    LaunchedEffect(gridState, rowState.items.size) {
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val firstIdx = visible.firstOrNull()?.index ?: 0
+            val lastIdx = visible.lastOrNull()?.index ?: -1
+            firstIdx to lastIdx
+        }.distinctUntilChanged().collect { (firstIdx, lastIdx) ->
+            val items = rowState.items
+            if (items.isNotEmpty() && lastIdx >= firstIdx) {
+                val start = firstIdx.coerceAtLeast(0)
+                val end = (lastIdx + 4).coerceAtMost(items.lastIndex)
+                if (start <= end) {
+                    onEnrichVisibleItems(items.subList(start, end + 1))
+                }
             }
         }
     }

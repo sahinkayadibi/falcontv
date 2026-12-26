@@ -82,7 +82,8 @@ data class ContentItem(
     val year: String = "",
     val rating: String = "",
     val genreIds: List<Int>? = null,
-    val platforms: List<String>? = null
+    val platforms: List<String>? = null,
+    val platformLogoUrl: String? = null
 )
 
 data class CastMember(
@@ -118,6 +119,7 @@ data class ContentDetail(
     val genres: List<String> = listOf("Tarih", "Dram", "Aksiyon", "Savaş"),
     val trailerUrl: String = "",
     val logoUrl: String? = null,
+    val platformLogoUrl: String? = null,
     val similarItems: List<ContentItem> = emptyList()
 ) {
     fun getSmartSigns(): List<SmartSign> {

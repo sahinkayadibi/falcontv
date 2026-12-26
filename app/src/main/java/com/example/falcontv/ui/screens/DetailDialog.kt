@@ -123,7 +123,7 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
-import com.example.falcontv.data.model.getPlatformTransparentLogo
+import com.example.falcontv.data.model.resolvePlatformLogoModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -365,19 +365,22 @@ fun ContentDetailScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
                                 )
-                                val platformLogo = getPlatformTransparentLogo(detail.providerName)
+                                val platformLogo = resolvePlatformLogoModel(detail.providerName, detail.platformLogoUrl)
                                 if (platformLogo != null) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(6.dp)
-                                            .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                                            .padding(4.dp)
+                                            .background(Color.Black.copy(alpha = 0.40f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
                                     ) {
                                         AsyncImage(
                                             model = platformLogo,
-                                            contentDescription = detail.providerName,
-                                            modifier = Modifier.height(20.dp)
+                                            contentDescription = detail.providerName.ifBlank { "Platform" },
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .height(19.dp)
+                                                .widthIn(max = 64.dp)
                                         )
                                     }
                                 }
@@ -387,14 +390,29 @@ fun ContentDetailScreen(
                                 modifier = Modifier.padding(start = 24.dp).widthIn(max = 600.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = detail.title,
-                                    fontSize = 32.sp,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                var horizontalLogoLoadFailed by remember(detail.logoUrl) { mutableStateOf(false) }
+                                val showHorizontalLogo = !detail.logoUrl.isNullOrBlank() && !horizontalLogoLoadFailed
+                                if (showHorizontalLogo) {
+                                    AsyncImage(
+                                        model = detail.logoUrl,
+                                        contentDescription = detail.title,
+                                        contentScale = ContentScale.Fit,
+                                        alignment = Alignment.CenterStart,
+                                        onError = { horizontalLogoLoadFailed = true },
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp, max = 64.dp)
+                                            .widthIn(max = 360.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = detail.title,
+                                        fontSize = 32.sp,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
 
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -431,12 +449,15 @@ fun ContentDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val logo = getPlatformTransparentLogo(detail.providerName)
+                                    val logo = resolvePlatformLogoModel(detail.providerName, detail.platformLogoUrl)
                                     if (logo != null) {
                                         AsyncImage(
                                             model = logo,
-                                            contentDescription = detail.providerName,
-                                            modifier = Modifier.height(20.dp)
+                                            contentDescription = detail.providerName.ifBlank { "Platform" },
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .height(21.dp)
+                                                .widthIn(max = 88.dp)
                                         )
                                     }
                                     val qualityBadge = technicalBadges.firstOrNull { !it.showStar }
@@ -751,12 +772,25 @@ fun ContentDetailScreen(
                             )
                         }
 
-                        // Minimal Kutucuklu Teknik Rozetler (1080p, TR Dublaj, TR Altyazı, IMDb, Yıl, Süre)
+                        // Minimal Kutucuklu Teknik Rozetler (Platform Logosu, 1080p, TR Dublaj, TR Altyazı, IMDb, Yıl, Süre)
+                        val verticalPlatformLogo = resolvePlatformLogoModel(detail.providerName, detail.platformLogoUrl)
                         LazyRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                             modifier = Modifier.padding(bottom = 10.dp)
                         ) {
+                            if (verticalPlatformLogo != null) {
+                                item(key = "platform_logo") {
+                                    AsyncImage(
+                                        model = verticalPlatformLogo,
+                                        contentDescription = detail.providerName.ifBlank { "Platform" },
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .height(21.dp)
+                                            .widthIn(max = 88.dp)
+                                    )
+                                }
+                            }
                             items(technicalBadges, key = { it.label }) { badge ->
                                 Surface(
                                     color = badge.containerColor,

@@ -2,6 +2,8 @@ package com.example.falcontv.data.tmdb
 
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
+import com.example.falcontv.data.model.PlatformLogoInfo
+import com.example.falcontv.data.model.buildPlatformLogoInfo
 import com.google.gson.annotations.SerializedName
 
 data class TmdbResponse<T>(
@@ -127,6 +129,83 @@ data class TmdbImages(
         }
 }
 
+data class TmdbNetwork(
+    @SerializedName("id") val id: Int = 0,
+    @SerializedName("name") val name: String? = null,
+    @SerializedName("logo_path") val logoPath: String? = null,
+    @SerializedName("origin_country") val originCountry: String? = null
+) {
+    val logoUrlW185: String
+        get() = if (!logoPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w185$logoPath" else ""
+}
+
+data class TmdbWatchProviderRegion(
+    @SerializedName("link") val link: String? = null,
+    @SerializedName("flatrate") val flatrate: List<TmdbWatchProvider>? = null,
+    @SerializedName("rent") val rent: List<TmdbWatchProvider>? = null,
+    @SerializedName("buy") val buy: List<TmdbWatchProvider>? = null
+)
+
+data class TmdbItemWatchProvidersResponse(
+    @SerializedName("results") val results: Map<String, TmdbWatchProviderRegion>? = null
+)
+
+data class TmdbTvPlatformSummary(
+    @SerializedName("id") val id: Int = 0,
+    @SerializedName("networks") val networks: List<TmdbNetwork>? = null,
+    @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null
+) {
+    val resolvedPlatformLogo: PlatformLogoInfo?
+        get() = resolveTvPlatformLogo(networks, watchProviders)
+}
+
+fun resolveTvPlatformLogo(
+    networks: List<TmdbNetwork>?,
+    watchProviders: TmdbItemWatchProvidersResponse?
+): PlatformLogoInfo? {
+    networks.orEmpty().forEach { net ->
+        val name = net.name?.trim().orEmpty()
+        if (name.isNotBlank()) {
+            buildPlatformLogoInfo(name, net.logoPath)?.let { return it }
+        }
+    }
+    val results = watchProviders?.results ?: return null
+    val providerGroups = listOf(
+        results["TR"]?.flatrate,
+        results["US"]?.flatrate
+    )
+    for (group in providerGroups) {
+        group.orEmpty().forEach { provider ->
+            val name = provider.providerName?.trim().orEmpty()
+            if (name.isNotBlank()) {
+                buildPlatformLogoInfo(name, provider.logoPath)?.let { return it }
+            }
+        }
+    }
+    return null
+}
+
+fun resolveMoviePlatformLogo(
+    watchProviders: TmdbItemWatchProvidersResponse?
+): PlatformLogoInfo? {
+    val results = watchProviders?.results ?: return null
+    val providerGroups = listOf(
+        results["TR"]?.flatrate,
+        results["TR"]?.rent,
+        results["TR"]?.buy,
+        results["US"]?.flatrate
+    )
+    for (group in providerGroups) {
+        group.orEmpty().forEach { provider ->
+            val name = provider.providerName?.trim().orEmpty()
+            if (name.isNotBlank()) {
+                buildPlatformLogoInfo(name, provider.logoPath)?.let { return it }
+            }
+        }
+    }
+    return null
+}
+
 data class TmdbMovieDetail(
     @SerializedName("id") val id: Int,
     @SerializedName("title") val title: String,
@@ -141,7 +220,8 @@ data class TmdbMovieDetail(
     @SerializedName("credits") val credits: TmdbCredits?,
     @SerializedName("videos") val videos: TmdbVideos? = null,
     @SerializedName("images") val images: TmdbImages? = null,
-    @SerializedName("original_language") val originalLanguage: String? = null
+    @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -166,6 +246,9 @@ data class TmdbMovieDetail(
 
     val bestLogoUrl: String?
         get() = images?.bestLogoUrl
+
+    val resolvedPlatformLogo: PlatformLogoInfo?
+        get() = resolveMoviePlatformLogo(watchProviders)
 }
 
 data class TmdbTvDetail(
@@ -185,7 +268,9 @@ data class TmdbTvDetail(
     @SerializedName("images") val images: TmdbImages? = null,
     @SerializedName("seasons") val seasons: List<TmdbTvSeasonSummary>? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
-    @SerializedName("last_episode_to_air") val lastEpisodeToAir: TmdbLastEpisodeToAir? = null
+    @SerializedName("last_episode_to_air") val lastEpisodeToAir: TmdbLastEpisodeToAir? = null,
+    @SerializedName("networks") val networks: List<TmdbNetwork>? = null,
+    @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -207,6 +292,9 @@ data class TmdbTvDetail(
 
     val bestLogoUrl: String?
         get() = images?.bestLogoUrl
+
+    val resolvedPlatformLogo: PlatformLogoInfo?
+        get() = resolveTvPlatformLogo(networks, watchProviders)
 }
 
 data class TmdbLastEpisodeToAir(
