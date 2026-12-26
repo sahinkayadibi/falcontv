@@ -66,6 +66,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -697,6 +698,7 @@ data class PlayerPausedContentInfo(
     val title: String,
     val episodeLabel: String = "",
     val posterUrl: String = "",
+    val backdropUrl: String = "",
     val logoUrl: String = "",
     val year: String = "",
     val rating: String = "",
@@ -2211,10 +2213,28 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Keep TV / phone screen awake while actively playing, buffering, or switching stream source
+    var isScreensaverTimedOut by remember { mutableStateOf(false) }
+
+    // 30-minute inactivity timer while application screensaver is active
+    LaunchedEffect(ambientStage, controlsInteractionNonce) {
+        if (ambientStage != PauseAmbientStage.NONE) {
+            isScreensaverTimedOut = false
+            delay(30 * 60 * 1000L) // 30 dakika kesintisiz tuşsuz bekleme
+            isScreensaverTimedOut = true
+        } else {
+            isScreensaverTimedOut = false
+        }
+    }
+
+    // Keep TV / phone screen awake while actively playing, buffering, switching stream source,
+    // or while app's screensaver is active (up to 30 minutes of continuous idle)
+    val isScreensaverActive = ambientStage != PauseAmbientStage.NONE
     val shouldKeepScreenOn = !isStoppedInBackground &&
         errorMessage == null &&
-        (isPlaying || isBuffering || isSwitchingSource)
+        (
+            (isPlaying || isBuffering || isSwitchingSource) ||
+            (isScreensaverActive && !isScreensaverTimedOut)
+        )
     LaunchedEffect(shouldKeepScreenOn, activity) {
         val win = activity?.window ?: return@LaunchedEffect
         if (shouldKeepScreenOn) {
@@ -2534,10 +2554,8 @@ fun VideoPlayerScreen(
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
 
-                // Reset auto-hide timer whenever user navigates with remote while HUD is visible
-                if (areControlsVisible || isAmbientModeActive) {
-                    controlsInteractionNonce++
-                }
+                // Reset auto-hide and screensaver idle timer on any user key interaction
+                controlsInteractionNonce++
 
                 if (isAmbientModeActive) {
                     ambientStage = PauseAmbientStage.NONE
@@ -3743,15 +3761,11 @@ fun VideoPlayerScreen(
                     .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
                     .padding(
                         start = 14.dp,
-                        top = if (isTv) 52.dp else 44.dp,
-                        bottom = if (areControlsVisible) {
-                            if (isTv) 128.dp else 118.dp
-                        } else {
-                            if (isTv) 20.dp else 16.dp
-                        }
+                        top = 64.dp,
+                        bottom = 96.dp
                     )
                     .width(if (isTv) 344.dp else 304.dp)
-                    .fillMaxHeight()
+                    .wrapContentHeight()
             } else {
                 Modifier
                     .align(Alignment.BottomStart)
@@ -3759,9 +3773,11 @@ fun VideoPlayerScreen(
                     .padding(
                         start = 12.dp,
                         end = 12.dp,
-                        bottom = if (areControlsVisible) 118.dp else 24.dp
+                        top = 64.dp,
+                        bottom = 96.dp
                     )
                     .fillMaxWidth()
+                    .wrapContentHeight()
             }
         ) {
             if (pausedContentInfo != null) {
@@ -3769,7 +3785,9 @@ fun VideoPlayerScreen(
                     info = pausedContentInfo,
                     isTv = isTv,
                     isCompactHorizontal = !isWidePausedLayout,
-                    modifier = if (isWidePausedLayout) Modifier.fillMaxHeight() else Modifier
+                    modifier = Modifier
+                        .wrapContentHeight()
+                        .heightIn(max = 220.dp)
                 )
             }
         }
@@ -4169,30 +4187,42 @@ fun VideoPlayerScreen(
             // Backdrop dim
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)))
             
-            if (ambientStage == PauseAmbientStage.POSTER && pausedContentInfo != null && pausedContentInfo.posterUrl.isNotBlank()) {
-                val kbTransition = rememberInfiniteTransition()
+            val screensaverBgUrl = pausedContentInfo?.backdropUrl?.takeIf { it.isNotBlank() }
+                ?: pausedContentInfo?.posterUrl?.takeIf { it.isNotBlank() }
+                ?: ""
+            if (ambientStage == PauseAmbientStage.POSTER && pausedContentInfo != null && screensaverBgUrl.isNotBlank()) {
+                val kbTransition = rememberInfiniteTransition(label = "screensaverZoom")
                 val kbScale by kbTransition.animateFloat(
                     initialValue = 1.0f,
                     targetValue = 1.08f,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(20000, easing = LinearEasing),
+                        animation = tween(durationMillis = 12000, easing = FastOutSlowInEasing),
                         repeatMode = RepeatMode.Reverse
-                    )
+                    ),
+                    label = "screensaverScale"
                 )
                 AsyncImage(
-                    model = pausedContentInfo.posterUrl,
+                    model = screensaverBgUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().scale(kbScale)
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scale(kbScale)
                 )
-                // Vignette
+                // Vignette & Alt gradyan (sol alttaki yazıların okunaklı kalması için)
                 Box(
-                    modifier = Modifier.fillMaxSize().background(
-                        Brush.radialGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
-                            radius = 1200f
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.30f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.85f)
+                                )
+                            )
                         )
-                    )
                 )
                 
                 // Information
@@ -7032,13 +7062,8 @@ private fun PausedContentSideCard(
                         color = Color.White.copy(alpha = 0.86f),
                         fontSize = if (isTv) 12.sp else 11.sp,
                         lineHeight = if (isTv) 17.sp else 14.5.sp,
-                        maxLines = when {
-                            isTv -> 16
-                            isCompactHorizontal -> 5
-                            else -> 8
-                        },
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (!isCompactHorizontal) Modifier.weight(1f, fill = false) else Modifier
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

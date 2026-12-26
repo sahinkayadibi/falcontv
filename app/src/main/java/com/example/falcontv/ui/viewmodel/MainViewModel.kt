@@ -6967,6 +6967,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: progress?.posterUrl?.takeIf { it.isNotBlank() }
             ?: matchingDetailEpisode?.thumbnailUrl?.takeIf { it.isNotBlank() }
             ?: playing.posterUrl
+        val backdropUrl = detail?.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: progress?.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: ""
         val year = detail?.year?.trim()?.takeIf { it.isNotBlank() }
             ?: progress?.year?.trim().orEmpty()
         val rating = detail?.imdbRating?.trim()
@@ -6992,6 +6995,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             title = mainTitle,
             episodeLabel = episodeLabel,
             posterUrl = posterUrl,
+            backdropUrl = backdropUrl,
             logoUrl = detail?.logoUrl?.takeIf { it.isNotBlank() }.orEmpty(),
             year = year,
             rating = rating,
