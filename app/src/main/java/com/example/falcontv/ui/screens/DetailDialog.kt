@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -2466,19 +2467,27 @@ private fun InlineTrailerWebView(
     youtubeId: String,
     modifier: Modifier = Modifier
 ) {
-    val html = remember(youtubeId) {
+    val cleanVideoId = remember(youtubeId) {
+        extractYouTubeId(youtubeId) ?: youtubeId
+    }
+
+    val html = remember(cleanVideoId) {
         """
         <!DOCTYPE html>
         <html>
         <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <style>
-          html, body { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #000; overflow: hidden; }
-          iframe { width: 100%; height: 100%; border: none; }
-        </style>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <style>
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
+            iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+          </style>
         </head>
         <body>
-          <iframe width="100%" height="100%" src="https://www.youtube-nocookie.com/embed/$youtubeId?autoplay=1&playsinline=1&rel=0&modestbranding=1" frameborder="0" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>
+          <iframe
+            src="https://www.youtube-nocookie.com/embed/$cleanVideoId?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1"
+            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+            allowfullscreen>
+          </iframe>
         </body>
         </html>
         """.trimIndent()
@@ -2486,7 +2495,7 @@ private fun InlineTrailerWebView(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    DisposableEffect(youtubeId) {
+    DisposableEffect(cleanVideoId) {
         onDispose {
             webViewRef?.let { webView ->
                 webView.stopLoading()
@@ -2505,14 +2514,32 @@ private fun InlineTrailerWebView(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setBackgroundColor(android.graphics.Color.BLACK)
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
                 webChromeClient = WebChromeClient()
-                webViewClient = WebViewClient()
-                loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val url = request?.url?.toString() ?: return false
+                        return if (url.startsWith("https://www.youtube-nocookie.com/embed/") ||
+                            url.startsWith("https://www.youtube.com/embed/") ||
+                            url.startsWith("data:") ||
+                            url.startsWith("about:")
+                        ) {
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                }
+                loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
                 webViewRef = this
             }
         },
