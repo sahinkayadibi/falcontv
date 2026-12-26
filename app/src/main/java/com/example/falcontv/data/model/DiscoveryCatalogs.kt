@@ -1,5 +1,9 @@
 package com.example.falcontv.data.model
 
+import androidx.annotation.DrawableRes
+import com.example.falcontv.R
+import java.util.Locale
+
 enum class BottomNavTab {
     HOME,
     MOVIES,
@@ -53,6 +57,24 @@ data class UserM3uPlaylist(
         get() = sourceUrl.isNotBlank()
 }
 
+@DrawableRes
+fun getPlatformLogoRes(nameOrId: String?): Int? {
+    if (nameOrId.isNullOrBlank()) return null
+    val raw = nameOrId.trim()
+    val key = raw.lowercase(Locale.ROOT)
+        .lowercase(Locale.forLanguageTag("tr"))
+        .replace("i\u0307", "i")
+        .replace('ı', 'i')
+
+    return when {
+        key == "tabii" || key == "trt tabii" || key.contains("tabii") -> R.drawable.logo_tabii
+        key == "blutv" || key == "hbo max (blutv)" || key == "hbo max" || key == "max (hbo)" || key.contains("blutv") -> R.drawable.logo_blutv
+        key == "gain" || key == "gain tv" || key.contains("gain") -> R.drawable.logo_gain
+        key == "tod" || key == "tod tv" || key == "bein connect" || key.contains("tod") || key.contains("bein") -> R.drawable.logo_tod
+        else -> null
+    }
+}
+
 data class StreamingPlatform(
     val id: String,
     val name: String,
@@ -65,8 +87,13 @@ data class StreamingPlatform(
     val tmdbNetworkId: Int? = null,
     val watchRegion: String = "TR",
     val inatBoxCategoryName: String? = null,
-    val fallbackSearchQueries: List<String> = emptyList()
-)
+    val fallbackSearchQueries: List<String> = emptyList(),
+    @param:DrawableRes val logoResId: Int? = null
+) {
+    @get:DrawableRes
+    val localLogoRes: Int?
+        get() = logoResId ?: getPlatformLogoRes(id) ?: getPlatformLogoRes(name)
+}
 
 data class HeroBannerItem(
     val id: String,
@@ -490,7 +517,8 @@ object DiscoveryCatalogs {
                 "Prens", "Behzat Ç.", "Saygı", "İlk ve Son", "Alef",
                 "Bozkır", "Börü", "Yeşilçam", "Doğu", "Magarsus", "Kıyma", "Çekiç ve Gül",
                 "The Last of Us", "House of the Dragon"
-            )
+            ),
+            logoResId = R.drawable.logo_blutv
         ),
         StreamingPlatform(
             id = "exxen",
@@ -522,7 +550,8 @@ object DiscoveryCatalogs {
             fallbackSearchQueries = listOf(
                 "Ayak İşleri", "10 Bin Adım", "Mahsun J", "Ru", "Aslında Özgürsün",
                 "Hamlet", "Şahsiyet", "Doğu", "Etkileyici", "Cezailer", "Arın", "Esas Oğlan"
-            )
+            ),
+            logoResId = R.drawable.logo_gain
         ),
         StreamingPlatform(
             id = "tabii",
@@ -539,7 +568,8 @@ object DiscoveryCatalogs {
                 "Mehmed: Fetihler Sultanı", "Yeşil Deniz: Milenyum", "Modern Doğu Masalları",
                 "Şebeke", "Hay Sultan", "Teşkilat", "Gönül Dağı", "Son Gün", "Hür",
                 "Altay", "Akif", "Küçük Dahi İbn-i Sina", "Tozkoparan İskender"
-            )
+            ),
+            logoResId = R.drawable.logo_tabii
         ),
         StreamingPlatform(
             id = "mubi",
@@ -574,7 +604,8 @@ object DiscoveryCatalogs {
                 "Erkek Severse", "Hayaller ve Hayatlar", "Var Bunlar", "Sorgu",
                 "Zamanın Kapıları", "Fandom", "Oğlum", "Aile", "Dune", "Oppenheimer",
                 "Interstellar", "Gladyatör", "Sarmaşık Zamanı", "Aşka Düşman"
-            )
+            ),
+            logoResId = R.drawable.logo_tod
         )
     )
 

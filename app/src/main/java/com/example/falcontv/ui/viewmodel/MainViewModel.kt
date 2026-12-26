@@ -2991,9 +2991,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 usLogos.await() + trLogos.await()
             }
             if (logoMap.isNotEmpty()) {
-                val localVectorPlatformIds = setOf("tod", "blutv")
                 _orderedPlatforms.value = _orderedPlatforms.value.map { platform ->
-                    if (platform.id in localVectorPlatformIds) {
+                    if (platform.localLogoRes != null) {
                         platform
                     } else {
                         val liveLogo = platform.tmdbWatchProviderId?.let { logoMap[it] }

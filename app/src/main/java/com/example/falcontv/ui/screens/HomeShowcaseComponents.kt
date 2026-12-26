@@ -126,7 +126,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
-import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.HeroBannerItem
@@ -3237,28 +3236,25 @@ private fun HomePlatformLogoChip(
     var logoLoaded by remember(platform.logoUrl) { mutableStateOf(false) }
     val brandBg = Color(platform.brandColorHex)
     val brandText = Color(platform.accentTextColorHex)
+    val chipShape = RoundedCornerShape(14.dp)
 
-    val localLogoRes = when (platform.id) {
-        "tod" -> R.drawable.logo_bein_tod
-        "blutv" -> R.drawable.logo_hbo_max
-        else -> null
-    }
+    val localLogoRes = platform.localLogoRes
 
     Box(
         modifier = modifier
             .size(width = 72.dp, height = 56.dp)
             .tvFocusHighlight(
-                shape = RoundedCornerShape(14.dp),
+                shape = chipShape,
                 scaleOnFocus = 1.06f,
-                borderColor = brandBg,
+                borderColor = if (localLogoRes != null) MaterialTheme.colorScheme.primary else brandBg,
                 glowColor = brandBg
             )
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF14141E))
+            .clip(chipShape)
+            .background(if (localLogoRes != null) Color.White else Color(0xFF14141E))
             .border(
                 width = if (isSelected) 2.5.dp else 1.dp,
-                color = if (isSelected) brandBg else Color.White.copy(alpha = 0.15f),
-                shape = RoundedCornerShape(14.dp)
+                color = if (isSelected) (if (localLogoRes != null) MaterialTheme.colorScheme.primary else brandBg) else Color.White.copy(alpha = 0.15f),
+                shape = chipShape
             )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
@@ -3267,8 +3263,10 @@ private fun HomePlatformLogoChip(
             Image(
                 painter = painterResource(id = localLogoRes),
                 contentDescription = platform.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
             )
         } else {
             if (!logoLoaded) {

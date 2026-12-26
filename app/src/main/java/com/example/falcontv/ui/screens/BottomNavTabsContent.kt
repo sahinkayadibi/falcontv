@@ -115,7 +115,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
-import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.GenreCategory
@@ -2296,20 +2295,56 @@ fun PlatformsTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${selectedPlatform.name} • Başlıca İçerikler",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = selectedPlatform.category,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val headerLogoRes = selectedPlatform.localLogoRes
+                        if (headerLogoRes != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White)
+                                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    painter = painterResource(id = headerLogoRes),
+                                    contentDescription = selectedPlatform.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(4.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                        } else if (selectedPlatform.logoUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = selectedPlatform.logoUrl,
+                                contentDescription = selectedPlatform.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .padding(end = 8.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${selectedPlatform.name} • Başlıca İçerikler",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = selectedPlatform.category,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                     IconButton(
                         onClick = { onSelectPlatform(null) },
@@ -2618,32 +2653,28 @@ private fun PlatformLogoOnlyTile(
     var logoLoaded by remember(platform.logoUrl) { mutableStateOf(false) }
     val brandBg = Color(platform.brandColorHex)
     val brandText = Color(platform.accentTextColorHex)
-    val borderColor = when {
-        isDragging -> MaterialTheme.colorScheme.primary
-        isSelected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    }
+    val tileShape = RoundedCornerShape(16.dp)
     val borderWidth = if (isSelected || isDragging) 2.5.dp else 1.dp
 
-    val localLogoRes = when (platform.id) {
-        "tod" -> R.drawable.logo_bein_tod
-        "blutv" -> R.drawable.logo_hbo_max
-        else -> null
-    }
+    val localLogoRes = platform.localLogoRes
 
     Box(
         modifier = modifier
             .semantics { contentDescription = platform.name }
             .tvFocusHighlight(
-                shape = RoundedCornerShape(16.dp),
-                borderColor = brandBg,
+                shape = tileShape,
+                borderColor = if (localLogoRes != null) MaterialTheme.colorScheme.primary else brandBg,
                 borderWidth = 2.5.dp,
                 scaleOnFocus = 1.06f,
                 glowColor = brandBg
             )
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF14141E))
-            .border(borderWidth, if (isSelected) brandBg else Color.White.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
+            .clip(tileShape)
+            .background(if (localLogoRes != null) Color.White else Color(0xFF14141E))
+            .border(
+                borderWidth,
+                if (isSelected || isDragging) (if (localLogoRes != null) MaterialTheme.colorScheme.primary else brandBg) else Color.White.copy(alpha = 0.15f),
+                tileShape
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -2651,8 +2682,10 @@ private fun PlatformLogoOnlyTile(
             Image(
                 painter = painterResource(id = localLogoRes),
                 contentDescription = platform.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp)
             )
         } else {
             if (!logoLoaded) {
