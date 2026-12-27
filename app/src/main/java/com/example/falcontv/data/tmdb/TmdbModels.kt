@@ -7,6 +7,39 @@ import com.example.falcontv.data.model.buildPlatformLogoInfo
 import com.example.falcontv.data.model.getPlatformTransparentLogoRes
 import com.google.gson.annotations.SerializedName
 
+
+fun extractYoutubeVideoId(keyOrUrl: String?): String? {
+    if (keyOrUrl.isNullOrBlank()) return null
+    val k = keyOrUrl.trim()
+    if (k.length == 11 && k.matches(Regex("^[a-zA-Z0-9_-]{11}$"))) {
+        return k
+    }
+    val regex = Regex("(?:youtube\\.com\\/(?:[^/]+\\/.+\\/|(?:v|e(?:mbed)?)\\/|.*[?&]v=)|youtu\\.be\\/|youtube\\.com\\/shorts\\/)([^\"&?/\\s]{11})")
+    val match = regex.find(k)
+    return match?.groupValues?.get(1) ?: if (k.matches(Regex("^[a-zA-Z0-9_-]+$"))) k else null
+}
+
+fun findBestYoutubeTrailerKey(videos: TmdbVideos?): String? {
+    val ytVideos = videos?.results?.filter { it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() } ?: return null
+    
+    fun findForType(type: String): String? {
+        val typeVideos = ytVideos.filter { it.type.equals(type, ignoreCase = true) }
+        val trVideo = typeVideos.firstOrNull { it.iso6391.equals("tr", ignoreCase = true) }
+        if (trVideo != null) return extractYoutubeVideoId(trVideo.key)
+        val enVideo = typeVideos.firstOrNull { it.iso6391.equals("en", ignoreCase = true) }
+        if (enVideo != null) return extractYoutubeVideoId(enVideo.key)
+        return extractYoutubeVideoId(typeVideos.firstOrNull()?.key)
+    }
+
+    findForType("Trailer")?.let { return it }
+    findForType("Teaser")?.let { return it }
+    
+    val anyTr = ytVideos.firstOrNull { it.iso6391.equals("tr", ignoreCase = true) }
+    if (anyTr != null) return extractYoutubeVideoId(anyTr.key)
+    
+    return extractYoutubeVideoId(ytVideos.firstOrNull()?.key)
+}
+
 data class TmdbResponse<T>(
     @SerializedName("page") val page: Int,
     @SerializedName("results") val results: List<T>,
@@ -88,7 +121,8 @@ data class TmdbVideo(
     @SerializedName("key") val key: String?,
     @SerializedName("name") val name: String?,
     @SerializedName("site") val site: String?,
-    @SerializedName("type") val type: String?
+    @SerializedName("type") val type: String?,
+    @SerializedName("iso_639_1") val iso6391: String? = null
 )
 
 data class TmdbVideos(
@@ -284,13 +318,7 @@ data class TmdbMovieDetail(
         get() = releaseDate?.take(4) ?: ""
 
     val youtubeTrailerKey: String?
-        get() {
-            val ytVideos = videos?.results?.filter { it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() } ?: return null
-            return ytVideos.firstOrNull { it.type.equals("Trailer", ignoreCase = true) }?.key
-                ?: ytVideos.firstOrNull { it.type.equals("Teaser", ignoreCase = true) }?.key
-                ?: ytVideos.firstOrNull { it.type.equals("Clip", ignoreCase = true) }?.key
-                ?: ytVideos.firstOrNull()?.key
-        }
+        get() = findBestYoutubeTrailerKey(videos)
 
     val bestLogoUrl: String?
         get() = images?.bestLogoUrl
@@ -330,13 +358,7 @@ data class TmdbTvDetail(
         get() = firstAirDate?.take(4) ?: ""
 
     val youtubeTrailerKey: String?
-        get() {
-            val ytVideos = videos?.results?.filter { it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() } ?: return null
-            return ytVideos.firstOrNull { it.type.equals("Trailer", ignoreCase = true) }?.key
-                ?: ytVideos.firstOrNull { it.type.equals("Teaser", ignoreCase = true) }?.key
-                ?: ytVideos.firstOrNull { it.type.equals("Clip", ignoreCase = true) }?.key
-                ?: ytVideos.firstOrNull()?.key
-        }
+        get() = findBestYoutubeTrailerKey(videos)
 
     val bestLogoUrl: String?
         get() = images?.bestLogoUrl

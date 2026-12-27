@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -85,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -212,6 +215,7 @@ fun GenrePosterTabContent(
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val gridItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+    val filterBarFocusRequester = remember { FocusRequester() }
 
     var lastFocusedGridIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -481,6 +485,7 @@ fun GenrePosterTabContent(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .then(if (idx == 0) Modifier.focusRequester(contentEntryFocusRequester) else Modifier)
+                        .focusProperties { down = filterBarFocusRequester }
                         .tvFocusHighlight(
                             shape = RoundedCornerShape(20.dp),
                             borderColor = QuickFilterPurple,
@@ -515,13 +520,20 @@ fun GenrePosterTabContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .focusGroup()
+                .focusRequester(filterBarFocusRequester)
+                .focusProperties {
+                    up = contentEntryFocusRequester
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
                 onClick = { showFilterPanel = true },
-                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp)),
+                modifier = Modifier
+                    .focusable()
+                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp)),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -537,7 +549,9 @@ fun GenrePosterTabContent(
             if (hasAnyActiveFilter) {
                 OutlinedButton(
                     onClick = { resetAllFiltersAndScrollTop() },
-                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    modifier = Modifier
+                        .focusable()
+                        .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
                 ) {
                     Text("Temizle")
                 }

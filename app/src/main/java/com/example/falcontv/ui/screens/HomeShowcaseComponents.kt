@@ -93,6 +93,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -2486,25 +2487,33 @@ fun HomeShowcaseFeed(
                         platform = platform,
                         isSelected = isSelected,
                         onClick = { onSelectHomePlatform(platform) },
-                        modifier = if (idx == 0) {
-                            Modifier
-                                .focusRequester(platformsChipFocusRequester)
-                                .then(
-                                    if (onMoveLeftToSideRail != null) {
-                                        Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                onMoveLeftToSideRail()
+                        modifier = Modifier
+                            .focusProperties {
+                                if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                    down = platformsPosterFocusRequester
+                                }
+                            }
+                            .then(
+                                if (idx == 0) {
+                                    Modifier
+                                        .focusRequester(platformsChipFocusRequester)
+                                        .then(
+                                            if (onMoveLeftToSideRail != null) {
+                                                Modifier.onPreviewKeyEvent { ev ->
+                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                        onMoveLeftToSideRail()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
                                             } else {
-                                                false
+                                                Modifier
                                             }
-                                        }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                        } else {
-                            Modifier
-                        }
+                                        )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     )
                 }
             }

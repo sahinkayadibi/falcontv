@@ -4618,8 +4618,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             castList = tv.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
-                            tv.youtubeTrailerKey?.let { key ->
+                            var key = tv.youtubeTrailerKey
+                            if (key == null) {
+                                key = tmdbClient.getTvVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                            }
+                            if (key != null) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                            } else {
+                                val searchQ = java.net.URLEncoder.encode("${tv.name} ${tv.releaseYear} resmi fragman", "UTF-8")
+                                trailerUrl = "https://www.youtube.com/results?search_query=$searchQ"
                             }
                         }
                         tmdbRecs = runCatching {
@@ -4644,8 +4651,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             castList = m.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
-                            m.youtubeTrailerKey?.let { key ->
+                            var key = m.youtubeTrailerKey
+                            if (key == null) {
+                                key = tmdbClient.getMovieVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                            }
+                            if (key != null) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                            } else {
+                                val searchQ = java.net.URLEncoder.encode("${m.title} ${m.releaseYear} resmi fragman", "UTF-8")
+                                trailerUrl = "https://www.youtube.com/results?search_query=$searchQ"
                             }
                         }
                         tmdbRecs = runCatching {
@@ -4793,8 +4807,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (isTv) {
                             tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
                                 var tUrl = finalDetail.trailerUrl
-                                tv.youtubeTrailerKey?.let { key ->
+                                var key = tv.youtubeTrailerKey
+                                if (key == null) {
+                                    key = tmdbClient.getTvVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                }
+                                if (key != null) {
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                                } else if (tUrl.isBlank()) {
+                                    val searchQ = java.net.URLEncoder.encode("${tv.name} ${tv.releaseYear} resmi fragman", "UTF-8")
+                                    tUrl = "https://www.youtube.com/results?search_query=$searchQ"
                                 }
                                 val resolvedPlatform = tv.resolvedPlatformLogo?.takeIf { it.hasLogo }
                                 if (resolvedPlatform != null) {
@@ -4831,8 +4852,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
                                 var tUrl = finalDetail.trailerUrl
-                                m.youtubeTrailerKey?.let { key ->
+                                var key = m.youtubeTrailerKey
+                                if (key == null) {
+                                    key = tmdbClient.getMovieVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                }
+                                if (key != null) {
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                                } else if (tUrl.isBlank()) {
+                                    val searchQ = java.net.URLEncoder.encode("${m.title} ${m.releaseYear} resmi fragman", "UTF-8")
+                                    tUrl = "https://www.youtube.com/results?search_query=$searchQ"
                                 }
                                 val resolvedPlatform = m.resolvedPlatformLogo?.takeIf { it.hasLogo }
                                 if (resolvedPlatform != null) {

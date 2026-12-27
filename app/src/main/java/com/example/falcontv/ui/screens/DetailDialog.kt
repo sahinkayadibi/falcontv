@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -84,6 +85,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,6 +93,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -127,6 +130,7 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.resolvePlatformLogo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -174,6 +178,7 @@ fun ContentDetailScreen(
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
     var isInlineTrailerPlaying by remember(detail) { mutableStateOf(false) }
     val trailerCardFocusRequester = remember { FocusRequester() }
+    val episodesFocusRequester = remember { FocusRequester() }
 
     val youtubeId = remember(detail.trailerUrl) {
         extractYouTubeId(detail.trailerUrl)
@@ -1402,7 +1407,11 @@ fun ContentDetailScreen(
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 contentPadding = PaddingValues(vertical = 2.dp),
-                                modifier = Modifier.focusGroup()
+                                modifier = Modifier
+                                    .focusGroup()
+                                    .focusProperties {
+                                        down = episodesFocusRequester
+                                    }
                             ) {
                                 itemsIndexed(seasonList) { index, season ->
                                     val isSelected = season == selectedSeason
@@ -1479,10 +1488,20 @@ fun ContentDetailScreen(
                             .ifBlank { detail.backdropUrl.orEmpty() }
                             .ifBlank { detail.posterUrl }
 
+                        val bringIntoViewRequester = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                        val coroutineScope = rememberCoroutineScope()
+                        
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 5.dp)
+                                .then(if (filteredEpisodes.firstOrNull() == ep) Modifier.focusRequester(episodesFocusRequester) else Modifier)
+                                .bringIntoViewRequester(bringIntoViewRequester)
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        coroutineScope.launch { bringIntoViewRequester.bringIntoView() }
+                                    }
+                                }
                                 .tvFocusHighlight(
                                     shape = RoundedCornerShape(14.dp),
                                     borderColor = Color(0xFF8B5CF6),
@@ -1883,9 +1902,12 @@ fun ContentDetailScreen(
                                 .fillMaxWidth()
                                 .focusRequester(trailerCardFocusRequester)
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
-                                .clickable(enabled = !isInlineTrailerPlaying) {
+                                .clickable {
                                     if (!youtubeId.isNullOrBlank()) {
-                                        isInlineTrailerPlaying = true
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$youtubeId"))
+                                        runCatching { context.startActivity(intent) }.onFailure {
+                                            isInlineTrailerPlaying = true
+                                        }
                                     } else {
                                         Toast.makeText(context, "Geçerli fragman bağlantısı bulunamadı", Toast.LENGTH_SHORT).show()
                                     }
@@ -1938,7 +1960,7 @@ fun ContentDetailScreen(
                                             .height(170.dp)
                                     ) {
                                         AsyncImage(
-                                            model = if (detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl else detail.posterUrl,
+                                            model = if (!youtubeId.isNullOrBlank()) "https://img.youtube.com/vi/$youtubeId/hqdefault.jpg" else if (detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl else detail.posterUrl,
                                             contentDescription = "Fragman",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2180,6 +2202,31 @@ fun ContentDetailScreen(
                 contentDescription = "Geri",
                 tint = Color.White
             )
+        }
+
+        if (isInlineTrailerPlaying && !youtubeId.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(30f)
+                    .background(Color.Black)
+            ) {
+                InlineTrailerWebView(
+                    youtubeId = youtubeId,
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = { isInlineTrailerPlaying = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(48.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.05f)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
+                }
+            }
         }
 
         if (isExtractingStream) {
@@ -3056,13 +3103,15 @@ private fun InlineTrailerWebView(
                 setBackgroundColor(android.graphics.Color.BLACK)
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
-                isFocusable = false
-                isFocusableInTouchMode = false
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.loadWithOverviewMode = true
-                settings.useWideViewPort = true
+                isFocusable = true
+                isFocusableInTouchMode = true
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    setSupportZoom(false)
+                }
+                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                 webChromeClient = WebChromeClient()
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
