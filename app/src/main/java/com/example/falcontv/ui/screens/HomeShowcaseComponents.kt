@@ -1774,9 +1774,9 @@ fun HomeShowcaseFeed(
     val hasActiveProviderSection = activeProvider != null && providerCatalogItems.isNotEmpty()
 
     // LazyColumn item indices for deterministic TV D-Pad vertical scrolling without skipping uncomposed sections
-    val idxHero = 0
-    val idxContinue = if (showContinueWatchingSection) 1 else -1
-    val categoriesStartIndex = if (showContinueWatchingSection) 2 else 1
+    val idxHero = if (isTv) -1 else 0
+    val idxContinue = if (showContinueWatchingSection) (if (isTv) 0 else 1) else -1
+    val categoriesStartIndex = if (showContinueWatchingSection) (if (isTv) 1 else 2) else (if (isTv) 0 else 1)
     val idxLiveTv = categoriesStartIndex + orderedCategories.size
     val idxPlatforms = idxLiveTv + 1
     val idxProvider = if (hasActiveProviderSection) idxPlatforms + 1 else -1
@@ -1909,56 +1909,65 @@ fun HomeShowcaseFeed(
     LaunchedEffect(Unit) {
         @OptIn(FlowPreview::class)
         activeShelfItemFlow
-            .debounce(350)
+            .debounce(if (isTv) 180L else 350L)
             .collectLatest { item -> debouncedShelfItem = item }
     }
 
-    LazyColumn(
-        state = feedListState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
-    ) {
-        // 1. Trend Film Kart Şeridi
-        item(key = "home_hero_carousel") {
-            if (isTv && debouncedShelfItem != null) {
-                DynamicTvHeroBanner(
-                    contentItem = debouncedShelfItem!!,
-                    onPlayNow = { onContentItemSelected(debouncedShelfItem!!) },
-                    onOpenDetails = { onContentItemSelected(debouncedShelfItem!!) },
-                    playButtonFocusRequester = heroPlayFocusRequester,
-                    onMoveUpFromActions = onMoveUpToTopBar,
-                    onMoveDownFromActions = {
-                        if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
-                            scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = true)
-                        } else if (orderedCategories.isNotEmpty()) {
-                            focusCategoryRow(0, directionIsDown = true)
-                        } else true
-                    },
-                    onMoveLeftToSideRail = onMoveLeftToSideRail
-                )
-            } else {
-                HeroMovieCarousel(
-                items = heroItems,
-                savedKeySet = savedKeySet,
-                onPlayNow = onPlayHeroNow,
-                onOpenDetails = onOpenHeroDetails,
-                onToggleSave = onToggleSaveHero,
-                playButtonFocusRequester = heroPlayFocusRequester,
-                onMoveUpFromActions = {
-                    onMoveUpToTopBar?.invoke() ?: false
-                },
-                onMoveDownFromActions = {
+    var isHeroFocused by remember { mutableStateOf(true) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (isTv) {
+            TvCinematicHeroArea(
+                heroItems = heroItems,
+                isHeroFocused = isHeroFocused,
+                focusedPreviewItem = debouncedShelfItem ?: heroItems.firstOrNull()?.toContentItem(),
+                onPlayHeroNow = onPlayHeroNow,
+                onOpenHeroDetails = onOpenHeroDetails,
+                heroPlayFocusRequester = heroPlayFocusRequester,
+                onFocusChange = { isHeroFocused = it },
+                onMoveUp = onMoveUpToTopBar,
+                onMoveDown = {
+                    isHeroFocused = false
                     if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
-                        scrollAndFocusSection(idxContinue, continueFocusRequester)
-                    } else {
+                        scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = true)
+                    } else if (orderedCategories.isNotEmpty()) {
                         focusCategoryRow(0, directionIsDown = true)
-                    }
+                    } else true
                 },
-                onMoveLeftToSideRail = onMoveLeftToSideRail
+                onMoveLeft = onMoveLeftToSideRail
             )
-            }
-            Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
         }
+
+        LazyColumn(
+            state = feedListState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(top = if (isTv) 8.dp else 4.dp, bottom = 24.dp)
+        ) {
+            // 1. Trend Film Kart Şeridi
+            if (!isTv) {
+                item(key = "home_hero_carousel") {
+                    HeroMovieCarousel(
+                        items = heroItems,
+                        savedKeySet = savedKeySet,
+                        onPlayNow = onPlayHeroNow,
+                        onOpenDetails = onOpenHeroDetails,
+                        onToggleSave = onToggleSaveHero,
+                        playButtonFocusRequester = heroPlayFocusRequester,
+                        onMoveUpFromActions = {
+                            onMoveUpToTopBar?.invoke() ?: false
+                        },
+                        onMoveDownFromActions = {
+                            if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
+                                scrollAndFocusSection(idxContinue, continueFocusRequester)
+                            } else {
+                                focusCategoryRow(0, directionIsDown = true)
+                            }
+                        },
+                        onMoveLeftToSideRail = onMoveLeftToSideRail
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
 
         // 2. İzlemeye Devam Et Videoları (TV'de boşken yer tutucu kutu gizlenir)
         if (showContinueWatchingSection) {
@@ -2668,6 +2677,7 @@ fun HomeShowcaseFeed(
             }
         }
     }
+}
 }
 
 /**

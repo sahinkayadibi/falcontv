@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -460,6 +461,7 @@ fun HomeScreen(
     var displayedNewEpisodeBannerItems by remember { mutableStateOf<List<UnseenNewEpisode>>(emptyList()) }
     var isNewEpisodeBannerVisible by remember { mutableStateOf(false) }
     var isNewEpisodeBannerFocused by remember { mutableStateOf(false) }
+    var isSearchOverlayVisible by remember { mutableStateOf(false) }
 
     val unseenNewEpisodeBatchKey = remember(unseenNewEpisodes) {
         unseenNewEpisodes.joinToString("|") { "${it.seriesId}:${it.episodeKey}" }
@@ -624,52 +626,59 @@ fun HomeScreen(
                             null
                         }
                     )
-                    FalconTopHeaderBar(
-                        searchQuery = searchQuery,
-                        searchPlaceholder = searchPlaceholder,
-                        isMyListActive = isMyListView,
-                        savedCount = savedItems.size,
-                        onSearchQueryChanged = onSearchQueryChanged,
-                        onToggleMyList = {
-                            searchHistoryPinnedOnTouch = false
-                            if (isMyListView) {
-                                viewModel.selectBottomTab(BottomNavTab.HOME)
-                                tabSelectFocusRequestId++
+                    if (!isTv || isSearchOverlayVisible) {
+                        FalconTopHeaderBar(
+                            searchQuery = searchQuery,
+                            searchPlaceholder = searchPlaceholder,
+                            isMyListActive = isMyListView,
+                            savedCount = savedItems.size,
+                            onSearchQueryChanged = onSearchQueryChanged,
+                            onToggleMyList = {
+                                searchHistoryPinnedOnTouch = false
+                                if (isMyListView) {
+                                    viewModel.selectBottomTab(BottomNavTab.HOME)
+                                    tabSelectFocusRequestId++
+                                } else {
+                                    viewModel.openMyListSection(MyListSection.SAVED)
+                                    tabSelectFocusRequestId++
+                                }
+                            },
+                            topBarFocusRequester = topBarFocusRequester,
+                            onSearchBarFocusChanged = { focused ->
+                                isSearchBarFocused = focused
+                                if (!isTv && focused) {
+                                    searchHistoryPinnedOnTouch = true
+                                }
+                            },
+                            onSearchSubmitted = { submitted ->
+                                viewModel.commitSearchToHistory(submitted)
+                                searchHistoryPinnedOnTouch = false
+                                if (isTv) isSearchOverlayVisible = false
+                            },
+                            onMoveDownToContent = {
+                                if (isTv) isSearchOverlayVisible = false
+                                if (showSearchHistoryStrip && searchHistoryFirstFocusRequester.safeRequestFocus()) {
+                                    true
+                                } else {
+                                    focusTopContent()
+                                }
+                            },
+                            onMoveLeftToSideRail = if (useSideRail) {
+                                { 
+                                    if (isTv) isSearchOverlayVisible = false
+                                    sideRailActiveFocusRequester.safeRequestFocus() 
+                                }
                             } else {
-                                viewModel.openMyListSection(MyListSection.SAVED)
-                                tabSelectFocusRequestId++
-                            }
-                        },
-                        topBarFocusRequester = topBarFocusRequester,
-                        onSearchBarFocusChanged = { focused ->
-                            isSearchBarFocused = focused
-                            if (!isTv && focused) {
-                                searchHistoryPinnedOnTouch = true
-                            }
-                        },
-                        onSearchSubmitted = { submitted ->
-                            viewModel.commitSearchToHistory(submitted)
-                            searchHistoryPinnedOnTouch = false
-                        },
-                        onMoveDownToContent = {
-                            if (showSearchHistoryStrip && searchHistoryFirstFocusRequester.safeRequestFocus()) {
-                                true
+                                null
+                            },
+                            onMoveUpToNotificationBanner = if (isNewEpisodeBannerVisible && displayedNewEpisodeBannerItems.isNotEmpty()) {
+                                { newEpisodeBannerFocusRequester.safeRequestFocus() }
                             } else {
-                                focusTopContent()
-                            }
-                        },
-                        onMoveLeftToSideRail = if (useSideRail) {
-                            { sideRailActiveFocusRequester.safeRequestFocus() }
-                        } else {
-                            null
-                        },
-                        onMoveUpToNotificationBanner = if (isNewEpisodeBannerVisible && displayedNewEpisodeBannerItems.isNotEmpty()) {
-                            { newEpisodeBannerFocusRequester.safeRequestFocus() }
-                        } else {
-                            null
-                        },
-                        applyStatusBarPadding = false
-                    )
+                                null
+                            },
+                            applyStatusBarPadding = false
+                        )
+                    }
                 }
             }
         },
@@ -698,6 +707,11 @@ fun HomeScreen(
                         searchHistoryPinnedOnTouch = false
                         viewModel.selectBottomTab(tab)
                         tabSelectFocusRequestId++
+                    },
+                    onSearchClicked = {
+                        isSearchOverlayVisible = true
+                        tabSelectFocusRequestId++
+                        // Will request focus in LaunchedEffect or something, actually topBarFocusRequester will do it
                     },
                     isMyListView = isMyListView,
                     isTv = isTv,
@@ -2718,6 +2732,7 @@ private fun FalconSideRailItem(
 fun FalconSideRail(
     activeBottomTab: BottomNavTab,
     onTabSelected: (BottomNavTab) -> Unit,
+    onSearchClicked: () -> Unit,
     isMyListView: Boolean,
     isTv: Boolean,
     activeTabFocusRequester: FocusRequester,
@@ -2775,6 +2790,50 @@ fun FalconSideRail(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (isTv) {
+                // TV için Arama Butonu
+                var isSearchFocused by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            if (isSearchFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            else Color.Transparent
+                        )
+                        .onFocusChanged { 
+                            isSearchFocused = it.isFocused
+                            isRailFocused = it.isFocused
+                        }
+                        .clickable { onSearchClicked() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Ara",
+                        tint = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    AnimatedVisibility(
+                        visible = expandedWidth > 120.dp,
+                        enter = fadeIn(tween(250)),
+                        exit = fadeOut(tween(150))
+                    ) {
+                        Text(
+                            text = "Ara",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+            
             primaryNavItems.forEach { navItem ->
                 val isSelected = !isMyListView && activeBottomTab == navItem.tab
                 val attachActiveRequester = isSelected || (isMyListView && navItem.tab == BottomNavTab.HOME)
