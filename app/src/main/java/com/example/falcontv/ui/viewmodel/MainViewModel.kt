@@ -3307,6 +3307,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = "plat_tv_${platform.id}_${tv.id}",
                         title = tv.name,
                         posterUrl = tv.fullPosterUrl,
+                        backdropUrl = tv.fullBackdropUrl.takeIf { it.isNotBlank() },
                         detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
                         category = "Dizi",
                         providerName = platform.name,
@@ -3315,7 +3316,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         genreIds = tv.genreIds,
                         platforms = listOf(platform.id),
                         platformLogoUrl = assignedPlatformLogoUrl,
-                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon
+                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon,
+                        overview = tv.overview?.trim()?.takeIf { it.isNotBlank() }
                     )
                 }
             }
@@ -3330,6 +3332,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = "plat_m_${platform.id}_${m.id}",
                         title = m.title,
                         posterUrl = m.fullPosterUrl,
+                        backdropUrl = m.fullBackdropUrl.takeIf { it.isNotBlank() },
                         detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
                         category = "Film",
                         providerName = platform.name,
@@ -3338,7 +3341,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         genreIds = m.genreIds,
                         platforms = listOf(platform.id),
                         platformLogoUrl = assignedPlatformLogoUrl,
-                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon
+                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon,
+                        overview = m.overview?.trim()?.takeIf { it.isNotBlank() }
                     )
                 }
             }
@@ -3485,7 +3489,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 providerName = "TMDb",
                                 year = m.releaseYear,
                                 rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
-                                genreIds = m.genreIds
+                                genreIds = m.genreIds,
+                                overview = m.overview?.trim()?.takeIf { it.isNotBlank() }
                             )
                         }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                     }
@@ -3540,7 +3545,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 providerName = "TMDb",
                                 year = tv.releaseYear,
                                 rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
-                                genreIds = tv.genreIds
+                                genreIds = tv.genreIds,
+                                overview = tv.overview?.trim()?.takeIf { it.isNotBlank() }
                             )
                         }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
                     }

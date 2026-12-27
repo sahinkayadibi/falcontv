@@ -87,9 +87,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -138,6 +140,7 @@ import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.tmdb.TmdbClient
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -1867,6 +1870,41 @@ fun HomeShowcaseFeed(
         onReturnToCategoryHandled()
     }
 
+    var isHeroFocused by remember { mutableStateOf(true) }
+    var sectionScrollJob by remember { mutableStateOf<Job?>(null) }
+
+    fun snapSectionToTop(sectionIndex: Int) {
+        if (!isTv || sectionIndex < 0) return
+        sectionScrollJob?.cancel()
+        sectionScrollJob = scope.launch {
+            // Odak değişiminin tetikleyebileceği varsayılan kaydırma sonrası satırı tam üst sınıra oturt
+            withFrameNanos { }
+            if (feedListState.firstVisibleItemIndex != sectionIndex ||
+                feedListState.firstVisibleItemScrollOffset != 0
+            ) {
+                runCatching {
+                    feedListState.animateScrollToItem(index = sectionIndex, scrollOffset = 0)
+                }
+            }
+        }
+    }
+
+    fun focusHeroFromFeed(): Boolean {
+        if (!isTv) return false
+        isHeroFocused = true
+        lastFocusedRequester = heroPlayFocusRequester
+        onItemFocused(heroPlayFocusRequester)
+        sectionScrollJob?.cancel()
+        sectionScrollJob = scope.launch {
+            runCatching { feedListState.animateScrollToItem(index = 0, scrollOffset = 0) }
+            repeat(12) { attempt ->
+                delay(if (attempt == 0) 30L else 40L)
+                if (heroPlayFocusRequester.safeRequestFocus()) return@launch
+            }
+        }
+        return true
+    }
+
     fun scrollAndFocusSection(
         targetIndex: Int,
         primaryRequester: FocusRequester,
@@ -1874,12 +1912,18 @@ fun HomeShowcaseFeed(
         directionIsDown: Boolean = true
     ): Boolean {
         if (!isTv || targetIndex < 0) return false
+        isHeroFocused = false
         lastFocusedRequester = primaryRequester
         onItemFocused(primaryRequester)
-        scope.launch {
-            runCatching { feedListState.scrollToItem(targetIndex) }
+        if (primaryRequester.safeRequestFocus()) {
+            snapSectionToTop(targetIndex)
+            return true
+        }
+        sectionScrollJob?.cancel()
+        sectionScrollJob = scope.launch {
+            runCatching { feedListState.animateScrollToItem(index = targetIndex, scrollOffset = 0) }
             repeat(12) { attempt ->
-                delay(if (attempt == 0) 30L else 40L)
+                delay(if (attempt == 0) 20L else 35L)
                 if (primaryRequester.safeRequestFocus()) return@launch
                 if (fallbackRequester != null && fallbackRequester.safeRequestFocus()) return@launch
             }
@@ -1912,8 +1956,6 @@ fun HomeShowcaseFeed(
             .collectLatest { item -> debouncedShelfItem = item }
     }
 
-    var isHeroFocused by remember { mutableStateOf(true) }
-
     Column(modifier = Modifier.fillMaxSize()) {
         if (isTv) {
             TvCinematicHeroArea(
@@ -1939,8 +1981,14 @@ fun HomeShowcaseFeed(
 
         LazyColumn(
             state = feedListState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(top = if (isTv) 8.dp else 4.dp, bottom = 24.dp)
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+            contentPadding = PaddingValues(
+                top = if (isTv) 0.dp else 4.dp,
+                bottom = if (isTv) 180.dp else 24.dp
+            )
         ) {
             // 1. Trend Film Kart Şeridi
             if (!isTv) {
@@ -1972,17 +2020,25 @@ fun HomeShowcaseFeed(
         if (showContinueWatchingSection) {
             item(key = "home_continue_watching") {
                 Column(
-                    modifier = Modifier.onPreviewKeyEvent { ev ->
-                        if (isTv && ev.type == KeyEventType.KeyDown) {
-                            when (ev.key) {
-                                Key.DirectionUp -> scrollAndFocusSection(idxHero, heroPlayFocusRequester, directionIsDown = false)
-                                Key.DirectionDown -> focusCategoryRow(0, directionIsDown = true)
-                                else -> false
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { state ->
+                            if (isTv && state.hasFocus) {
+                                isHeroFocused = false
+                                snapSectionToTop(idxContinue)
                             }
-                        } else {
-                            false
                         }
-                    }
+                        .onPreviewKeyEvent { ev ->
+                            if (isTv && ev.type == KeyEventType.KeyDown) {
+                                when (ev.key) {
+                                    Key.DirectionUp -> focusHeroFromFeed()
+                                    Key.DirectionDown -> focusCategoryRow(0, directionIsDown = true)
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
                 ) {
                     HomeSectionHeader(
                         title = "İzlemeye Devam Et",
@@ -2020,19 +2076,38 @@ fun HomeShowcaseFeed(
                         val continueRowState = rememberLazyListState()
                         LazyRow(
                             state = continueRowState,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            contentPadding = PaddingValues(
+                                horizontal = 16.dp,
+                                vertical = if (isTv) 5.dp else 12.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
                         ) {
                             itemsIndexed(
                                 continueWatchingItems,
                                 key = { idx, it -> "home_cw_${idx}_${it.contentKey}_${it.episodeKey}" }
                             ) { idx, progress ->
+                                val previewContentItem = remember(progress) {
+                                    ContentItem(
+                                        id = "cw_${progress.contentKey}",
+                                        title = progress.title,
+                                        posterUrl = progress.posterUrl,
+                                        backdropUrl = progress.backdropUrl.ifBlank { progress.posterUrl },
+                                        detailUrl = progress.contentDetailUrl,
+                                        category = progress.category.ifBlank { if (progress.isSeries) "Dizi" else "Film" },
+                                        year = progress.year
+                                    )
+                                }
                                 ContinueWatchingCard(
                                     progress = progress,
                                     onClick = { onResumeWatchProgress(progress) },
                                     onRemove = { onRemoveContinueWatching(progress) },
                                     modifier = Modifier
                                         .stackedDeckScrollEffect(continueRowState, idx)
+                                        .onFocusChanged { state ->
+                                            if (state.hasFocus) {
+                                                activeShelfItemFlow.value = previewContentItem
+                                            }
+                                        }
                                         .then(
                                             if (idx == 0) {
                                                 Modifier
@@ -2041,6 +2116,7 @@ fun HomeShowcaseFeed(
                                                         if (state.hasFocus) {
                                                             lastFocusedRequester = continueFocusRequester
                                                             onItemFocused(continueFocusRequester)
+                                                            activeShelfItemFlow.value = previewContentItem
                                                         }
                                                     }
                                                     .then(
@@ -2064,13 +2140,14 @@ fun HomeShowcaseFeed(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(if (isTv) 4.dp else 8.dp))
                 }
             }
         }
 
         // 3..16. 14 Ana Sayfa Keşif ve Bana Özel Kategorisi (Tembel yükleme + sonsuz yatay sayfalama + Tümünü Gör)
         orderedCategories.forEachIndexed { catIndex, category ->
+            val sectionIndex = categoriesStartIndex + catIndex
             item(key = "home_cat_${category.name}") {
                 val rowState = homeCategoryRows[category] ?: HomeCategoryRowState(category = category)
                 val firstCardRequester = categoryFirstCardRequesters.getValue(category)
@@ -2116,6 +2193,8 @@ fun HomeShowcaseFeed(
                     if (catIndex == 0) {
                         if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
                             scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = false)
+                        } else if (isTv) {
+                            focusHeroFromFeed()
                         } else {
                             scrollAndFocusSection(idxHero, heroPlayFocusRequester, directionIsDown = false)
                         }
@@ -2141,204 +2220,219 @@ fun HomeShowcaseFeed(
                     category.title.contains("Top 10", ignoreCase = true) ||
                     category.title.contains("İlk 10", ignoreCase = true)
 
-                HomeSectionHeader(
-                    title = category.title,
-                    trailingLabel = if (isTop10Row) null else "Tümünü Gör",
-                    onSeeAll = if (isTop10Row) null else { { onOpenCategorySeeAll(category) } },
-                    seeAllFocusRequester = seeAllRequester,
-                    onMoveUp = moveUpFromCategory,
-                    onMoveDown = {
-                        if (rowState.items.isNotEmpty()) {
-                            if (firstCardRequester.safeRequestFocus()) {
-                                lastFocusedRequester = firstCardRequester
-                                onItemFocused(firstCardRequester)
-                                true
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { state ->
+                            if (isTv && state.hasFocus) {
+                                isHeroFocused = false
+                                snapSectionToTop(sectionIndex)
+                            }
+                        }
+                ) {
+                    HomeSectionHeader(
+                        title = category.title,
+                        trailingLabel = if (isTop10Row) null else "Tümünü Gör",
+                        onSeeAll = if (isTop10Row) null else { { onOpenCategorySeeAll(category) } },
+                        seeAllFocusRequester = seeAllRequester,
+                        onMoveUp = moveUpFromCategory,
+                        onMoveDown = {
+                            if (rowState.items.isNotEmpty()) {
+                                if (firstCardRequester.safeRequestFocus()) {
+                                    lastFocusedRequester = firstCardRequester
+                                    onItemFocused(firstCardRequester)
+                                    true
+                                } else {
+                                    moveDownFromCategory()
+                                }
                             } else {
                                 moveDownFromCategory()
                             }
-                        } else {
-                            moveDownFromCategory()
                         }
-                    }
-                )
+                    )
 
-                when {
-                    rowState.isLoadingInitial && rowState.items.isEmpty() -> {
-                        HomeRowLoadingPlaceholder()
-                    }
-                    rowState.items.isEmpty() -> {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .focusRequester(firstCardRequester)
-                                .onPreviewKeyEvent { ev ->
+                    when {
+                        rowState.isLoadingInitial && rowState.items.isEmpty() -> {
+                            HomeRowLoadingPlaceholder()
+                        }
+                        rowState.items.isEmpty() -> {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .focusRequester(firstCardRequester)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                                            when (ev.key) {
+                                                Key.DirectionUp -> moveUpFromCategory()
+                                                Key.DirectionDown -> moveDownFromCategory()
+                                                Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
+                                    .clickable { onEnsureCategoryLoaded(category) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = rowState.errorMessage ?: "İçerikler yüklenemedi. Yenilemek için dokunun.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Yenile",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            LazyRow(
+                                state = rowListState,
+                                contentPadding = PaddingValues(
+                                    horizontal = 16.dp,
+                                    vertical = if (isTv) 5.dp else 12.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                                modifier = Modifier.onPreviewKeyEvent { ev ->
                                     if (isTv && ev.type == KeyEventType.KeyDown) {
                                         when (ev.key) {
                                             Key.DirectionUp -> moveUpFromCategory()
                                             Key.DirectionDown -> moveDownFromCategory()
-                                            Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
                                             else -> false
                                         }
                                     } else {
                                         false
                                     }
                                 }
-                                .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
-                                .clickable { onEnsureCategoryLoaded(category) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = rowState.errorMessage ?: "İçerikler yüklenemedi. Yenilemek için dokunun.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Yenile",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                    else -> {
-                        LazyRow(
-                            state = rowListState,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.onPreviewKeyEvent { ev ->
-                                if (isTv && ev.type == KeyEventType.KeyDown) {
-                                    when (ev.key) {
-                                        Key.DirectionUp -> moveUpFromCategory()
-                                        Key.DirectionDown -> moveDownFromCategory()
-                                        else -> false
+                                itemsIndexed(
+                                    if (isTop10Row) rowState.items.take(10) else rowState.items,
+                                    key = { idx, it -> "hcat_${category.name}_${idx}_${it.id}_${it.detailUrl}" }
+                                ) { idx, item ->
+                                    val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+
+                                    val focusModifier = Modifier.onFocusChanged { state ->
+                                        if (state.hasFocus) {
+                                            activeShelfItemFlow.value = item
+                                        }
                                     }
-                                } else {
-                                    false
-                                }
-                            }
-                        ) {
-                            itemsIndexed(
-                                if (isTop10Row) rowState.items.take(10) else rowState.items,
-                                key = { idx, it -> "hcat_${category.name}_${idx}_${it.id}_${it.detailUrl}" }
-                            ) { idx, item ->
-                                val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
 
-                                val focusModifier = Modifier.onFocusChanged { state ->
-                                    if (state.hasFocus) {
-                                        activeShelfItemFlow.value = item
-                                    }
-                                }
-
-                                if (isTop10Row && idx < 10) {
-                                    Top10PosterCard(
-                                        rank = idx + 1,
-                                        contentItem = item,
-                                        isFavorite = isFav,
-                                        onClick = { onContentItemSelected(item) },
-                                        onToggleFavorite = { onToggleFavorite(item) },
-                                        onDismiss = { onDismissHomeItem(item) },
-                                        modifier = Modifier
-                                            .stackedDeckScrollEffect(rowListState, idx)
-                                            .then(focusModifier)
-                                            .then(
-                                                if (idx == 0) {
-                                                    Modifier
-                                                        .focusRequester(firstCardRequester)
-                                                        .onFocusChanged { state ->
-                                                            if (state.hasFocus) {
-                                                                lastFocusedRequester = firstCardRequester
-                                                                onItemFocused(firstCardRequester)
-                                                                activeShelfItemFlow.value = item
-                                                            }
-                                                        }
-                                                        .then(
-                                                            if (onMoveLeftToSideRail != null) {
-                                                                Modifier.onPreviewKeyEvent { ev ->
-                                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                        onMoveLeftToSideRail()
-                                                                    } else {
-                                                                        false
-                                                                    }
+                                    if (isTop10Row && idx < 10) {
+                                        Top10PosterCard(
+                                            rank = idx + 1,
+                                            contentItem = item,
+                                            isFavorite = isFav,
+                                            onClick = { onContentItemSelected(item) },
+                                            onToggleFavorite = { onToggleFavorite(item) },
+                                            onDismiss = { onDismissHomeItem(item) },
+                                            modifier = Modifier
+                                                .stackedDeckScrollEffect(rowListState, idx)
+                                                .then(focusModifier)
+                                                .then(
+                                                    if (idx == 0) {
+                                                        Modifier
+                                                            .focusRequester(firstCardRequester)
+                                                            .onFocusChanged { state ->
+                                                                if (state.hasFocus) {
+                                                                    lastFocusedRequester = firstCardRequester
+                                                                    onItemFocused(firstCardRequester)
+                                                                    activeShelfItemFlow.value = item
                                                                 }
-                                                            } else {
-                                                                Modifier
                                                             }
-                                                        )
-                                                } else Modifier
-                                            )
-                                    )
-                                } else {
-                                    FalconPosterCard(
-                                        contentItem = item,
-                                        isFavorite = isFav,
-                                        onClick = { onContentItemSelected(item) },
-                                        onToggleFavorite = { onToggleFavorite(item) },
-                                        onDismiss = { onDismissHomeItem(item) },
-                                        modifier = Modifier
-                                            .width(115.dp)
-                                            .stackedDeckScrollEffect(rowListState, idx)
-                                            .then(focusModifier)
-                                            .then(
-                                                if (idx == 0) {
-                                                    Modifier
-                                                        .focusRequester(firstCardRequester)
-                                                        .onFocusChanged { state ->
-                                                            if (state.hasFocus) {
-                                                                lastFocusedRequester = firstCardRequester
-                                                                onItemFocused(firstCardRequester)
-                                                                activeShelfItemFlow.value = item
-                                                            }
-                                                        }
-                                                        .then(
-                                                            if (onMoveLeftToSideRail != null) {
-                                                                Modifier.onPreviewKeyEvent { ev ->
-                                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                        onMoveLeftToSideRail()
-                                                                    } else {
-                                                                        false
+                                                            .then(
+                                                                if (onMoveLeftToSideRail != null) {
+                                                                    Modifier.onPreviewKeyEvent { ev ->
+                                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                            onMoveLeftToSideRail()
+                                                                        } else {
+                                                                            false
+                                                                        }
                                                                     }
+                                                                } else {
+                                                                    Modifier
                                                                 }
-                                                            } else {
-                                                                Modifier
+                                                            )
+                                                    } else Modifier
+                                                )
+                                        )
+                                    } else {
+                                        FalconPosterCard(
+                                            contentItem = item,
+                                            isFavorite = isFav,
+                                            onClick = { onContentItemSelected(item) },
+                                            onToggleFavorite = { onToggleFavorite(item) },
+                                            onDismiss = { onDismissHomeItem(item) },
+                                            compact = isTv,
+                                            modifier = Modifier
+                                                .width(if (isTv) 96.dp else 115.dp)
+                                                .stackedDeckScrollEffect(rowListState, idx)
+                                                .then(focusModifier)
+                                                .then(
+                                                    if (idx == 0) {
+                                                        Modifier
+                                                            .focusRequester(firstCardRequester)
+                                                            .onFocusChanged { state ->
+                                                                if (state.hasFocus) {
+                                                                    lastFocusedRequester = firstCardRequester
+                                                                    onItemFocused(firstCardRequester)
+                                                                    activeShelfItemFlow.value = item
+                                                                }
                                                             }
-                                                        )
-                                                } else Modifier
-                                            )
-                                    )
-                                }
-                            }
-
-                            if (rowState.isLoadingMore) {
-                                item(key = "hcat_loading_${category.name}") {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(72.dp)
-                                            .height(172.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(22.dp),
-                                            strokeWidth = 2.dp
+                                                            .then(
+                                                                if (onMoveLeftToSideRail != null) {
+                                                                    Modifier.onPreviewKeyEvent { ev ->
+                                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                            onMoveLeftToSideRail()
+                                                                        } else {
+                                                                            false
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    Modifier
+                                                                }
+                                                            )
+                                                    } else Modifier
+                                                )
                                         )
                                     }
                                 }
+
+                                if (rowState.isLoadingMore) {
+                                    item(key = "hcat_loading_${category.name}") {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(72.dp)
+                                                .height(if (isTv) 144.dp else 172.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(22.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(if (isTv) 4.dp else 6.dp))
                 }
-                Spacer(modifier = Modifier.height(6.dp))
             }
         }
 
@@ -2369,192 +2463,49 @@ fun HomeShowcaseFeed(
                 }
             }
 
-            HomeSectionHeader(
-                title = "Başlıca TV Kanalları",
-                trailingLabel = if (favoriteLiveCount > 0) "$favoriteLiveCount favori" else null,
-                onSeeAll = onOpenLiveTvTab,
-                seeAllFocusRequester = liveTvSeeAllFocusRequester,
-                onMoveUp = {
-                    focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                },
-                onMoveDown = {
-                    if (showcaseLiveChannels.isNotEmpty()) {
-                        liveTvFirstFocusRequester.safeRequestFocus()
-                        true
-                    } else {
-                        scrollAndFocusSection(idxPlatforms, platformsChipFocusRequester, platformsSeeAllFocusRequester)
-                    }
-                }
-            )
-            LazyRow(
-                state = liveTvRowState,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.onPreviewKeyEvent { ev ->
-                    if (isTv && ev.type == KeyEventType.KeyDown) {
-                        when (ev.key) {
-                            Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                            Key.DirectionDown -> scrollAndFocusSection(
-                                idxPlatforms,
-                                platformsChipFocusRequester,
-                                platformsSeeAllFocusRequester
-                            )
-                            else -> false
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { state ->
+                        if (isTv && state.hasFocus) {
+                            isHeroFocused = false
+                            snapSectionToTop(idxLiveTv)
                         }
-                    } else {
-                        false
                     }
-                }
             ) {
-                itemsIndexed(
-                    showcaseLiveChannels,
-                    key = { idx, ch -> "htv_${idx}_${ch.id}" }
-                ) { idx, channel ->
-                    val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
-                    HomeLiveTvMiniCard(
-                        channel = channel,
-                        isFavorite = isFav,
-                        onClick = { onPlayLiveTvChannel(channel) },
-                        modifier = Modifier
-                            .stackedDeckScrollEffect(liveTvRowState, idx)
-                            .then(
-                                if (idx == 0) {
-                                    Modifier
-                                        .focusRequester(liveTvFirstFocusRequester)
-                                        .then(
-                                            if (onMoveLeftToSideRail != null) {
-                                                Modifier.onPreviewKeyEvent { ev ->
-                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                        onMoveLeftToSideRail()
-                                                    } else {
-                                                        false
-                                                    }
-                                                }
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-        }
-
-        // 18. Platform İçerikleri
-        item(key = "home_platforms") {
-            HomeSectionHeader(
-                title = "Platform İçerikleri",
-                onSeeAll = onOpenPlatformsTab,
-                seeAllFocusRequester = platformsSeeAllFocusRequester,
-                onMoveUp = {
-                    scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester, directionIsDown = false)
-                },
-                onMoveDown = {
-                    platformsChipFocusRequester.safeRequestFocus()
-                    true
-                }
-            )
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.onPreviewKeyEvent { ev ->
-                    if (isTv && ev.type == KeyEventType.KeyDown) {
-                        when (ev.key) {
-                            Key.DirectionUp -> scrollAndFocusSection(
-                                idxLiveTv,
-                                liveTvFirstFocusRequester,
-                                liveTvSeeAllFocusRequester,
-                                directionIsDown = false
-                            )
-                            Key.DirectionDown -> {
-                                when {
-                                    !isHomePlatformLoading && homePlatformItems.isNotEmpty() -> {
-                                        platformsPosterFocusRequester.safeRequestFocus()
-                                        true
-                                    }
-                                    hasActiveProviderSection -> {
-                                        scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
-                                    }
-                                    else -> onMoveDownToBottomBar?.invoke() ?: false
-                                }
-                            }
-                            else -> false
+                HomeSectionHeader(
+                    title = "Başlıca TV Kanalları",
+                    trailingLabel = if (favoriteLiveCount > 0) "$favoriteLiveCount favori" else null,
+                    onSeeAll = onOpenLiveTvTab,
+                    seeAllFocusRequester = liveTvSeeAllFocusRequester,
+                    onMoveUp = {
+                        focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
+                    },
+                    onMoveDown = {
+                        if (showcaseLiveChannels.isNotEmpty()) {
+                            liveTvFirstFocusRequester.safeRequestFocus()
+                            true
+                        } else {
+                            scrollAndFocusSection(idxPlatforms, platformsChipFocusRequester, platformsSeeAllFocusRequester)
                         }
-                    } else {
-                        false
                     }
-                }
-            ) {
-                itemsIndexed(orderedPlatforms, key = { _, it -> "hplat_${it.id}" }) { idx, platform ->
-                    val isSelected = selectedHomePlatform?.id == platform.id
-                    val shouldHoldChipRequester = isSelected || (selectedHomePlatform == null && idx == 0)
-                    HomePlatformLogoChip(
-                        platform = platform,
-                        isSelected = isSelected,
-                        onClick = { onSelectHomePlatform(platform) },
-                        modifier = Modifier
-                            .onPreviewKeyEvent { ev ->
-                                if (isTv && ev.type == KeyEventType.KeyDown) {
-                                    when (ev.key) {
-                                        Key.DirectionDown -> {
-                                            if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                                platformsPosterFocusRequester.safeRequestFocus()
-                                                true
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                        Key.DirectionLeft -> {
-                                            if (idx == 0 && onMoveLeftToSideRail != null) {
-                                                onMoveLeftToSideRail()
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                        else -> false
-                                    }
-                                } else {
-                                    false
-                                }
-                            }
-                            .then(
-                                if (shouldHoldChipRequester) {
-                                    Modifier.focusRequester(platformsChipFocusRequester)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (isHomePlatformLoading) {
-                HomeRowLoadingPlaceholder()
-            } else if (homePlatformItems.isNotEmpty()) {
-                val platformItemsRowState = rememberLazyListState()
+                )
                 LazyRow(
-                    state = platformItemsRowState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    state = liveTvRowState,
+                    contentPadding = PaddingValues(
+                        horizontal = 16.dp,
+                        vertical = if (isTv) 5.dp else 12.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
                         if (isTv && ev.type == KeyEventType.KeyDown) {
                             when (ev.key) {
-                                Key.DirectionUp -> {
-                                    platformsChipFocusRequester.safeRequestFocus()
-                                    true
-                                }
-                                Key.DirectionDown -> {
-                                    if (hasActiveProviderSection) {
-                                        scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
-                                    } else {
-                                        onMoveDownToBottomBar?.invoke() ?: false
-                                    }
-                                }
+                                Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
+                                Key.DirectionDown -> scrollAndFocusSection(
+                                    idxPlatforms,
+                                    platformsChipFocusRequester,
+                                    platformsSeeAllFocusRequester
+                                )
                                 else -> false
                             }
                         } else {
@@ -2563,22 +2514,20 @@ fun HomeShowcaseFeed(
                     }
                 ) {
                     itemsIndexed(
-                        homePlatformItems.take(16),
-                        key = { idx, it -> "hpi_${idx}_${it.id}_${it.detailUrl}" }
-                    ) { idx, item ->
-                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
-                        FalconPosterCard(
-                            contentItem = item,
+                        showcaseLiveChannels,
+                        key = { idx, ch -> "htv_${idx}_${ch.id}" }
+                    ) { idx, channel ->
+                        val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
+                        HomeLiveTvMiniCard(
+                            channel = channel,
                             isFavorite = isFav,
-                            onClick = { onContentItemSelected(item) },
-                            onToggleFavorite = { onToggleFavorite(item) },
+                            onClick = { onPlayLiveTvChannel(channel) },
                             modifier = Modifier
-                                .width(115.dp)
-                                .stackedDeckScrollEffect(platformItemsRowState, idx)
+                                .stackedDeckScrollEffect(liveTvRowState, idx)
                                 .then(
                                     if (idx == 0) {
                                         Modifier
-                                            .focusRequester(platformsPosterFocusRequester)
+                                            .focusRequester(liveTvFirstFocusRequester)
                                             .then(
                                                 if (onMoveLeftToSideRail != null) {
                                                     Modifier.onPreviewKeyEvent { ev ->
@@ -2599,84 +2548,286 @@ fun HomeShowcaseFeed(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
             }
-            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        // 18. Platform İçerikleri
+        item(key = "home_platforms") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { state ->
+                        if (isTv && state.hasFocus) {
+                            isHeroFocused = false
+                            snapSectionToTop(idxPlatforms)
+                        }
+                    }
+            ) {
+                HomeSectionHeader(
+                    title = "Platform İçerikleri",
+                    onSeeAll = onOpenPlatformsTab,
+                    seeAllFocusRequester = platformsSeeAllFocusRequester,
+                    onMoveUp = {
+                        scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester, directionIsDown = false)
+                    },
+                    onMoveDown = {
+                        platformsChipFocusRequester.safeRequestFocus()
+                        true
+                    }
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(
+                        horizontal = 16.dp,
+                        vertical = if (isTv) 4.dp else 12.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                            when (ev.key) {
+                                Key.DirectionUp -> scrollAndFocusSection(
+                                    idxLiveTv,
+                                    liveTvFirstFocusRequester,
+                                    liveTvSeeAllFocusRequester,
+                                    directionIsDown = false
+                                )
+                                Key.DirectionDown -> {
+                                    when {
+                                        !isHomePlatformLoading && homePlatformItems.isNotEmpty() -> {
+                                            platformsPosterFocusRequester.safeRequestFocus()
+                                            true
+                                        }
+                                        hasActiveProviderSection -> {
+                                            scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
+                                        }
+                                        else -> onMoveDownToBottomBar?.invoke() ?: false
+                                    }
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                ) {
+                    itemsIndexed(orderedPlatforms, key = { _, it -> "hplat_${it.id}" }) { idx, platform ->
+                        val isSelected = selectedHomePlatform?.id == platform.id
+                        val shouldHoldChipRequester = isSelected || (selectedHomePlatform == null && idx == 0)
+                        HomePlatformLogoChip(
+                            platform = platform,
+                            isSelected = isSelected,
+                            onClick = { onSelectHomePlatform(platform) },
+                            modifier = Modifier
+                                .onPreviewKeyEvent { ev ->
+                                    if (isTv && ev.type == KeyEventType.KeyDown) {
+                                        when (ev.key) {
+                                            Key.DirectionDown -> {
+                                                if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                                    platformsPosterFocusRequester.safeRequestFocus()
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            Key.DirectionLeft -> {
+                                                if (idx == 0 && onMoveLeftToSideRail != null) {
+                                                    onMoveLeftToSideRail()
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .then(
+                                    if (shouldHoldChipRequester) {
+                                        Modifier.focusRequester(platformsChipFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 12.dp))
+
+                if (isHomePlatformLoading) {
+                    HomeRowLoadingPlaceholder()
+                } else if (homePlatformItems.isNotEmpty()) {
+                    val platformItemsRowState = rememberLazyListState()
+                    LazyRow(
+                        state = platformItemsRowState,
+                        contentPadding = PaddingValues(
+                            horizontal = 16.dp,
+                            vertical = if (isTv) 5.dp else 12.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (isTv && ev.type == KeyEventType.KeyDown) {
+                                when (ev.key) {
+                                    Key.DirectionUp -> {
+                                        platformsChipFocusRequester.safeRequestFocus()
+                                        true
+                                    }
+                                    Key.DirectionDown -> {
+                                        if (hasActiveProviderSection) {
+                                            scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
+                                        } else {
+                                            onMoveDownToBottomBar?.invoke() ?: false
+                                        }
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    ) {
+                        itemsIndexed(
+                            homePlatformItems.take(16),
+                            key = { idx, it -> "hpi_${idx}_${it.id}_${it.detailUrl}" }
+                        ) { idx, item ->
+                            val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                            FalconPosterCard(
+                                contentItem = item,
+                                isFavorite = isFav,
+                                onClick = { onContentItemSelected(item) },
+                                onToggleFavorite = { onToggleFavorite(item) },
+                                compact = isTv,
+                                modifier = Modifier
+                                    .width(if (isTv) 96.dp else 115.dp)
+                                    .stackedDeckScrollEffect(platformItemsRowState, idx)
+                                    .onFocusChanged { state ->
+                                        if (state.hasFocus) {
+                                            activeShelfItemFlow.value = item
+                                        }
+                                    }
+                                    .then(
+                                        if (idx == 0) {
+                                            Modifier
+                                                .focusRequester(platformsPosterFocusRequester)
+                                                .then(
+                                                    if (onMoveLeftToSideRail != null) {
+                                                        Modifier.onPreviewKeyEvent { ev ->
+                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                onMoveLeftToSideRail()
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
+            }
         }
 
         // 19. Aktif Site Kaynağı Vitrini (varsa)
         if (hasActiveProviderSection && activeProvider != null) {
             item(key = "home_active_provider_showcase") {
-                HomeSectionHeader(
-                    title = "Kaynak: ${activeProvider.name}",
-                    trailingLabel = "Değiştir",
-                    onSeeAll = onOpenProviderManager
-                )
-                val distinctProviderItems = remember(providerCatalogItems) {
-                    providerCatalogItems
-                        .distinctBy { it.detailUrl.trim().lowercase().ifBlank { it.title } }
-                        .take(16)
-                }
-                val providerRowState = rememberLazyListState()
-                LazyRow(
-                    state = providerRowState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.onPreviewKeyEvent { ev ->
-                        if (isTv && ev.type == KeyEventType.KeyDown) {
-                            when (ev.key) {
-                                Key.DirectionUp -> scrollAndFocusSection(
-                                    idxPlatforms,
-                                    if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                        platformsPosterFocusRequester
-                                    } else {
-                                        platformsChipFocusRequester
-                                    },
-                                    platformsChipFocusRequester,
-                                    directionIsDown = false
-                                )
-                                Key.DirectionDown -> onMoveDownToBottomBar?.invoke() ?: false
-                                else -> false
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { state ->
+                            if (isTv && state.hasFocus) {
+                                isHeroFocused = false
+                                snapSectionToTop(idxProvider)
                             }
-                        } else {
-                            false
                         }
-                    }
                 ) {
-                    itemsIndexed(
-                        distinctProviderItems,
-                        key = { idx, it -> "hsrc_${idx}_${it.detailUrl}_${it.title}" }
-                    ) { idx, item ->
-                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
-                        FalconPosterCard(
-                            contentItem = item,
-                            isFavorite = isFav,
-                            onClick = { onContentItemSelected(item) },
-                            onToggleFavorite = { onToggleFavorite(item) },
-                            modifier = Modifier
-                                .width(115.dp)
-                                .stackedDeckScrollEffect(providerRowState, idx)
-                                .then(
-                                    if (idx == 0) {
-                                        Modifier
-                                            .focusRequester(providerFirstFocusRequester)
-                                            .then(
-                                                if (onMoveLeftToSideRail != null) {
-                                                    Modifier.onPreviewKeyEvent { ev ->
-                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                            onMoveLeftToSideRail()
-                                                        } else {
-                                                            false
-                                                        }
-                                                    }
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                    } else {
-                                        Modifier
+                    HomeSectionHeader(
+                        title = "Kaynak: ${activeProvider.name}",
+                        trailingLabel = "Değiştir",
+                        onSeeAll = onOpenProviderManager
+                    )
+                    val distinctProviderItems = remember(providerCatalogItems) {
+                        providerCatalogItems
+                            .distinctBy { it.detailUrl.trim().lowercase().ifBlank { it.title } }
+                            .take(16)
+                    }
+                    val providerRowState = rememberLazyListState()
+                    LazyRow(
+                        state = providerRowState,
+                        contentPadding = PaddingValues(
+                            horizontal = 16.dp,
+                            vertical = if (isTv) 5.dp else 12.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (isTv && ev.type == KeyEventType.KeyDown) {
+                                when (ev.key) {
+                                    Key.DirectionUp -> scrollAndFocusSection(
+                                        idxPlatforms,
+                                        if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                            platformsPosterFocusRequester
+                                        } else {
+                                            platformsChipFocusRequester
+                                        },
+                                        platformsChipFocusRequester,
+                                        directionIsDown = false
+                                    )
+                                    Key.DirectionDown -> onMoveDownToBottomBar?.invoke() ?: false
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    ) {
+                        itemsIndexed(
+                            distinctProviderItems,
+                            key = { idx, it -> "hsrc_${idx}_${it.detailUrl}_${it.title}" }
+                        ) { idx, item ->
+                            val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                            FalconPosterCard(
+                                contentItem = item,
+                                isFavorite = isFav,
+                                onClick = { onContentItemSelected(item) },
+                                onToggleFavorite = { onToggleFavorite(item) },
+                                compact = isTv,
+                                modifier = Modifier
+                                    .width(if (isTv) 96.dp else 115.dp)
+                                    .stackedDeckScrollEffect(providerRowState, idx)
+                                    .onFocusChanged { state ->
+                                        if (state.hasFocus) {
+                                            activeShelfItemFlow.value = item
+                                        }
                                     }
-                                )
-                        )
+                                    .then(
+                                        if (idx == 0) {
+                                            Modifier
+                                                .focusRequester(providerFirstFocusRequester)
+                                                .then(
+                                                    if (onMoveLeftToSideRail != null) {
+                                                        Modifier.onPreviewKeyEvent { ev ->
+                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                onMoveLeftToSideRail()
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
                     }
                 }
             }
@@ -2972,10 +3123,18 @@ private fun HomeSectionHeader(
     onMoveUp: (() -> Boolean)? = null,
     onMoveDown: (() -> Boolean)? = null
 ) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = if (isTv) 4.dp else 8.dp,
+                bottom = if (isTv) 2.dp else 8.dp
+            ),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2983,7 +3142,7 @@ private fun HomeSectionHeader(
             text = title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
+            fontSize = if (isTv) 15.5.sp else 18.sp,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -3015,7 +3174,7 @@ private fun HomeSectionHeader(
                         focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     )
                     .clickable { onSeeAll() }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .padding(horizontal = 8.dp, vertical = if (isTv) 2.dp else 4.dp)
             ) {
                 Text(
                     text = trailingLabel ?: "Tümü",
@@ -3027,7 +3186,7 @@ private fun HomeSectionHeader(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = "Tümü",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(if (isTv) 16.dp else 18.dp)
                 )
             }
         } else if (!trailingLabel.isNullOrBlank()) {
@@ -3043,16 +3202,19 @@ private fun HomeSectionHeader(
 
 @Composable
 private fun HomeRowLoadingPlaceholder() {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (isTv) 5.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
     ) {
         items(6) {
             Box(
                 modifier = Modifier
-                    .width(115.dp)
-                    .height(170.dp)
-                    .shimmerEffect(shape = RoundedCornerShape(14.dp))
+                    .width(if (isTv) 96.dp else 115.dp)
+                    .height(if (isTv) 144.dp else 170.dp)
+                    .shimmerEffect(shape = RoundedCornerShape(if (isTv) 12.dp else 14.dp))
             )
         }
     }
@@ -3076,14 +3238,14 @@ fun Top10PosterCard(
     var isCardFocused by remember { mutableStateOf(false) }
 
     val isDoubleDigit = rank >= 10
-    val posterWidth = if (isTv) 115.dp else 98.dp
+    val posterWidth = if (isTv) 96.dp else 98.dp
     val cardWidth = if (isDoubleDigit) {
-        if (isTv) 205.dp else 175.dp
+        if (isTv) 172.dp else 175.dp
     } else {
-        if (isTv) 170.dp else 145.dp
+        if (isTv) 144.dp else 145.dp
     }
     // Normal poster kartı yüksekliği ile tam uyum (afiş 2:3 + spacer + başlık + yıl)
-    val cardHeight = if (isTv) 220.dp else 192.dp
+    val cardHeight = if (isTv) 178.dp else 192.dp
 
     Box(
         modifier = modifier
@@ -3094,9 +3256,9 @@ fun Top10PosterCard(
     ) {
         // Dev Boyutlu Dev Konturlu Sıra Numarası (Amazon Prime Stili - içi boş, dış çizgisi net beyaz-gümüş konturlu)
         val rankFontSize = if (isDoubleDigit) {
-            if (isTv) 92.sp else 76.sp
+            if (isTv) 78.sp else 76.sp
         } else {
-            if (isTv) 110.sp else 90.sp
+            if (isTv) 94.sp else 90.sp
         }
         val rankLetterSpacing = if (isDoubleDigit) (-8).sp else (-4).sp
         val rankStrokeColor = if (isCardFocused) Color(0xFF8B5CF6) else Color(0xFFE2E8F0)
@@ -3107,7 +3269,7 @@ fun Top10PosterCard(
                 .align(Alignment.TopStart)
                 .padding(
                     start = if (isDoubleDigit) 2.dp else 4.dp,
-                    top = if (isTv) 42.dp else 34.dp
+                    top = if (isTv) 28.dp else 34.dp
                 )
         ) {
             // Arka kontrast konturu (koyu gölge; her arka planda 100% net okunurluk sağlar)
@@ -3159,6 +3321,7 @@ fun Top10PosterCard(
                 onClick = onClick,
                 onToggleFavorite = onToggleFavorite,
                 onDismiss = onDismiss,
+                compact = isTv,
                 modifier = Modifier.fillMaxSize()
             )
         }

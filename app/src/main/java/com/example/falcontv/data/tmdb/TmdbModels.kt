@@ -469,7 +469,8 @@ fun TmdbMovie.toContentItem(): ContentItem = ContentItem(
     category = "Film",
     providerName = "TMDb",
     year = releaseYear,
-    rating = DiscoveryCatalogs.formatImdbScore(voteAverage)
+    rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
+    overview = overview?.trim()?.takeIf { it.isNotBlank() }
 )
 
 fun TmdbTvShow.toContentItem(): ContentItem = ContentItem(
@@ -481,7 +482,8 @@ fun TmdbTvShow.toContentItem(): ContentItem = ContentItem(
     category = "Dizi",
     providerName = "TMDb",
     year = releaseYear,
-    rating = DiscoveryCatalogs.formatImdbScore(voteAverage)
+    rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
+    overview = overview?.trim()?.takeIf { it.isNotBlank() }
 )
 
 

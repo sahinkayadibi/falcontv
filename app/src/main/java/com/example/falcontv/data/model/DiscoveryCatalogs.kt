@@ -283,7 +283,8 @@ data class HeroBannerItem(
         category = primaryGenre.ifBlank { if (isMovie) "Film" else "Dizi" },
         providerName = "TMDb",
         year = year,
-        rating = DiscoveryCatalogs.formatImdbScore(rating)
+        rating = DiscoveryCatalogs.formatImdbScore(rating),
+        overview = overview.trim().takeIf { it.isNotBlank() }
     )
 }
 

@@ -84,7 +84,8 @@ data class ContentItem(
     val genreIds: List<Int>? = null,
     val platforms: List<String>? = null,
     val platformLogoUrl: String? = null,
-    val isPlatformLogoSquare: Boolean = false
+    val isPlatformLogoSquare: Boolean = false,
+    val overview: String? = null
 )
 
 data class CastMember(

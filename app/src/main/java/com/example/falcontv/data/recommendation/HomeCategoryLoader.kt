@@ -695,7 +695,8 @@ class HomeCategoryLoader(
                 providerName = "TMDb",
                 year = releaseYear,
                 rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
-                genreIds = genreIds
+                genreIds = genreIds,
+                overview = overview?.trim()?.takeIf { it.isNotBlank() }
             )
         }
 
@@ -712,7 +713,8 @@ class HomeCategoryLoader(
                 providerName = "TMDb",
                 year = releaseYear,
                 rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
-                genreIds = genreIds
+                genreIds = genreIds,
+                overview = overview?.trim()?.takeIf { it.isNotBlank() }
             )
         }
 

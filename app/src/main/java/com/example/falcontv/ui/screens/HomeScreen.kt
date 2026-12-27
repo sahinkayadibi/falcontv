@@ -2104,7 +2104,8 @@ fun FalconPosterCard(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDismiss: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
@@ -2115,6 +2116,9 @@ fun FalconPosterCard(
         animationSpec = tween(durationMillis = 300),
         label = "scale_anim"
     )
+    val posterCorner = if (compact) 12.dp else 16.dp
+    val posterShape = RoundedCornerShape(posterCorner)
+    val overlayPad = if (compact) 4.dp else 6.dp
 
     if (showDismissMenu) {
         AlertDialog(
@@ -2161,10 +2165,10 @@ fun FalconPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(posterShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .then(
-                    if (isFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(16.dp))
+                    if (isFocused) Modifier.border(if (compact) 2.dp else 2.5.dp, Color.White, posterShape)
                     else Modifier
                 )
         ) {
@@ -2193,8 +2197,11 @@ fun FalconPosterCard(
                             alignment = Alignment.TopStart,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(6.dp)
-                                .sizeIn(maxWidth = 24.dp, maxHeight = 20.dp)
+                                .padding(overlayPad)
+                                .sizeIn(
+                                    maxWidth = if (compact) 20.dp else 24.dp,
+                                    maxHeight = if (compact) 16.dp else 20.dp
+                                )
                         )
                     }
                     platformLogo.isSquareIcon -> {
@@ -2204,8 +2211,8 @@ fun FalconPosterCard(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(6.dp)
-                                .size(20.dp)
+                                .padding(overlayPad)
+                                .size(if (compact) 18.dp else 20.dp)
                                 .clip(RoundedCornerShape(5.dp))
                         )
                     }
@@ -2217,8 +2224,11 @@ fun FalconPosterCard(
                             alignment = Alignment.TopStart,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(6.dp)
-                                .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
+                                .padding(overlayPad)
+                                .sizeIn(
+                                    maxWidth = if (compact) 36.dp else 42.dp,
+                                    maxHeight = if (compact) 15.dp else 18.dp
+                                )
                         )
                     }
                 }
@@ -2229,7 +2239,7 @@ fun FalconPosterCard(
                     rating = contentItem.rating,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(6.dp)
+                        .padding(overlayPad)
                 )
             }
 
@@ -2237,25 +2247,26 @@ fun FalconPosterCard(
                 onClick = onToggleFavorite,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(32.dp)
+                    .padding(if (compact) 2.dp else 4.dp)
+                    .size(if (compact) 26.dp else 32.dp)
                     .focusProperties { canFocus = !isTv }
             ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     contentDescription = "Favori",
                     tint = if (isFavorite) Color.Red else Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(if (compact) 16.dp else 20.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
 
         Text(
             text = contentItem.title,
             fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
+            fontSize = if (compact) 12.sp else 14.sp,
+            lineHeight = if (compact) 14.sp else 18.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onBackground
@@ -2263,7 +2274,8 @@ fun FalconPosterCard(
 
         Text(
             text = if (contentItem.year.isNotBlank()) contentItem.year else "2026",
-            fontSize = 12.sp,
+            fontSize = if (compact) 10.5.sp else 12.sp,
+            lineHeight = if (compact) 13.sp else 16.sp,
             color = Color(0xFF9E9E9E),
             maxLines = 1
         )
