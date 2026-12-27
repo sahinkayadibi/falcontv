@@ -2942,6 +2942,7 @@ private val YOUTUBE_DIRECT_PACKAGES = listOf(
     "com.google.android.youtube.tv",
     "com.amazon.firetv.youtube",
     "com.liskovsoft.smarttubetv.beta",
+    "com.liskovsoft.smarttubetv",
     "com.google.android.youtube"
 )
 
