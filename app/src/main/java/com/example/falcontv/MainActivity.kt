@@ -1,6 +1,7 @@
 package com.example.falcontv
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -8,7 +9,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -16,13 +25,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,17 +52,24 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -70,10 +97,13 @@ import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
+import com.example.falcontv.ui.screens.extractYouTubeId
 import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
 import com.example.falcontv.ui.screens.isTelevisionDevice
+import com.example.falcontv.ui.screens.openYouTubeVideoDirectly
 import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvFocusHighlight
+import com.example.falcontv.ui.screens.tvSafeOverscanPadding
 import com.example.falcontv.ui.theme.FalcontvTheme
 import com.example.falcontv.ui.theme.ProvideFalconStrings
 import com.example.falcontv.ui.viewmodel.MainViewModel
@@ -193,6 +223,7 @@ fun FalconTvApp(
     val lastCastReceivedNotice by viewModel.lastCastReceivedNotice.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
+    var activeTrailerYoutubeId by rememberSaveable { mutableStateOf<String?>(null) }
     var showSplashOverlay by rememberSaveable {
         mutableStateOf(viewModel.appSettings.value.showSplashAnimation)
     }
@@ -310,10 +341,16 @@ fun FalconTvApp(
     val currentPlaying = playingMedia
     val isExtracting = isExtractingStream || sniffingPageUrl != null || cloudflareUrlToResolve != null
 
+    LaunchedEffect(currentPlaying, playingWebPage) {
+        if ((currentPlaying != null || playingWebPage != null) && activeTrailerYoutubeId != null) {
+            activeTrailerYoutubeId = null
+        }
+    }
+
     // Kullanıcının Ayarlar -> Ekran Yönü tercihini (Dikey / Yatay / Otomatik) gerçek zamanlı uygula
     // Oynatıcı açıkken ekran yönü kontrolünü VideoPlayerScreen / WebPlayerScreen yönetir.
     // TV ve Fire TV Stick cihazlarda ekran yönü hiçbir zaman dikeye (PORTRAIT) zorlanmaz.
-    val isPlayerOpen = currentPlaying != null || playingWebPage != null
+    val isPlayerOpen = currentPlaying != null || playingWebPage != null || activeTrailerYoutubeId != null
     LaunchedEffect(appSettings.orientationMode, isPlayerOpen, isTvDevice) {
         if (isPlayerOpen) return@LaunchedEffect
         val hostActivity = context as? Activity ?: return@LaunchedEffect
@@ -334,6 +371,7 @@ fun FalconTvApp(
     // BackHandler for Exit Confirmation on Main Screen
     val isOverlayActive = currentPlaying != null ||
             playingWebPage != null ||
+            activeTrailerYoutubeId != null ||
             selectedContentDetail != null ||
             isLoadingDetail ||
             isProviderManagerVisible ||
@@ -604,7 +642,7 @@ fun FalconTvApp(
 
         // Detail & Episode Full Screen
         if (selectedContentDetail != null) {
-            BackHandler(enabled = true) {
+            BackHandler(enabled = activeTrailerYoutubeId == null) {
                 viewModel.dismissContentDetail()
             }
             val selectedDetailKey = WatchProgressHelper.extractContentKey(selectedContentDetailUrl)
@@ -650,26 +688,39 @@ fun FalconTvApp(
                     )
                 }
             }
-            ContentDetailScreen(
-                detail = filteredDetail,
-                onPlayEpisode = { episode -> viewModel.playEpisode(episode, startFromBeginning = false) },
-                onPlayFromBeginning = { episode -> viewModel.playEpisode(episode, startFromBeginning = true) },
-                watchProgressByEpisodeKey = watchProgressByEpisodeKey,
-                onDismiss = { viewModel.dismissContentDetail() },
-                onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
-                onLoadActorCredits = { actor -> viewModel.loadActorFilmography(actor) },
-                isSaved = isDetailSaved,
-                onToggleSaved = { viewModel.toggleSelectedContentSaved() },
-                isFavorite = isDetailFavorite,
-                onToggleFavorite = { viewModel.toggleSelectedContentFavorite() },
-                isDownloaded = isDetailDownloaded,
-                onDownload = { viewModel.downloadSelectedContent() },
-                isHidden = isDetailHidden,
-                onToggleHidden = { viewModel.toggleSelectedContentHidden() },
-                isExtractingStream = isExtractingStream || sniffingPageUrl != null,
-                streamExtractError = streamExtractError,
-                onClearStreamError = { viewModel.clearStreamError() }
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties {
+                        if (activeTrailerYoutubeId != null) {
+                            canFocus = false
+                        }
+                    }
+            ) {
+                ContentDetailScreen(
+                    detail = filteredDetail,
+                    onPlayEpisode = { episode -> viewModel.playEpisode(episode, startFromBeginning = false) },
+                    onPlayFromBeginning = { episode -> viewModel.playEpisode(episode, startFromBeginning = true) },
+                    watchProgressByEpisodeKey = watchProgressByEpisodeKey,
+                    onDismiss = { viewModel.dismissContentDetail() },
+                    onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
+                    onLoadActorCredits = { actor -> viewModel.loadActorFilmography(actor) },
+                    isSaved = isDetailSaved,
+                    onToggleSaved = { viewModel.toggleSelectedContentSaved() },
+                    isFavorite = isDetailFavorite,
+                    onToggleFavorite = { viewModel.toggleSelectedContentFavorite() },
+                    isDownloaded = isDetailDownloaded,
+                    onDownload = { viewModel.downloadSelectedContent() },
+                    isHidden = isDetailHidden,
+                    onToggleHidden = { viewModel.toggleSelectedContentHidden() },
+                    onPlayTrailerInApp = { youtubeId ->
+                        activeTrailerYoutubeId = youtubeId
+                    },
+                    isExtractingStream = isExtractingStream || sniffingPageUrl != null,
+                    streamExtractError = streamExtractError,
+                    onClearStreamError = { viewModel.clearStreamError() }
+                )
+            }
         }
 
         // Source Repository Configuration Dialog (4.a İçerik Girme İşlemi)
@@ -944,6 +995,19 @@ fun FalconTvApp(
         }
     }
 
+                    activeTrailerYoutubeId?.let { trailerYoutubeId ->
+                        FullScreenTrailerOverlay(
+                            youtubeId = trailerYoutubeId,
+                            isTv = isTvDevice,
+                            onOpenInYouTube = {
+                                openYouTubeVideoDirectly(context, trailerYoutubeId)
+                            },
+                            onClose = {
+                                activeTrailerYoutubeId = null
+                            }
+                        )
+                    }
+
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showSplashOverlay,
                         exit = androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(500)) +
@@ -955,6 +1019,180 @@ fun FalconTvApp(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun FullScreenTrailerOverlay(
+    youtubeId: String,
+    isTv: Boolean,
+    onOpenInYouTube: () -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val cleanId = remember(youtubeId) {
+        extractYouTubeId(youtubeId) ?: youtubeId.trim()
+    }
+    val embedUrl = remember(cleanId) {
+        "https://www.youtube.com/embed/$cleanId?autoplay=1&rel=0&playsinline=1&fs=1"
+    }
+    val openYouTubeFocusRequester = remember { FocusRequester() }
+    var webViewRef by remember(cleanId) { mutableStateOf<WebView?>(null) }
+
+    BackHandler(enabled = true) {
+        onClose()
+    }
+
+    DisposableEffect(Unit) {
+        val window = (context as? Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    DisposableEffect(cleanId) {
+        onDispose {
+            webViewRef?.let { webView ->
+                runCatching {
+                    webView.onPause()
+                    webView.stopLoading()
+                    webView.loadUrl("about:blank")
+                    webView.clearHistory()
+                    webView.removeAllViews()
+                    webView.destroy()
+                }
+            }
+            webViewRef = null
+        }
+    }
+
+    LaunchedEffect(cleanId, isTv) {
+        if (isTv) {
+            delay(150L)
+            openYouTubeFocusRequester.safeRequestFocus()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+            .background(Color.Black)
+    ) {
+        key(cleanId) {
+            AndroidView(
+                factory = { viewContext ->
+                    WebView(viewContext).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        isVerticalScrollBarEnabled = false
+                        isHorizontalScrollBarEnabled = false
+                        if (isTv) {
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                        }
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            loadWithOverviewMode = true
+                            useWideViewPort = true
+                            setSupportZoom(false)
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        }
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val targetUrl = request?.url?.toString().orEmpty()
+                                val isAllowedEmbed = targetUrl.startsWith("https://www.youtube.com/embed/") ||
+                                    targetUrl.startsWith("https://www.youtube-nocookie.com/embed/") ||
+                                    targetUrl.startsWith("https://m.youtube.com/embed/") ||
+                                    targetUrl.startsWith("about:")
+                                return !isAllowedEmbed
+                            }
+                        }
+                        setOnKeyListener { _, keyCode, event ->
+                            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                                onClose()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        loadUrl(
+                            embedUrl,
+                            mapOf(
+                                "Referer" to "https://www.youtube.com/",
+                                "Origin" to "https://www.youtube.com"
+                            )
+                        )
+                        webViewRef = this
+                    }
+                },
+                update = { webView ->
+                    if (isTv) {
+                        webView.isFocusable = false
+                        webView.isFocusableInTouchMode = false
+                    }
+                    webViewRef = webView
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties {
+                        if (isTv) {
+                            canFocus = false
+                        }
+                    }
+            )
+        }
+
+        Surface(
+            onClick = onOpenInYouTube,
+            shape = RoundedCornerShape(20.dp),
+            color = Color.Black.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .zIndex(60f)
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
+                .statusBarsPadding()
+                .padding(16.dp)
+                .focusRequester(openYouTubeFocusRequester)
+                .tvFocusHighlight(
+                    shape = RoundedCornerShape(20.dp),
+                    borderColor = Color(0xFFFF4E4E),
+                    borderWidth = 2.dp,
+                    scaleOnFocus = 1.06f
+                )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "YouTube'da Aç",
+                    tint = Color(0xFFFF4E4E),
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "YouTube'da Aç",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

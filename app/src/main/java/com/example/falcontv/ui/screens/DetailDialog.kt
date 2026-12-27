@@ -6,10 +6,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -78,7 +74,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -110,7 +105,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
@@ -160,6 +154,7 @@ fun ContentDetailScreen(
     onDownload: () -> Boolean = { false },
     isHidden: Boolean = false,
     onToggleHidden: () -> Boolean = { false },
+    onPlayTrailerInApp: (String) -> Unit = {},
     isExtractingStream: Boolean = false,
     streamExtractError: String? = null,
     onClearStreamError: () -> Unit = {}
@@ -175,8 +170,6 @@ fun ContentDetailScreen(
     val listState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
-    var isInlineTrailerPlaying by remember(detail) { mutableStateOf(false) }
-    val trailerCardFocusRequester = remember { FocusRequester() }
     val episodesFocusRequester = remember { FocusRequester() }
 
     val youtubeId = remember(detail.trailerUrl) {
@@ -225,48 +218,17 @@ fun ContentDetailScreen(
     val openTrailer: () -> Unit = {
         val id = youtubeId?.trim().orEmpty()
         if (id.isNotBlank()) {
-            if (isTv) {
-                // Fire TV'de önce yerel YouTube/SmartTube (vnd.youtube:), olmazsa web URL dene
-                val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$id")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val opened = runCatching { context.startActivity(appIntent) }.isSuccess ||
-                        runCatching { context.startActivity(webIntent) }.isSuccess
-                if (!opened) {
-                    activeTab = "Fragmanlar"
-                    isInlineTrailerPlaying = true
-                }
-            } else {
-                // Telefonda uygulama içi oynatıcı çalışmaya devam etsin
-                activeTab = "Fragmanlar"
-                isInlineTrailerPlaying = true
-            }
+            onPlayTrailerInApp(id)
         } else {
-            // TMDB'den fragman ID'si gelmediyse hata vermek yerine YouTube'da resmi fragmanı ara
-            val searchQuery = Uri.encode("${detail.title} resmi fragman")
-            val searchIntent = Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://www.youtube.com/results?search_query=$searchQuery")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            runCatching { context.startActivity(searchIntent) }.onFailure {
-                Toast.makeText(context, "YouTube uygulaması bulunamadı", Toast.LENGTH_SHORT).show()
-            }
+            // TMDB'den fragman ID'si gelmediyse doğrudan YouTube uygulamasında resmi fragmanı ara
+            openYouTubeSearchDirectly(
+                context = context,
+                query = "${detail.title} resmi fragman"
+            )
         }
     }
     LaunchedEffect(detail.title) {
         runCatching { listState.scrollToItem(0) }
-    }
-
-    LaunchedEffect(activeTab, isSeries) {
-        val showsTrailerSection = activeTab == "Fragmanlar" || (isSeries && activeTab == "Bölümler")
-        if (!showsTrailerSection && isInlineTrailerPlaying) {
-            isInlineTrailerPlaying = false
-        }
     }
 
     val displayCast = detail.cast
@@ -292,17 +254,6 @@ fun ContentDetailScreen(
     }
 
     // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
-    LaunchedEffect(isInlineTrailerPlaying, activeTab) {
-        if (isInlineTrailerPlaying && activeTab == "Fragmanlar") {
-            val isTrailerSectionVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "trailer_section" }
-            if (!isTrailerSectionVisible) {
-                val targetIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                runCatching { listState.animateScrollToItem(targetIndex) }
-            }
-            delay(100L)
-            trailerCardFocusRequester.safeRequestFocus()
-        }
-    }
 
     LaunchedEffect(Unit, detail.title, detail.episodes.size, resumeCandidate?.first?.url, isTv) {
         if (isTv) {
@@ -1212,14 +1163,7 @@ fun ContentDetailScreen(
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                    .clickable {
-                                        if (!youtubeId.isNullOrBlank()) {
-                                            activeTab = "Fragmanlar"
-                                            isInlineTrailerPlaying = true
-                                        } else {
-                                            Toast.makeText(context, "Geçerli fragman bağlantısı bulunamadı", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                                    .clickable { openTrailer() }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
@@ -1894,15 +1838,7 @@ fun ContentDetailScreen(
                             )
                             if (!youtubeId.isNullOrBlank()) {
                                 Surface(
-                                    onClick = {
-                                        val intent = Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://www.youtube.com/watch?v=$youtubeId")
-                                        )
-                                        runCatching { context.startActivity(intent) }.onFailure {
-                                            Toast.makeText(context, "YouTube açılamadı", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
+                                    onClick = { openYouTubeVideoDirectly(context, youtubeId) },
                                     shape = RoundedCornerShape(20.dp),
                                     color = Color.Red.copy(alpha = 0.15f),
                                     border = BorderStroke(1.dp, Color.Red.copy(alpha = 0.4f)),
@@ -1934,140 +1870,84 @@ fun ContentDetailScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusRequester(trailerCardFocusRequester)
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
-                                .clickable {
-                                    if (!youtubeId.isNullOrBlank()) {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$youtubeId"))
-                                        runCatching { context.startActivity(intent) }.onFailure {
-                                            isInlineTrailerPlaying = true
-                                        }
-                                    } else {
-                                        Toast.makeText(context, "Geçerli fragman bağlantısı bulunamadı", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
+                                .clickable { openTrailer() },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = ambientCardColor),
                             border = BorderStroke(1.dp, ambientBorderColor)
                         ) {
-                            if (isInlineTrailerPlaying && !youtubeId.isNullOrBlank()) {
+                            Column {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(16f / 9f)
-                                        .background(Color.Black)
+                                        .height(170.dp)
                                 ) {
-                                    InlineTrailerWebView(
-                                        youtubeId = youtubeId,
+                                    AsyncImage(
+                                        model = if (!youtubeId.isNullOrBlank()) "https://img.youtube.com/vi/$youtubeId/hqdefault.jpg" else if (detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl else detail.posterUrl,
+                                        contentDescription = "Fragman",
+                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
-                                    IconButton(
-                                        onClick = {
-                                            val intent = Intent(
-                                                Intent.ACTION_VIEW,
-                                                Uri.parse("https://www.youtube.com/watch?v=$youtubeId")
-                                            )
-                                            runCatching { context.startActivity(intent) }.onFailure {
-                                                Toast.makeText(context, "YouTube açılamadı", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
+                                    Surface(
+                                        color = Color.Red,
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(8.dp)
-                                            .size(32.dp)
-                                            .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                                            .align(Alignment.TopStart)
+                                            .padding(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "HD 4K",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+
+                                    if (!youtubeId.isNullOrBlank()) {
+                                        IconButton(
+                                            onClick = { openYouTubeVideoDirectly(context, youtubeId) },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(10.dp)
+                                                .size(32.dp)
+                                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = "YouTube'da Aç",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.7f),
+                                        shape = CircleShape,
+                                        modifier = Modifier.align(Alignment.Center)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                            contentDescription = "YouTube'da Aç",
+                                            Icons.Default.PlayArrow,
+                                            contentDescription = "Oynat",
                                             tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.padding(12.dp).size(28.dp)
                                         )
                                     }
                                 }
-                            } else {
-                                Column {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(170.dp)
-                                    ) {
-                                        AsyncImage(
-                                            model = if (!youtubeId.isNullOrBlank()) "https://img.youtube.com/vi/$youtubeId/hqdefault.jpg" else if (detail.backdropUrl.orEmpty().isNotBlank()) detail.backdropUrl else detail.posterUrl,
-                                            contentDescription = "Fragman",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        Surface(
-                                            color = Color.Red,
-                                            shape = RoundedCornerShape(4.dp),
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(10.dp)
-                                        ) {
-                                            Text(
-                                                text = "HD 4K",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 10.sp,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-
-                                        if (!youtubeId.isNullOrBlank()) {
-                                            IconButton(
-                                                onClick = {
-                                                    val intent = Intent(
-                                                        Intent.ACTION_VIEW,
-                                                        Uri.parse("https://www.youtube.com/watch?v=$youtubeId")
-                                                    )
-                                                    runCatching { context.startActivity(intent) }.onFailure {
-                                                        Toast.makeText(context, "YouTube açılamadı", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(10.dp)
-                                                    .size(32.dp)
-                                                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                                    contentDescription = "YouTube'da Aç",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-
-                                        Surface(
-                                            color = Color.Black.copy(alpha = 0.7f),
-                                            shape = CircleShape,
-                                            modifier = Modifier.align(Alignment.Center)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.PlayArrow,
-                                                contentDescription = "Oynat",
-                                                tint = Color.White,
-                                                modifier = Modifier.padding(12.dp).size(28.dp)
-                                            )
-                                        }
-                                    }
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Text(
-                                            text = "${detail.title} - Orijinal Tanıtım Fragmanı",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = "Falcon TV Özel Çözünürlük • ${detail.year}",
-                                            fontSize = 12.sp,
-                                            color = Color.Gray
-                                        )
-                                    }
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(
+                                        text = "${detail.title} - Orijinal Tanıtım Fragmanı",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Falcon TV Özel Çözünürlük • ${detail.year}",
+                                        fontSize = 12.sp,
+                                        color = Color.Gray
+                                    )
                                 }
                             }
                         }
@@ -2236,31 +2116,6 @@ fun ContentDetailScreen(
                 contentDescription = "Geri",
                 tint = Color.White
             )
-        }
-
-        if (isInlineTrailerPlaying && !youtubeId.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(30f)
-                    .background(Color.Black)
-            ) {
-                InlineTrailerWebView(
-                    youtubeId = youtubeId,
-                    modifier = Modifier.fillMaxSize()
-                )
-                IconButton(
-                    onClick = { isInlineTrailerPlaying = false },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(16.dp)
-                        .size(48.dp)
-                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.05f)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
-                }
-            }
         }
 
         if (isExtractingStream) {
@@ -2680,7 +2535,7 @@ private fun ActorFilmographyDialog(
     }
 }
 
-private fun extractYouTubeId(url: String?): String? {
+internal fun extractYouTubeId(url: String?): String? {
     if (url.isNullOrBlank()) return null
     val trimmed = url.trim()
     val youtubeIdRegex = Regex("^[a-zA-Z0-9_-]{11}$")
@@ -3083,98 +2938,75 @@ private fun buildDetailTechnicalBadges(
 
 private val DetailCinematicDarkBase = Color(0xFF0B0B0F)
 
-@Composable
-private fun InlineTrailerWebView(
-    youtubeId: String,
-    modifier: Modifier = Modifier
-) {
-    val cleanVideoId = remember(youtubeId) {
-        extractYouTubeId(youtubeId) ?: youtubeId
-    }
+private val YOUTUBE_DIRECT_PACKAGES = listOf(
+    "com.google.android.youtube.tv",
+    "com.amazon.firetv.youtube",
+    "com.liskovsoft.smarttubetv.beta",
+    "com.google.android.youtube"
+)
 
-    val html = remember(cleanVideoId) {
-        """
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-          <style>
-            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
-            iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
-          </style>
-        </head>
-        <body>
-          <iframe
-            src="https://www.youtube-nocookie.com/embed/$cleanVideoId?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1"
-            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-            allowfullscreen>
-          </iframe>
-        </body>
-        </html>
-        """.trimIndent()
-    }
+internal fun openYouTubeVideoDirectly(context: Context, youtubeId: String): Boolean {
+    val cleanId = extractYouTubeId(youtubeId) ?: youtubeId.trim()
+    if (cleanId.isBlank()) return false
+    val watchUri = Uri.parse("https://www.youtube.com/watch?v=$cleanId")
+    val vndUri = Uri.parse("vnd.youtube:$cleanId")
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    DisposableEffect(cleanVideoId) {
-        onDispose {
-            webViewRef?.let { webView ->
-                webView.stopLoading()
-                webView.loadUrl("about:blank")
-                webView.destroy()
-            }
-            webViewRef = null
+    for (pkg in YOUTUBE_DIRECT_PACKAGES) {
+        val watchIntent = Intent(Intent.ACTION_VIEW, watchUri).apply {
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(watchIntent) }.isSuccess) {
+            return true
+        }
+        val vndIntent = Intent(Intent.ACTION_VIEW, vndUri).apply {
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(vndIntent) }.isSuccess) {
+            return true
         }
     }
 
-    AndroidView(
-        factory = { context ->
-            WebView(context).apply {
-                layoutParams = android.view.ViewGroup.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setBackgroundColor(android.graphics.Color.BLACK)
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                isFocusable = true
-                isFocusableInTouchMode = true
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = false
-                    setSupportZoom(false)
-                }
-                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-                webChromeClient = WebChromeClient()
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val url = request?.url?.toString() ?: return false
-                        return if (url.startsWith("https://www.youtube-nocookie.com/embed/") ||
-                            url.startsWith("https://www.youtube.com/embed/") ||
-                            url.startsWith("data:") ||
-                            url.startsWith("about:")
-                        ) {
-                            false
-                        } else {
-                            true
-                        }
-                    }
-                }
-                loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
-                webViewRef = this
+    val fallbackOpened = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, watchUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-        },
-        update = { webView ->
-            webView.isFocusable = false
-            webView.isFocusableInTouchMode = false
-            webViewRef = webView
-        },
-        modifier = modifier.focusProperties { canFocus = false }
-    )
+        )
+    }.isSuccess
+    if (!fallbackOpened) {
+        Toast.makeText(context, "YouTube uygulaması bulunamadı", Toast.LENGTH_SHORT).show()
+    }
+    return fallbackOpened
+}
+
+internal fun openYouTubeSearchDirectly(context: Context, query: String): Boolean {
+    val trimmed = query.trim()
+    if (trimmed.isBlank()) return false
+    val searchUri = Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(trimmed)}")
+
+    for (pkg in YOUTUBE_DIRECT_PACKAGES) {
+        val searchIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(searchIntent) }.isSuccess) {
+            return true
+        }
+    }
+
+    val fallbackOpened = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, searchUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }.isSuccess
+    if (!fallbackOpened) {
+        Toast.makeText(context, "YouTube uygulaması bulunamadı", Toast.LENGTH_SHORT).show()
+    }
+    return fallbackOpened
 }
 
 @Composable
