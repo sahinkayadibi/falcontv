@@ -44,7 +44,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -223,7 +222,42 @@ fun ContentDetailScreen(
     var activeTab by remember(detail.title) {
         mutableStateOf(if (isSeries) "Bölümler" else "Oyuncular")
     }
-
+    val openTrailer: () -> Unit = {
+        val id = youtubeId?.trim().orEmpty()
+        if (id.isNotBlank()) {
+            if (isTv) {
+                // Fire TV'de önce yerel YouTube/SmartTube (vnd.youtube:), olmazsa web URL dene
+                val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$id")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val opened = runCatching { context.startActivity(appIntent) }.isSuccess ||
+                        runCatching { context.startActivity(webIntent) }.isSuccess
+                if (!opened) {
+                    activeTab = "Fragmanlar"
+                    isInlineTrailerPlaying = true
+                }
+            } else {
+                // Telefonda uygulama içi oynatıcı çalışmaya devam etsin
+                activeTab = "Fragmanlar"
+                isInlineTrailerPlaying = true
+            }
+        } else {
+            // TMDB'den fragman ID'si gelmediyse hata vermek yerine YouTube'da resmi fragmanı ara
+            val searchQuery = Uri.encode("${detail.title} resmi fragman")
+            val searchIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.youtube.com/results?search_query=$searchQuery")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(searchIntent) }.onFailure {
+                Toast.makeText(context, "YouTube uygulaması bulunamadı", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     LaunchedEffect(detail.title) {
         runCatching { listState.scrollToItem(0) }
     }
@@ -608,14 +642,7 @@ fun ContentDetailScreen(
                                     Surface(
                                         shape = CircleShape,
                                         color = Color.White.copy(alpha = 0.15f),
-                                        modifier = actionModifier.clickable {
-                                            if (!youtubeId.isNullOrBlank()) {
-                                                activeTab = "Fragmanlar"
-                                                isInlineTrailerPlaying = true
-                                            } else {
-                                                Toast.makeText(context, "Geçerli fragman bağlantısı bulunamadı", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
+                                        modifier = actionModifier.clickable { openTrailer() }
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -1056,8 +1083,8 @@ fun ContentDetailScreen(
                                 modifier = Modifier
                                     .size(52.dp)
                                     .focusProperties { right = FocusRequester.Cancel }
-                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
-                                    .clickable { onPlayFromBeginning(primaryEpisode) }
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
+                                    .clickable { openTrailer() }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
@@ -1363,8 +1390,8 @@ fun ContentDetailScreen(
                                     if (isFirst) left = FocusRequester.Cancel
                                     if (isLast) right = FocusRequester.Cancel
                                 }
-                                .tvFocusHighlight(shape = RoundedCornerShape(20.dp), scaleOnFocus = 1.05f)
-                                .clickable { activeTab = tab }
+                                .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
+                                .clickable { openTrailer() }
                         ) {
                             Text(
                                 text = tab,
@@ -1479,6 +1506,8 @@ fun ContentDetailScreen(
                         items = filteredEpisodes,
                         key = { ep -> "ep_${selectedSeason}_${ep.episodeCode}_${ep.url}" }
                     ) { ep ->
+                        val epCoroutineScope = rememberCoroutineScope()
+                        val epKey = "ep_${selectedSeason}_${ep.episodeCode}_${ep.url}"
                         val epProgress = watchProgressByEpisodeKey[
                             WatchProgressHelper.normalizeEpisodeKey(ep.url)
                         ]
@@ -1488,18 +1517,23 @@ fun ContentDetailScreen(
                             .ifBlank { detail.backdropUrl.orEmpty() }
                             .ifBlank { detail.posterUrl }
 
-                        val bringIntoViewRequester = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-                        val coroutineScope = rememberCoroutineScope()
-                        
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 5.dp)
                                 .then(if (filteredEpisodes.firstOrNull() == ep) Modifier.focusRequester(episodesFocusRequester) else Modifier)
-                                .bringIntoViewRequester(bringIntoViewRequester)
                                 .onFocusChanged { state ->
-                                    if (state.isFocused) {
-                                        coroutineScope.launch { bringIntoViewRequester.bringIntoView() }
+                                    if (state.isFocused && isTv) {
+                                        val visibleItem = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == epKey }
+                                        if (visibleItem != null) {
+                                            epCoroutineScope.launch {
+                                                listState.animateScrollToItem(
+                                                    index = visibleItem.index,
+                                                    scrollOffset = -180
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 .tvFocusHighlight(

@@ -93,7 +93,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -2492,33 +2491,39 @@ fun HomeShowcaseFeed(
             ) {
                 itemsIndexed(orderedPlatforms, key = { _, it -> "hplat_${it.id}" }) { idx, platform ->
                     val isSelected = selectedHomePlatform?.id == platform.id
+                    val shouldHoldChipRequester = isSelected || (selectedHomePlatform == null && idx == 0)
                     HomePlatformLogoChip(
                         platform = platform,
                         isSelected = isSelected,
                         onClick = { onSelectHomePlatform(platform) },
                         modifier = Modifier
-                            .focusProperties {
-                                if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                    down = platformsPosterFocusRequester
+                            .onPreviewKeyEvent { ev ->
+                                if (isTv && ev.type == KeyEventType.KeyDown) {
+                                    when (ev.key) {
+                                        Key.DirectionDown -> {
+                                            if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                                platformsPosterFocusRequester.safeRequestFocus()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        Key.DirectionLeft -> {
+                                            if (idx == 0 && onMoveLeftToSideRail != null) {
+                                                onMoveLeftToSideRail()
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
                                 }
                             }
                             .then(
-                                if (idx == 0) {
-                                    Modifier
-                                        .focusRequester(platformsChipFocusRequester)
-                                        .then(
-                                            if (onMoveLeftToSideRail != null) {
-                                                Modifier.onPreviewKeyEvent { ev ->
-                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                        onMoveLeftToSideRail()
-                                                    } else {
-                                                        false
-                                                    }
-                                                }
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
+                                if (shouldHoldChipRequester) {
+                                    Modifier.focusRequester(platformsChipFocusRequester)
                                 } else {
                                     Modifier
                                 }
