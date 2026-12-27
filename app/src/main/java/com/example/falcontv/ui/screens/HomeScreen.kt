@@ -165,6 +165,9 @@ import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import com.example.falcontv.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -267,6 +270,10 @@ fun HomeScreen(
     val top10HeroItems = remember(top10CategoryItems, visibleHeroBannerItems) {
         val heroMapByDetail = visibleHeroBannerItems.associateBy { it.detailUrl }
         val heroMapByTitle = visibleHeroBannerItems.associateBy { it.title.lowercase(java.util.Locale.ROOT) }
+        fun sanitizeHeroOverview(text: String): String =
+            text.trim().takeUnless {
+                it.contains("yüksek kalitede izlemeye hazır", ignoreCase = true)
+            }.orEmpty()
 
         if (top10CategoryItems.isNotEmpty()) {
             top10CategoryItems.take(10).mapIndexed { idx, item ->
@@ -276,11 +283,18 @@ fun HomeScreen(
                         !item.detailUrl.contains("series")
                 val typeLabel = if (isMovie) "FİLM" else "DİZİ"
                 val badge = "TÜRKİYE'DE #$rank • $typeLabel"
+                val resolvedGenre = item.genreIds
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { DiscoveryCatalogs.resolveGenreName(it, isMovie = isMovie) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: item.category
 
                 val existingHero = heroMapByDetail[item.detailUrl] ?: heroMapByTitle[item.title.lowercase(java.util.Locale.ROOT)]
                 if (existingHero != null) {
                     existingHero.copy(
                         badgeLabel = badge,
+                        overview = sanitizeHeroOverview(existingHero.overview),
+                        primaryGenre = existingHero.primaryGenre.ifBlank { resolvedGenre },
                         backdropUrl = existingHero.backdropUrl.ifBlank { item.backdropUrl.orEmpty().ifBlank { item.posterUrl } },
                         logoUrl = existingHero.logoUrl.ifBlank { item.logoUrl.orEmpty() }
                     )
@@ -292,13 +306,13 @@ fun HomeScreen(
                         tmdbId = tmdbId,
                         title = item.title,
                         originalTitle = "",
-                        overview = if (isMovie) "${item.title} filmi yüksek kalitede izlemeye hazır." else "${item.title} dizisi yüksek kalitede izlemeye hazır.",
+                        overview = "",
                         backdropUrl = item.backdropUrl.orEmpty().ifBlank { item.posterUrl },
                         posterUrl = item.posterUrl,
                         rating = ratingVal,
                         year = item.year,
                         durationLabel = "",
-                        primaryGenre = item.category,
+                        primaryGenre = resolvedGenre,
                         badgeLabel = badge,
                         detailUrl = item.detailUrl,
                         isMovie = isMovie,
@@ -310,7 +324,10 @@ fun HomeScreen(
             visibleHeroBannerItems.take(10).mapIndexed { idx, hero ->
                 val rank = idx + 1
                 val typeLabel = if (hero.isMovie) "FİLM" else "DİZİ"
-                hero.copy(badgeLabel = "TÜRKİYE'DE #$rank • $typeLabel")
+                hero.copy(
+                    badgeLabel = "TÜRKİYE'DE #$rank • $typeLabel",
+                    overview = sanitizeHeroOverview(hero.overview)
+                )
             }
         }
     }
@@ -322,56 +339,94 @@ fun HomeScreen(
         }
         val tmdbClient = com.example.falcontv.data.tmdb.TmdbClient("b449f32abc0c4d9b7178470eb59fd20e")
         val enriched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            top10HeroItems.map { hero ->
-                var bUrl = hero.backdropUrl
-                var lUrl = hero.logoUrl
-                if (lUrl.isBlank() || bUrl.isBlank() || bUrl == hero.posterUrl) {
-                    val isTvShow = !hero.isMovie || hero.detailUrl.contains("tv")
-                    if (hero.tmdbId > 0) {
-                        if (isTvShow) {
-                            tmdbClient.getTvDetails(hero.tmdbId).getOrNull()?.let { tv ->
-                                if (bUrl.isBlank() || bUrl == hero.posterUrl) {
-                                    bUrl = tv.fullBackdropUrl.ifBlank { hero.posterUrl }
-                                }
-                                if (lUrl.isBlank()) {
-                                    lUrl = tv.bestLogoUrl.orEmpty()
-                                }
+            coroutineScope {
+                top10HeroItems.map { hero ->
+                    async {
+                        var bUrl = hero.backdropUrl
+                        var lUrl = hero.logoUrl
+                        var ov = hero.overview.trim().takeUnless {
+                            it.contains("yüksek kalitede izlemeye hazır", ignoreCase = true)
+                        }.orEmpty()
+                        var genre = hero.primaryGenre
+                        var year = hero.year
+                        var rating = hero.rating
+
+                        fun isGenericGenre(value: String): Boolean =
+                            value.isBlank() ||
+                                value.equals("Film", ignoreCase = true) ||
+                                value.equals("Dizi", ignoreCase = true) ||
+                                value.equals("Genel", ignoreCase = true)
+
+                        fun applyTvDetail(tv: com.example.falcontv.data.tmdb.TmdbTvDetail) {
+                            if (bUrl.isBlank() || bUrl == hero.posterUrl) {
+                                bUrl = tv.fullBackdropUrl.ifBlank { hero.posterUrl }
                             }
-                        } else {
-                            tmdbClient.getMovieDetails(hero.tmdbId).getOrNull()?.let { m ->
-                                if (bUrl.isBlank() || bUrl == hero.posterUrl) {
-                                    bUrl = m.fullBackdropUrl.ifBlank { hero.posterUrl }
+                            if (lUrl.isBlank()) {
+                                lUrl = tv.bestLogoUrl.orEmpty()
+                            }
+                            if (ov.isBlank()) {
+                                ov = tv.overview?.trim().orEmpty()
+                            }
+                            tv.genres?.firstOrNull()?.name?.trim()?.takeIf { it.isNotBlank() }?.let { g ->
+                                if (isGenericGenre(genre)) genre = g
+                            }
+                            if (year.isBlank() && tv.releaseYear.isNotBlank()) {
+                                year = tv.releaseYear
+                            }
+                            if (rating <= 0.0 && tv.voteAverage > 0.0) {
+                                rating = tv.voteAverage
+                            }
+                        }
+
+                        fun applyMovieDetail(m: com.example.falcontv.data.tmdb.TmdbMovieDetail) {
+                            if (bUrl.isBlank() || bUrl == hero.posterUrl) {
+                                bUrl = m.fullBackdropUrl.ifBlank { hero.posterUrl }
+                            }
+                            if (lUrl.isBlank()) {
+                                lUrl = m.bestLogoUrl.orEmpty()
+                            }
+                            if (ov.isBlank()) {
+                                ov = m.overview?.trim().orEmpty()
+                            }
+                            m.genres?.firstOrNull()?.name?.trim()?.takeIf { it.isNotBlank() }?.let { g ->
+                                if (isGenericGenre(genre)) genre = g
+                            }
+                            if (year.isBlank() && m.releaseYear.isNotBlank()) {
+                                year = m.releaseYear
+                            }
+                            if (rating <= 0.0 && m.voteAverage > 0.0) {
+                                rating = m.voteAverage
+                            }
+                        }
+
+                        if (lUrl.isBlank() || bUrl.isBlank() || bUrl == hero.posterUrl || ov.isBlank() || isGenericGenre(genre)) {
+                            val isTvShow = !hero.isMovie || hero.detailUrl.contains("tv")
+                            if (hero.tmdbId > 0) {
+                                if (isTvShow) {
+                                    tmdbClient.getTvDetails(hero.tmdbId).getOrNull()?.let(::applyTvDetail)
+                                } else {
+                                    tmdbClient.getMovieDetails(hero.tmdbId).getOrNull()?.let(::applyMovieDetail)
                                 }
-                                if (lUrl.isBlank()) {
-                                    lUrl = m.bestLogoUrl.orEmpty()
+                            } else if (hero.title.isNotBlank()) {
+                                tmdbClient.searchMulti(hero.title).getOrNull()?.firstOrNull()?.let { top ->
+                                    if (top.mediaType == "tv") {
+                                        tmdbClient.getTvDetails(top.id).getOrNull()?.let(::applyTvDetail)
+                                    } else {
+                                        tmdbClient.getMovieDetails(top.id).getOrNull()?.let(::applyMovieDetail)
+                                    }
                                 }
                             }
                         }
-                    } else if (hero.title.isNotBlank()) {
-                        tmdbClient.searchMulti(hero.title).getOrNull()?.firstOrNull()?.let { top ->
-                            if (top.mediaType == "tv") {
-                                tmdbClient.getTvDetails(top.id).getOrNull()?.let { tv ->
-                                    if (bUrl.isBlank() || bUrl == hero.posterUrl) {
-                                        bUrl = tv.fullBackdropUrl.ifBlank { hero.posterUrl }
-                                    }
-                                    if (lUrl.isBlank()) {
-                                        lUrl = tv.bestLogoUrl.orEmpty()
-                                    }
-                                }
-                            } else {
-                                tmdbClient.getMovieDetails(top.id).getOrNull()?.let { m ->
-                                    if (bUrl.isBlank() || bUrl == hero.posterUrl) {
-                                        bUrl = m.fullBackdropUrl.ifBlank { hero.posterUrl }
-                                    }
-                                    if (lUrl.isBlank()) {
-                                        lUrl = m.bestLogoUrl.orEmpty()
-                                    }
-                                }
-                            }
-                        }
+                        hero.copy(
+                            backdropUrl = bUrl.ifBlank { hero.posterUrl },
+                            logoUrl = lUrl,
+                            overview = ov,
+                            primaryGenre = genre,
+                            year = year,
+                            rating = rating
+                        )
                     }
-                }
-                hero.copy(backdropUrl = bUrl.ifBlank { hero.posterUrl }, logoUrl = lUrl)
+                }.awaitAll()
             }
         }
         enrichedTop10Heroes = enriched
