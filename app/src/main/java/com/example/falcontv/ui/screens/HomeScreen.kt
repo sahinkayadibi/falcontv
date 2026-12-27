@@ -47,7 +47,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -2237,8 +2236,18 @@ fun FalconPosterCard(
             if (contentItem.rating.isNotBlank()) {
                 PosterRatingBadge(
                     rating = contentItem.rating,
+                    compact = compact,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
+                        .padding(overlayPad)
+                )
+            }
+
+            if (contentItem.year.isNotBlank()) {
+                PosterYearBadge(
+                    year = contentItem.year,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
                         .padding(overlayPad)
                 )
             }
@@ -2260,7 +2269,7 @@ fun FalconPosterCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
+        Spacer(modifier = Modifier.height(if (compact) 3.dp else 5.dp))
 
         Text(
             text = contentItem.title,
@@ -2271,44 +2280,69 @@ fun FalconPosterCard(
             overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onBackground
         )
-
-        Text(
-            text = if (contentItem.year.isNotBlank()) contentItem.year else "2026",
-            fontSize = if (compact) 10.5.sp else 12.sp,
-            lineHeight = if (compact) 13.sp else 16.sp,
-            color = Color(0xFF9E9E9E),
-            maxLines = 1
-        )
     }
 }
 
-/** Posterin sol üst köşesinde gösterilen IMDb/TMDb puan rozeti. */
+/** Posterin sol alt köşesinde gösterilen IMDb/TMDb puan rozeti. */
 @Composable
 fun PosterRatingBadge(
     rating: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     if (rating.isBlank()) return
+    val textSize = if (compact) 10.sp else 11.sp
+    val textLineHeight = if (compact) 13.sp else 14.sp
+    val cornerRadius = if (compact) 6.dp else 8.dp
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(Color.Black.copy(alpha = 0.72f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = if (compact) 5.dp else 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = "★",
             color = Color(0xFFF5C518),
-            fontSize = 11.sp,
+            fontSize = textSize,
+            lineHeight = textLineHeight,
             fontWeight = FontWeight.Bold
         )
-        Spacer(modifier = Modifier.width(3.dp))
+        Spacer(modifier = Modifier.width(if (compact) 2.dp else 3.dp))
         Text(
             text = rating,
             color = Color.White,
-            fontSize = 11.sp,
+            fontSize = textSize,
+            lineHeight = textLineHeight,
             fontWeight = FontWeight.Bold,
             maxLines = 1
+        )
+    }
+}
+
+/** Posterin sağ alt köşesinde IMDb rozetiyle hizalı gösterilen yapım yılı rozeti. */
+@Composable
+fun PosterYearBadge(
+    year: String,
+    modifier: Modifier = Modifier
+) {
+    val cleanYear = year.trim()
+    if (cleanYear.isBlank()) return
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.68f))
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = cleanYear,
+            color = Color(0xFFE5E7EB),
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

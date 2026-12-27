@@ -1987,7 +1987,7 @@ fun HomeShowcaseFeed(
                 .clipToBounds(),
             contentPadding = PaddingValues(
                 top = if (isTv) 0.dp else 4.dp,
-                bottom = if (isTv) 180.dp else 24.dp
+                bottom = if (isTv) 240.dp else 24.dp
             )
         ) {
             // 1. Trend Film Kart Şeridi
@@ -2078,7 +2078,7 @@ fun HomeShowcaseFeed(
                             state = continueRowState,
                             contentPadding = PaddingValues(
                                 horizontal = 16.dp,
-                                vertical = if (isTv) 5.dp else 12.dp
+                                vertical = if (isTv) 4.dp else 12.dp
                             ),
                             horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
                         ) {
@@ -2140,7 +2140,7 @@ fun HomeShowcaseFeed(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(if (isTv) 4.dp else 8.dp))
+                    Spacer(modifier = Modifier.height(if (isTv) 2.dp else 8.dp))
                 }
             }
         }
@@ -2305,7 +2305,7 @@ fun HomeShowcaseFeed(
                                 state = rowListState,
                                 contentPadding = PaddingValues(
                                     horizontal = 16.dp,
-                                    vertical = if (isTv) 5.dp else 12.dp
+                                    vertical = if (isTv) 4.dp else 12.dp
                                 ),
                                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
                                 modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -2431,7 +2431,7 @@ fun HomeShowcaseFeed(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(if (isTv) 4.dp else 6.dp))
+                    Spacer(modifier = Modifier.height(if (isTv) 2.dp else 6.dp))
                 }
             }
         }
@@ -2494,7 +2494,7 @@ fun HomeShowcaseFeed(
                     state = liveTvRowState,
                     contentPadding = PaddingValues(
                         horizontal = 16.dp,
-                        vertical = if (isTv) 5.dp else 12.dp
+                        vertical = if (isTv) 4.dp else 12.dp
                     ),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -2548,7 +2548,7 @@ fun HomeShowcaseFeed(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
+                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 10.dp))
             }
         }
 
@@ -2652,7 +2652,7 @@ fun HomeShowcaseFeed(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 12.dp))
+                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 12.dp))
 
                 if (isHomePlatformLoading) {
                     HomeRowLoadingPlaceholder()
@@ -2662,7 +2662,7 @@ fun HomeShowcaseFeed(
                         state = platformItemsRowState,
                         contentPadding = PaddingValues(
                             horizontal = 16.dp,
-                            vertical = if (isTv) 5.dp else 12.dp
+                            vertical = if (isTv) 4.dp else 12.dp
                         ),
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
                         modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -2730,7 +2730,7 @@ fun HomeShowcaseFeed(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 10.dp))
+                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 10.dp))
             }
         }
 
@@ -2762,7 +2762,7 @@ fun HomeShowcaseFeed(
                         state = providerRowState,
                         contentPadding = PaddingValues(
                             horizontal = 16.dp,
-                            vertical = if (isTv) 5.dp else 12.dp
+                            vertical = if (isTv) 4.dp else 12.dp
                         ),
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
                         modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -3132,8 +3132,8 @@ private fun HomeSectionHeader(
             .padding(
                 start = 16.dp,
                 end = 16.dp,
-                top = if (isTv) 4.dp else 8.dp,
-                bottom = if (isTv) 2.dp else 8.dp
+                top = if (isTv) 2.dp else 8.dp,
+                bottom = if (isTv) 1.dp else 8.dp
             ),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -3141,8 +3141,9 @@ private fun HomeSectionHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            fontSize = if (isTv) 15.5.sp else 18.sp,
+            fontWeight = if (isTv) FontWeight.SemiBold else FontWeight.Bold,
+            fontSize = if (isTv) 13.5.sp else 18.sp,
+            lineHeight = if (isTv) 17.sp else 24.sp,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -3178,7 +3179,11 @@ private fun HomeSectionHeader(
             ) {
                 Text(
                     text = trailingLabel ?: "Tümü",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = if (isTv) {
+                        MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, lineHeight = 14.sp)
+                    } else {
+                        MaterialTheme.typography.labelMedium
+                    },
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -3186,13 +3191,17 @@ private fun HomeSectionHeader(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = "Tümü",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(if (isTv) 16.dp else 18.dp)
+                    modifier = Modifier.size(if (isTv) 14.dp else 18.dp)
                 )
             }
         } else if (!trailingLabel.isNullOrBlank()) {
             Text(
                 text = trailingLabel,
-                style = MaterialTheme.typography.labelSmall,
+                style = if (isTv) {
+                    MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp)
+                } else {
+                    MaterialTheme.typography.labelSmall
+                },
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold
             )
@@ -3206,7 +3215,7 @@ private fun HomeRowLoadingPlaceholder() {
     val isTv = remember(context) { isTelevisionDevice(context) }
 
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (isTv) 5.dp else 8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (isTv) 4.dp else 8.dp),
         horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
     ) {
         items(6) {
@@ -3244,8 +3253,8 @@ fun Top10PosterCard(
     } else {
         if (isTv) 144.dp else 145.dp
     }
-    // Normal poster kartı yüksekliği ile tam uyum (afiş 2:3 + spacer + başlık + yıl)
-    val cardHeight = if (isTv) 178.dp else 192.dp
+    // Normal poster kartı yüksekliği ile tam uyum (afiş 2:3 + spacer + tek satır başlık)
+    val cardHeight = if (isTv) 164.dp else 174.dp
 
     Box(
         modifier = modifier

@@ -82,7 +82,7 @@ fun TvCinematicHeroArea(
 ) {
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
-    val targetHeight = if (isHeroFocused) (screenHeight * 0.60f) else (screenHeight * 0.48f)
+    val targetHeight = if (isHeroFocused) (screenHeight * 0.60f) else (screenHeight * 0.55f)
     val heroAreaHeight by animateDpAsState(targetValue = targetHeight, animationSpec = tween(300), label = "hero_height")
     val previewOverviewCache = remember { mutableMapOf<String, String>() }
     val previewTmdbClient = remember { TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
