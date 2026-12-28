@@ -17,6 +17,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,6 +81,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1870,20 +1874,66 @@ fun HomeShowcaseFeed(
         onReturnToCategoryHandled()
     }
 
+    var focusedSectionKey by remember { mutableStateOf<Any?>(null) }
     var isHeroFocused by remember { mutableStateOf(true) }
     var sectionScrollJob by remember { mutableStateOf<Job?>(null) }
 
-    fun snapSectionToTop(sectionIndex: Int) {
+    @OptIn(ExperimentalFoundationApi::class)
+    val parentBringIntoViewSpec = LocalBringIntoViewSpec.current
+    val tvTopBringIntoViewSpec = remember(isTv, parentBringIntoViewSpec) {
+        @OptIn(ExperimentalFoundationApi::class)
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(
+                offset: Float,
+                size: Float,
+                containerSize: Float
+            ): Float = if (isTv) offset else parentBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
+        }
+    }
+
+    fun snapSectionToTop(sectionIndex: Int, sectionKey: Any? = null) {
         if (!isTv || sectionIndex < 0) return
+        if (sectionKey != null) {
+            focusedSectionKey = sectionKey
+        }
         sectionScrollJob?.cancel()
         sectionScrollJob = scope.launch {
-            // Odak değişiminin tetikleyebileceği varsayılan kaydırma sonrası satırı tam üst sınıra oturt
             withFrameNanos { }
-            if (feedListState.firstVisibleItemIndex != sectionIndex ||
-                feedListState.firstVisibleItemScrollOffset != 0
+            val realIndex = feedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == sectionKey }?.index ?: sectionIndex
+            if (realIndex >= 0 && (feedListState.firstVisibleItemIndex != realIndex ||
+                feedListState.firstVisibleItemScrollOffset != 0)
             ) {
                 runCatching {
-                    feedListState.animateScrollToItem(index = sectionIndex, scrollOffset = 0)
+                    feedListState.animateScrollToItem(index = realIndex, scrollOffset = 0)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(focusedSectionKey) {
+        val sectionKey = focusedSectionKey ?: return@LaunchedEffect
+        if (!isTv) return@LaunchedEffect
+
+        // Odaklanan kategori/bölüm satırının key değeri üzerinden gerçek LazyColumn indeksini bul ve offset = 0 ile en üste sabitle
+        val visibleIndex = feedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == sectionKey }?.index
+        val targetIndex = visibleIndex ?: when {
+            sectionKey == "home_continue_watching" -> idxContinue
+            sectionKey == "home_live_tv" -> idxLiveTv
+            sectionKey == "home_platforms" -> idxPlatforms
+            sectionKey == "home_active_provider_showcase" -> idxProvider
+            (sectionKey as? String)?.startsWith("home_cat_") == true -> {
+                val catName = (sectionKey as String).removePrefix("home_cat_")
+                val catIndex = orderedCategories.indexOfFirst { it.name == catName }
+                if (catIndex >= 0) categoriesStartIndex + catIndex else -1
+            }
+            else -> -1
+        }
+
+        if (targetIndex >= 0) {
+            sectionScrollJob?.cancel()
+            sectionScrollJob = scope.launch {
+                runCatching {
+                    feedListState.animateScrollToItem(index = targetIndex, scrollOffset = 0)
                 }
             }
         }
@@ -1892,6 +1942,7 @@ fun HomeShowcaseFeed(
     fun focusHeroFromFeed(): Boolean {
         if (!isTv) return false
         isHeroFocused = true
+        focusedSectionKey = null
         lastFocusedRequester = heroPlayFocusRequester
         onItemFocused(heroPlayFocusRequester)
         sectionScrollJob?.cancel()
@@ -1909,14 +1960,18 @@ fun HomeShowcaseFeed(
         targetIndex: Int,
         primaryRequester: FocusRequester,
         fallbackRequester: FocusRequester? = null,
-        directionIsDown: Boolean = true
+        directionIsDown: Boolean = true,
+        sectionKey: Any? = null
     ): Boolean {
         if (!isTv || targetIndex < 0) return false
         isHeroFocused = false
+        if (sectionKey != null) {
+            focusedSectionKey = sectionKey
+        }
         lastFocusedRequester = primaryRequester
         onItemFocused(primaryRequester)
         if (primaryRequester.safeRequestFocus()) {
-            snapSectionToTop(targetIndex)
+            snapSectionToTop(targetIndex, sectionKey)
             return true
         }
         sectionScrollJob?.cancel()
@@ -1939,11 +1994,14 @@ fun HomeShowcaseFeed(
         val firstReq = categoryFirstCardRequesters[category] ?: return false
         val seeAllReq = categorySeeAllRequesters[category]
         val hasItems = homeCategoryRows[category]?.items?.isNotEmpty() == true
+        val catKey = "home_cat_${category.name}"
+        focusedSectionKey = catKey
         return scrollAndFocusSection(
             targetIndex = categoriesStartIndex + catIndex,
             primaryRequester = if (hasItems) firstReq else (seeAllReq ?: firstReq),
             fallbackRequester = seeAllReq ?: firstReq,
-            directionIsDown = directionIsDown
+            directionIsDown = directionIsDown,
+            sectionKey = catKey
         )
     }
 
@@ -1979,17 +2037,21 @@ fun HomeShowcaseFeed(
             )
         }
 
-        LazyColumn(
-            state = feedListState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clipToBounds(),
-            contentPadding = PaddingValues(
-                top = if (isTv) 0.dp else 4.dp,
-                bottom = if (isTv) 240.dp else 24.dp
-            )
+        @OptIn(ExperimentalFoundationApi::class)
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides tvTopBringIntoViewSpec
         ) {
+            LazyColumn(
+                state = feedListState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds(),
+                contentPadding = PaddingValues(
+                    top = if (isTv) 0.dp else 4.dp,
+                    bottom = if (isTv) 240.dp else 24.dp
+                )
+            ) {
             // 1. Trend Film Kart Şeridi
             if (!isTv) {
                 item(key = "home_hero_carousel") {
@@ -2025,7 +2087,8 @@ fun HomeShowcaseFeed(
                         .onFocusChanged { state ->
                             if (isTv && state.hasFocus) {
                                 isHeroFocused = false
-                                snapSectionToTop(idxContinue)
+                                focusedSectionKey = "home_continue_watching"
+                                snapSectionToTop(idxContinue, "home_continue_watching")
                             }
                         }
                         .onPreviewKeyEvent { ev ->
@@ -2220,13 +2283,15 @@ fun HomeShowcaseFeed(
                     category.title.contains("Top 10", ignoreCase = true) ||
                     category.title.contains("İlk 10", ignoreCase = true)
 
+                val catKey = "home_cat_${category.name}"
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { state ->
                             if (isTv && state.hasFocus) {
                                 isHeroFocused = false
-                                snapSectionToTop(sectionIndex)
+                                focusedSectionKey = catKey
+                                snapSectionToTop(sectionIndex, catKey)
                             }
                         }
                 ) {
@@ -2469,7 +2534,8 @@ fun HomeShowcaseFeed(
                     .onFocusChanged { state ->
                         if (isTv && state.hasFocus) {
                             isHeroFocused = false
-                            snapSectionToTop(idxLiveTv)
+                            focusedSectionKey = "home_live_tv"
+                            snapSectionToTop(idxLiveTv, "home_live_tv")
                         }
                     }
             ) {
@@ -2560,7 +2626,8 @@ fun HomeShowcaseFeed(
                     .onFocusChanged { state ->
                         if (isTv && state.hasFocus) {
                             isHeroFocused = false
-                            snapSectionToTop(idxPlatforms)
+                            focusedSectionKey = "home_platforms"
+                            snapSectionToTop(idxPlatforms, "home_platforms")
                         }
                     }
             ) {
@@ -2743,7 +2810,8 @@ fun HomeShowcaseFeed(
                         .onFocusChanged { state ->
                             if (isTv && state.hasFocus) {
                                 isHeroFocused = false
-                                snapSectionToTop(idxProvider)
+                                focusedSectionKey = "home_active_provider_showcase"
+                                snapSectionToTop(idxProvider, "home_active_provider_showcase")
                             }
                         }
                 ) {
@@ -2833,6 +2901,7 @@ fun HomeShowcaseFeed(
             }
         }
     }
+}
 }
 }
 

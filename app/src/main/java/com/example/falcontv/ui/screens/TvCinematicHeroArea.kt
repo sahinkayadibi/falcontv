@@ -85,6 +85,7 @@ fun TvCinematicHeroArea(
     val targetHeight = if (isHeroFocused) (screenHeight * 0.60f) else (screenHeight * 0.55f)
     val heroAreaHeight by animateDpAsState(targetValue = targetHeight, animationSpec = tween(300), label = "hero_height")
     val previewOverviewCache = remember { mutableMapOf<String, String>() }
+    val previewLogoCache = remember { mutableMapOf<String, String>() }
     val previewTmdbClient = remember { TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
 
     val pagerState = rememberPagerState(pageCount = { heroItems.size })
@@ -388,46 +389,75 @@ fun TvCinematicHeroArea(
                             ?.takeUnless { it.contains("yüksek kalitede izlemeye hazır", ignoreCase = true) }
                             .orEmpty()
                     }
+                    val directLogoUrl = remember(item.logoUrl) { item.logoUrl?.trim().orEmpty() }
                     val cacheKey = item.detailUrl.ifBlank { item.id }
+
                     var fetchedOverview by remember(cacheKey) {
                         mutableStateOf(previewOverviewCache[cacheKey].orEmpty())
                     }
+                    var fetchedLogoUrl by remember(cacheKey) {
+                        mutableStateOf(previewLogoCache[cacheKey].orEmpty())
+                    }
 
-                    LaunchedEffect(cacheKey, directOverview) {
-                        if (directOverview.isNotBlank() || fetchedOverview.isNotBlank()) return@LaunchedEffect
+                    LaunchedEffect(cacheKey, directOverview, directLogoUrl) {
+                        val needsOverview = directOverview.isBlank() && fetchedOverview.isBlank()
+                        val needsLogo = directLogoUrl.isBlank() && fetchedLogoUrl.isBlank()
+                        if (!needsOverview && !needsLogo) return@LaunchedEffect
+
                         val url = item.detailUrl
-                        var resolved: String? = null
+                        var resolvedOverview: String? = null
+                        var resolvedLogo: String? = null
+
                         if (url.startsWith("tmdb://movie/", ignoreCase = true)) {
                             val tmdbId = url.substringAfter("tmdb://movie/").substringBefore("?").substringBefore("/").toIntOrNull()
                             if (tmdbId != null && tmdbId > 0) {
-                                resolved = previewTmdbClient.getMovieDetails(tmdbId).getOrNull()?.overview
+                                val detail = previewTmdbClient.getMovieDetails(tmdbId).getOrNull()
+                                resolvedOverview = detail?.overview
+                                resolvedLogo = detail?.bestLogoUrl
                             }
                         } else if (url.startsWith("tmdb://tv/", ignoreCase = true)) {
                             val tmdbId = url.substringAfter("tmdb://tv/").substringBefore("?").substringBefore("/").toIntOrNull()
                             if (tmdbId != null && tmdbId > 0) {
-                                resolved = previewTmdbClient.getTvDetails(tmdbId).getOrNull()?.overview
+                                val detail = previewTmdbClient.getTvDetails(tmdbId).getOrNull()
+                                resolvedOverview = detail?.overview
+                                resolvedLogo = detail?.bestLogoUrl
                             }
                         } else if (item.title.isNotBlank()) {
                             val firstMatch = previewTmdbClient.searchMulti(item.title).getOrNull()?.firstOrNull()
                             if (firstMatch != null) {
-                                resolved = when (firstMatch.mediaType) {
-                                    "tv" -> previewTmdbClient.getTvDetails(firstMatch.id).getOrNull()?.overview
-                                    "movie" -> previewTmdbClient.getMovieDetails(firstMatch.id).getOrNull()?.overview
-                                    else -> null
+                                when (firstMatch.mediaType) {
+                                    "tv" -> {
+                                        val detail = previewTmdbClient.getTvDetails(firstMatch.id).getOrNull()
+                                        resolvedOverview = detail?.overview
+                                        resolvedLogo = detail?.bestLogoUrl
+                                    }
+                                    "movie" -> {
+                                        val detail = previewTmdbClient.getMovieDetails(firstMatch.id).getOrNull()
+                                        resolvedOverview = detail?.overview
+                                        resolvedLogo = detail?.bestLogoUrl
+                                    }
                                 }
                             }
                         }
-                        val cleanResolved = resolved
+
+                        val cleanResolvedOverview = resolvedOverview
                             ?.trim()
                             ?.takeUnless { it.contains("yüksek kalitede izlemeye hazır", ignoreCase = true) }
                             .orEmpty()
-                        if (cleanResolved.isNotBlank()) {
-                            previewOverviewCache[cacheKey] = cleanResolved
-                            fetchedOverview = cleanResolved
+                        if (cleanResolvedOverview.isNotBlank()) {
+                            previewOverviewCache[cacheKey] = cleanResolvedOverview
+                            fetchedOverview = cleanResolvedOverview
+                        }
+
+                        val cleanResolvedLogo = resolvedLogo?.trim().orEmpty()
+                        if (cleanResolvedLogo.isNotBlank()) {
+                            previewLogoCache[cacheKey] = cleanResolvedLogo
+                            fetchedLogoUrl = cleanResolvedLogo
                         }
                     }
 
                     val displayOverview = directOverview.ifBlank { fetchedOverview }
+                    val effectiveLogoUrl = directLogoUrl.ifBlank { fetchedLogoUrl }
                     val bgUrl = item.backdropUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
 
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -538,18 +568,18 @@ fun TvCinematicHeroArea(
                                 }
                             }
 
-                            var titleLogoFailed by remember(item.logoUrl) { mutableStateOf(false) }
-                            val showTitleLogo = !item.logoUrl.isNullOrBlank() && !titleLogoFailed
+                            var titleLogoFailed by remember(effectiveLogoUrl) { mutableStateOf(false) }
+                            val showTitleLogo = effectiveLogoUrl.isNotBlank() && !titleLogoFailed
 
                             if (showTitleLogo) {
                                 AsyncImage(
-                                    model = item.logoUrl,
+                                    model = effectiveLogoUrl,
                                     contentDescription = item.title,
                                     contentScale = ContentScale.Fit,
                                     alignment = Alignment.CenterStart,
                                     onError = { titleLogoFailed = true },
                                     modifier = Modifier
-                                        .heightIn(max = 46.dp)
+                                        .heightIn(min = 36.dp, max = 56.dp)
                                         .widthIn(max = 260.dp)
                                         .padding(bottom = 6.dp)
                                 )
