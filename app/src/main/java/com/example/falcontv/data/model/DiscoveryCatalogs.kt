@@ -9,8 +9,8 @@ enum class BottomNavTab {
     HOME,
     MOVIES,
     SERIES,
-    LIVE_TV,
     PLATFORMS,
+    LIVE_TV,
     SETTINGS
 }
 
