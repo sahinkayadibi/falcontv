@@ -524,15 +524,20 @@ fun ContentDetailScreen(
                                     if (imdbBadge != null) {
                                         metaText += " • ★ ${imdbBadge.label}"
                                     }
-                                    if (detail.ageRating.isNotBlank()) {
-                                        metaText += " • ${detail.ageRating}"
-                                    }
                                     Text(
                                         text = metaText,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color.White.copy(alpha = 0.8f)
                                     )
+
+                                    val allSmartSigns = mutableListOf<com.example.falcontv.data.model.SmartSign>()
+                                    com.example.falcontv.data.model.SmartSign.parseAgeRating(detail.ageRating)?.let { allSmartSigns.add(it) }
+                                    allSmartSigns.addAll(detail.contentWarnings)
+                                    if (allSmartSigns.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        SmartSignBadgesRow(signs = allSmartSigns, compact = true)
+                                    }
                                 }
 
                                 Text(

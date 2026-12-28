@@ -1728,6 +1728,15 @@ private fun HeroMetaPill(
  * 6. Platform İçerikleri
  * 7. (Varsa) Aktif Site Kaynağı içerikleri
  */
+@OptIn(ExperimentalFoundationApi::class)
+private object NoOpBringIntoViewSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float
+    ): Float = 0f
+}
+
 @Composable
 fun HomeShowcaseFeed(
     heroItems: List<HeroBannerItem>,
@@ -1880,15 +1889,8 @@ fun HomeShowcaseFeed(
 
     @OptIn(ExperimentalFoundationApi::class)
     val parentBringIntoViewSpec = LocalBringIntoViewSpec.current
-    val tvTopBringIntoViewSpec = remember(isTv, parentBringIntoViewSpec) {
-        @OptIn(ExperimentalFoundationApi::class)
-        object : BringIntoViewSpec {
-            override fun calculateScrollDistance(
-                offset: Float,
-                size: Float,
-                containerSize: Float
-            ): Float = if (isTv) offset else parentBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
-        }
+    val outerBringIntoViewSpec = remember(isTv, parentBringIntoViewSpec) {
+        if (isTv) NoOpBringIntoViewSpec else parentBringIntoViewSpec
     }
 
     fun snapSectionToTop(sectionIndex: Int, sectionKey: Any? = null) {
@@ -2039,7 +2041,7 @@ fun HomeShowcaseFeed(
 
         @OptIn(ExperimentalFoundationApi::class)
         CompositionLocalProvider(
-            LocalBringIntoViewSpec provides tvTopBringIntoViewSpec
+            LocalBringIntoViewSpec provides outerBringIntoViewSpec
         ) {
             LazyColumn(
                 state = feedListState,
@@ -2137,69 +2139,74 @@ fun HomeShowcaseFeed(
                         }
                     } else {
                         val continueRowState = rememberLazyListState()
-                        LazyRow(
-                            state = continueRowState,
-                            contentPadding = PaddingValues(
-                                horizontal = 16.dp,
-                                vertical = if (isTv) 4.dp else 12.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
+                        @OptIn(ExperimentalFoundationApi::class)
+                        CompositionLocalProvider(
+                            LocalBringIntoViewSpec provides parentBringIntoViewSpec
                         ) {
-                            itemsIndexed(
-                                continueWatchingItems,
-                                key = { idx, it -> "home_cw_${idx}_${it.contentKey}_${it.episodeKey}" }
-                            ) { idx, progress ->
-                                val previewContentItem = remember(progress) {
-                                    ContentItem(
-                                        id = "cw_${progress.contentKey}",
-                                        title = progress.title,
-                                        posterUrl = progress.posterUrl,
-                                        backdropUrl = progress.backdropUrl.ifBlank { progress.posterUrl },
-                                        detailUrl = progress.contentDetailUrl,
-                                        category = progress.category.ifBlank { if (progress.isSeries) "Dizi" else "Film" },
-                                        year = progress.year
+                            LazyRow(
+                                state = continueRowState,
+                                contentPadding = PaddingValues(
+                                    horizontal = 16.dp,
+                                    vertical = if (isTv) 4.dp else 12.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
+                            ) {
+                                itemsIndexed(
+                                    continueWatchingItems,
+                                    key = { idx, it -> "home_cw_${idx}_${it.contentKey}_${it.episodeKey}" }
+                                ) { idx, progress ->
+                                    val previewContentItem = remember(progress) {
+                                        ContentItem(
+                                            id = "cw_${progress.contentKey}",
+                                            title = progress.title,
+                                            posterUrl = progress.posterUrl,
+                                            backdropUrl = progress.backdropUrl.ifBlank { progress.posterUrl },
+                                            detailUrl = progress.contentDetailUrl,
+                                            category = progress.category.ifBlank { if (progress.isSeries) "Dizi" else "Film" },
+                                            year = progress.year
+                                        )
+                                    }
+                                    ContinueWatchingCard(
+                                        progress = progress,
+                                        onClick = { onResumeWatchProgress(progress) },
+                                        onRemove = { onRemoveContinueWatching(progress) },
+                                        modifier = Modifier
+                                            .stackedDeckScrollEffect(continueRowState, idx)
+                                            .onFocusChanged { state ->
+                                                if (state.hasFocus) {
+                                                    activeShelfItemFlow.value = previewContentItem
+                                                }
+                                            }
+                                            .then(
+                                                if (idx == 0) {
+                                                    Modifier
+                                                        .focusRequester(continueFocusRequester)
+                                                        .onFocusChanged { state ->
+                                                            if (state.hasFocus) {
+                                                                lastFocusedRequester = continueFocusRequester
+                                                                onItemFocused(continueFocusRequester)
+                                                                activeShelfItemFlow.value = previewContentItem
+                                                            }
+                                                        }
+                                                        .then(
+                                                            if (onMoveLeftToSideRail != null) {
+                                                                Modifier.onPreviewKeyEvent { ev ->
+                                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                        onMoveLeftToSideRail()
+                                                                    } else {
+                                                                        false
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                Modifier
+                                                            }
+                                                        )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                     )
                                 }
-                                ContinueWatchingCard(
-                                    progress = progress,
-                                    onClick = { onResumeWatchProgress(progress) },
-                                    onRemove = { onRemoveContinueWatching(progress) },
-                                    modifier = Modifier
-                                        .stackedDeckScrollEffect(continueRowState, idx)
-                                        .onFocusChanged { state ->
-                                            if (state.hasFocus) {
-                                                activeShelfItemFlow.value = previewContentItem
-                                            }
-                                        }
-                                        .then(
-                                            if (idx == 0) {
-                                                Modifier
-                                                    .focusRequester(continueFocusRequester)
-                                                    .onFocusChanged { state ->
-                                                        if (state.hasFocus) {
-                                                            lastFocusedRequester = continueFocusRequester
-                                                            onItemFocused(continueFocusRequester)
-                                                            activeShelfItemFlow.value = previewContentItem
-                                                        }
-                                                    }
-                                                    .then(
-                                                        if (onMoveLeftToSideRail != null) {
-                                                            Modifier.onPreviewKeyEvent { ev ->
-                                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                    onMoveLeftToSideRail()
-                                                                } else {
-                                                                    false
-                                                                }
-                                                            }
-                                                        } else {
-                                                            Modifier
-                                                        }
-                                                    )
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                )
                             }
                         }
                     }
@@ -2366,130 +2373,135 @@ fun HomeShowcaseFeed(
                             }
                         }
                         else -> {
-                            LazyRow(
-                                state = rowListState,
-                                contentPadding = PaddingValues(
-                                    horizontal = 16.dp,
-                                    vertical = if (isTv) 4.dp else 12.dp
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
-                                modifier = Modifier.onPreviewKeyEvent { ev ->
-                                    if (isTv && ev.type == KeyEventType.KeyDown) {
-                                        when (ev.key) {
-                                            Key.DirectionUp -> moveUpFromCategory()
-                                            Key.DirectionDown -> moveDownFromCategory()
-                                            else -> false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                }
+                            @OptIn(ExperimentalFoundationApi::class)
+                            CompositionLocalProvider(
+                                LocalBringIntoViewSpec provides parentBringIntoViewSpec
                             ) {
-                                itemsIndexed(
-                                    if (isTop10Row) rowState.items.take(10) else rowState.items,
-                                    key = { idx, it -> "hcat_${category.name}_${idx}_${it.id}_${it.detailUrl}" }
-                                ) { idx, item ->
-                                    val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                                LazyRow(
+                                    state = rowListState,
+                                    contentPadding = PaddingValues(
+                                        horizontal = 16.dp,
+                                        vertical = if (isTv) 4.dp else 12.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                                            when (ev.key) {
+                                                Key.DirectionUp -> moveUpFromCategory()
+                                                Key.DirectionDown -> moveDownFromCategory()
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                ) {
+                                    itemsIndexed(
+                                        if (isTop10Row) rowState.items.take(10) else rowState.items,
+                                        key = { idx, it -> "hcat_${category.name}_${idx}_${it.id}_${it.detailUrl}" }
+                                    ) { idx, item ->
+                                        val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
 
-                                    val focusModifier = Modifier.onFocusChanged { state ->
-                                        if (state.hasFocus) {
-                                            activeShelfItemFlow.value = item
+                                        val focusModifier = Modifier.onFocusChanged { state ->
+                                            if (state.hasFocus) {
+                                                activeShelfItemFlow.value = item
+                                            }
+                                        }
+
+                                        if (isTop10Row && idx < 10) {
+                                            Top10PosterCard(
+                                                rank = idx + 1,
+                                                contentItem = item,
+                                                isFavorite = isFav,
+                                                onClick = { onContentItemSelected(item) },
+                                                onToggleFavorite = { onToggleFavorite(item) },
+                                                onDismiss = { onDismissHomeItem(item) },
+                                                modifier = Modifier
+                                                    .stackedDeckScrollEffect(rowListState, idx)
+                                                    .then(focusModifier)
+                                                    .then(
+                                                        if (idx == 0) {
+                                                            Modifier
+                                                                .focusRequester(firstCardRequester)
+                                                                .onFocusChanged { state ->
+                                                                    if (state.hasFocus) {
+                                                                        lastFocusedRequester = firstCardRequester
+                                                                        onItemFocused(firstCardRequester)
+                                                                        activeShelfItemFlow.value = item
+                                                                    }
+                                                                }
+                                                                .then(
+                                                                    if (onMoveLeftToSideRail != null) {
+                                                                        Modifier.onPreviewKeyEvent { ev ->
+                                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                                onMoveLeftToSideRail()
+                                                                            } else {
+                                                                                false
+                                                                            }
+                                                                        }
+                                                                    } else {
+                                                                        Modifier
+                                                                    }
+                                                                )
+                                                        } else Modifier
+                                                    )
+                                            )
+                                        } else {
+                                            FalconPosterCard(
+                                                contentItem = item,
+                                                isFavorite = isFav,
+                                                onClick = { onContentItemSelected(item) },
+                                                onToggleFavorite = { onToggleFavorite(item) },
+                                                onDismiss = { onDismissHomeItem(item) },
+                                                compact = isTv,
+                                                modifier = Modifier
+                                                    .width(if (isTv) 96.dp else 115.dp)
+                                                    .stackedDeckScrollEffect(rowListState, idx)
+                                                    .then(focusModifier)
+                                                    .then(
+                                                        if (idx == 0) {
+                                                            Modifier
+                                                                .focusRequester(firstCardRequester)
+                                                                .onFocusChanged { state ->
+                                                                    if (state.hasFocus) {
+                                                                        lastFocusedRequester = firstCardRequester
+                                                                        onItemFocused(firstCardRequester)
+                                                                        activeShelfItemFlow.value = item
+                                                                    }
+                                                                }
+                                                                .then(
+                                                                    if (onMoveLeftToSideRail != null) {
+                                                                        Modifier.onPreviewKeyEvent { ev ->
+                                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                                onMoveLeftToSideRail()
+                                                                            } else {
+                                                                                false
+                                                                            }
+                                                                        }
+                                                                    } else {
+                                                                        Modifier
+                                                                    }
+                                                                )
+                                                        } else Modifier
+                                                    )
+                                            )
                                         }
                                     }
 
-                                    if (isTop10Row && idx < 10) {
-                                        Top10PosterCard(
-                                            rank = idx + 1,
-                                            contentItem = item,
-                                            isFavorite = isFav,
-                                            onClick = { onContentItemSelected(item) },
-                                            onToggleFavorite = { onToggleFavorite(item) },
-                                            onDismiss = { onDismissHomeItem(item) },
-                                            modifier = Modifier
-                                                .stackedDeckScrollEffect(rowListState, idx)
-                                                .then(focusModifier)
-                                                .then(
-                                                    if (idx == 0) {
-                                                        Modifier
-                                                            .focusRequester(firstCardRequester)
-                                                            .onFocusChanged { state ->
-                                                                if (state.hasFocus) {
-                                                                    lastFocusedRequester = firstCardRequester
-                                                                    onItemFocused(firstCardRequester)
-                                                                    activeShelfItemFlow.value = item
-                                                                }
-                                                            }
-                                                            .then(
-                                                                if (onMoveLeftToSideRail != null) {
-                                                                    Modifier.onPreviewKeyEvent { ev ->
-                                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                            onMoveLeftToSideRail()
-                                                                        } else {
-                                                                            false
-                                                                        }
-                                                                    }
-                                                                } else {
-                                                                    Modifier
-                                                                }
-                                                            )
-                                                    } else Modifier
+                                    if (rowState.isLoadingMore) {
+                                        item(key = "hcat_loading_${category.name}") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(72.dp)
+                                                    .height(if (isTv) 144.dp else 172.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(22.dp),
+                                                    strokeWidth = 2.dp
                                                 )
-                                        )
-                                    } else {
-                                        FalconPosterCard(
-                                            contentItem = item,
-                                            isFavorite = isFav,
-                                            onClick = { onContentItemSelected(item) },
-                                            onToggleFavorite = { onToggleFavorite(item) },
-                                            onDismiss = { onDismissHomeItem(item) },
-                                            compact = isTv,
-                                            modifier = Modifier
-                                                .width(if (isTv) 96.dp else 115.dp)
-                                                .stackedDeckScrollEffect(rowListState, idx)
-                                                .then(focusModifier)
-                                                .then(
-                                                    if (idx == 0) {
-                                                        Modifier
-                                                            .focusRequester(firstCardRequester)
-                                                            .onFocusChanged { state ->
-                                                                if (state.hasFocus) {
-                                                                    lastFocusedRequester = firstCardRequester
-                                                                    onItemFocused(firstCardRequester)
-                                                                    activeShelfItemFlow.value = item
-                                                                }
-                                                            }
-                                                            .then(
-                                                                if (onMoveLeftToSideRail != null) {
-                                                                    Modifier.onPreviewKeyEvent { ev ->
-                                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                            onMoveLeftToSideRail()
-                                                                        } else {
-                                                                            false
-                                                                        }
-                                                                    }
-                                                                } else {
-                                                                    Modifier
-                                                                }
-                                                            )
-                                                    } else Modifier
-                                                )
-                                        )
-                                    }
-                                }
-
-                                if (rowState.isLoadingMore) {
-                                    item(key = "hcat_loading_${category.name}") {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(72.dp)
-                                                .height(if (isTv) 144.dp else 172.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(22.dp),
-                                                strokeWidth = 2.dp
-                                            )
+                                            }
                                         }
                                     }
                                 }
@@ -2556,62 +2568,67 @@ fun HomeShowcaseFeed(
                         }
                     }
                 )
-                LazyRow(
-                    state = liveTvRowState,
-                    contentPadding = PaddingValues(
-                        horizontal = 16.dp,
-                        vertical = if (isTv) 4.dp else 12.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.onPreviewKeyEvent { ev ->
-                        if (isTv && ev.type == KeyEventType.KeyDown) {
-                            when (ev.key) {
-                                Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                                Key.DirectionDown -> scrollAndFocusSection(
-                                    idxPlatforms,
-                                    platformsChipFocusRequester,
-                                    platformsSeeAllFocusRequester
-                                )
-                                else -> false
-                            }
-                        } else {
-                            false
-                        }
-                    }
+                @OptIn(ExperimentalFoundationApi::class)
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides parentBringIntoViewSpec
                 ) {
-                    itemsIndexed(
-                        showcaseLiveChannels,
-                        key = { idx, ch -> "htv_${idx}_${ch.id}" }
-                    ) { idx, channel ->
-                        val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
-                        HomeLiveTvMiniCard(
-                            channel = channel,
-                            isFavorite = isFav,
-                            onClick = { onPlayLiveTvChannel(channel) },
-                            modifier = Modifier
-                                .stackedDeckScrollEffect(liveTvRowState, idx)
-                                .then(
-                                    if (idx == 0) {
-                                        Modifier
-                                            .focusRequester(liveTvFirstFocusRequester)
-                                            .then(
-                                                if (onMoveLeftToSideRail != null) {
-                                                    Modifier.onPreviewKeyEvent { ev ->
-                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                            onMoveLeftToSideRail()
-                                                        } else {
-                                                            false
+                    LazyRow(
+                        state = liveTvRowState,
+                        contentPadding = PaddingValues(
+                            horizontal = 16.dp,
+                            vertical = if (isTv) 4.dp else 12.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (isTv && ev.type == KeyEventType.KeyDown) {
+                                when (ev.key) {
+                                    Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
+                                    Key.DirectionDown -> scrollAndFocusSection(
+                                        idxPlatforms,
+                                        platformsChipFocusRequester,
+                                        platformsSeeAllFocusRequester
+                                    )
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    ) {
+                        itemsIndexed(
+                            showcaseLiveChannels,
+                            key = { idx, ch -> "htv_${idx}_${ch.id}" }
+                        ) { idx, channel ->
+                            val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
+                            HomeLiveTvMiniCard(
+                                channel = channel,
+                                isFavorite = isFav,
+                                onClick = { onPlayLiveTvChannel(channel) },
+                                modifier = Modifier
+                                    .stackedDeckScrollEffect(liveTvRowState, idx)
+                                    .then(
+                                        if (idx == 0) {
+                                            Modifier
+                                                .focusRequester(liveTvFirstFocusRequester)
+                                                .then(
+                                                    if (onMoveLeftToSideRail != null) {
+                                                        Modifier.onPreviewKeyEvent { ev ->
+                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                onMoveLeftToSideRail()
+                                                            } else {
+                                                                false
+                                                            }
                                                         }
+                                                    } else {
+                                                        Modifier
                                                     }
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                        )
+                                                )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(if (isTv) 2.dp else 10.dp))
@@ -2643,107 +2660,35 @@ fun HomeShowcaseFeed(
                         true
                     }
                 )
-                LazyRow(
-                    contentPadding = PaddingValues(
-                        horizontal = 16.dp,
-                        vertical = if (isTv) 4.dp else 12.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.onPreviewKeyEvent { ev ->
-                        if (isTv && ev.type == KeyEventType.KeyDown) {
-                            when (ev.key) {
-                                Key.DirectionUp -> scrollAndFocusSection(
-                                    idxLiveTv,
-                                    liveTvFirstFocusRequester,
-                                    liveTvSeeAllFocusRequester,
-                                    directionIsDown = false
-                                )
-                                Key.DirectionDown -> {
-                                    when {
-                                        !isHomePlatformLoading && homePlatformItems.isNotEmpty() -> {
-                                            platformsPosterFocusRequester.safeRequestFocus()
-                                            true
-                                        }
-                                        hasActiveProviderSection -> {
-                                            scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
-                                        }
-                                        else -> onMoveDownToBottomBar?.invoke() ?: false
-                                    }
-                                }
-                                else -> false
-                            }
-                        } else {
-                            false
-                        }
-                    }
+                @OptIn(ExperimentalFoundationApi::class)
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides parentBringIntoViewSpec
                 ) {
-                    itemsIndexed(orderedPlatforms, key = { _, it -> "hplat_${it.id}" }) { idx, platform ->
-                        val isSelected = selectedHomePlatform?.id == platform.id
-                        val shouldHoldChipRequester = isSelected || (selectedHomePlatform == null && idx == 0)
-                        HomePlatformLogoChip(
-                            platform = platform,
-                            isSelected = isSelected,
-                            onClick = { onSelectHomePlatform(platform) },
-                            modifier = Modifier
-                                .onPreviewKeyEvent { ev ->
-                                    if (isTv && ev.type == KeyEventType.KeyDown) {
-                                        when (ev.key) {
-                                            Key.DirectionDown -> {
-                                                if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                                    platformsPosterFocusRequester.safeRequestFocus()
-                                                    true
-                                                } else {
-                                                    false
-                                                }
-                                            }
-                                            Key.DirectionLeft -> {
-                                                if (idx == 0 && onMoveLeftToSideRail != null) {
-                                                    onMoveLeftToSideRail()
-                                                } else {
-                                                    false
-                                                }
-                                            }
-                                            else -> false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                }
-                                .then(
-                                    if (shouldHoldChipRequester) {
-                                        Modifier.focusRequester(platformsChipFocusRequester)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 12.dp))
-
-                if (isHomePlatformLoading) {
-                    HomeRowLoadingPlaceholder()
-                } else if (homePlatformItems.isNotEmpty()) {
-                    val platformItemsRowState = rememberLazyListState()
                     LazyRow(
-                        state = platformItemsRowState,
                         contentPadding = PaddingValues(
                             horizontal = 16.dp,
                             vertical = if (isTv) 4.dp else 12.dp
                         ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             if (isTv && ev.type == KeyEventType.KeyDown) {
                                 when (ev.key) {
-                                    Key.DirectionUp -> {
-                                        platformsChipFocusRequester.safeRequestFocus()
-                                        true
-                                    }
+                                    Key.DirectionUp -> scrollAndFocusSection(
+                                        idxLiveTv,
+                                        liveTvFirstFocusRequester,
+                                        liveTvSeeAllFocusRequester,
+                                        directionIsDown = false
+                                    )
                                     Key.DirectionDown -> {
-                                        if (hasActiveProviderSection) {
-                                            scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
-                                        } else {
-                                            onMoveDownToBottomBar?.invoke() ?: false
+                                        when {
+                                            !isHomePlatformLoading && homePlatformItems.isNotEmpty() -> {
+                                                platformsPosterFocusRequester.safeRequestFocus()
+                                                true
+                                            }
+                                            hasActiveProviderSection -> {
+                                                scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
+                                            }
+                                            else -> onMoveDownToBottomBar?.invoke() ?: false
                                         }
                                     }
                                     else -> false
@@ -2753,47 +2698,129 @@ fun HomeShowcaseFeed(
                             }
                         }
                     ) {
-                        itemsIndexed(
-                            homePlatformItems.take(16),
-                            key = { idx, it -> "hpi_${idx}_${it.id}_${it.detailUrl}" }
-                        ) { idx, item ->
-                            val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
-                            FalconPosterCard(
-                                contentItem = item,
-                                isFavorite = isFav,
-                                onClick = { onContentItemSelected(item) },
-                                onToggleFavorite = { onToggleFavorite(item) },
-                                compact = isTv,
+                        itemsIndexed(orderedPlatforms, key = { _, it -> "hplat_${it.id}" }) { idx, platform ->
+                            val isSelected = selectedHomePlatform?.id == platform.id
+                            val shouldHoldChipRequester = isSelected || (selectedHomePlatform == null && idx == 0)
+                            HomePlatformLogoChip(
+                                platform = platform,
+                                isSelected = isSelected,
+                                onClick = { onSelectHomePlatform(platform) },
                                 modifier = Modifier
-                                    .width(if (isTv) 96.dp else 115.dp)
-                                    .stackedDeckScrollEffect(platformItemsRowState, idx)
-                                    .onFocusChanged { state ->
-                                        if (state.hasFocus) {
-                                            activeShelfItemFlow.value = item
+                                    .onPreviewKeyEvent { ev ->
+                                        if (isTv && ev.type == KeyEventType.KeyDown) {
+                                            when (ev.key) {
+                                                Key.DirectionDown -> {
+                                                    if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                                        platformsPosterFocusRequester.safeRequestFocus()
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                Key.DirectionLeft -> {
+                                                    if (idx == 0 && onMoveLeftToSideRail != null) {
+                                                        onMoveLeftToSideRail()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
                                         }
                                     }
                                     .then(
-                                        if (idx == 0) {
-                                            Modifier
-                                                .focusRequester(platformsPosterFocusRequester)
-                                                .then(
-                                                    if (onMoveLeftToSideRail != null) {
-                                                        Modifier.onPreviewKeyEvent { ev ->
-                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                onMoveLeftToSideRail()
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                )
+                                        if (shouldHoldChipRequester) {
+                                            Modifier.focusRequester(platformsChipFocusRequester)
                                         } else {
                                             Modifier
                                         }
                                     )
                             )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 12.dp))
+
+                if (isHomePlatformLoading) {
+                    HomeRowLoadingPlaceholder()
+                } else if (homePlatformItems.isNotEmpty()) {
+                    val platformItemsRowState = rememberLazyListState()
+                    @OptIn(ExperimentalFoundationApi::class)
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides parentBringIntoViewSpec
+                    ) {
+                        LazyRow(
+                            state = platformItemsRowState,
+                            contentPadding = PaddingValues(
+                                horizontal = 16.dp,
+                                vertical = if (isTv) 4.dp else 12.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (isTv && ev.type == KeyEventType.KeyDown) {
+                                    when (ev.key) {
+                                        Key.DirectionUp -> {
+                                            platformsChipFocusRequester.safeRequestFocus()
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            if (hasActiveProviderSection) {
+                                                scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
+                                            } else {
+                                                onMoveDownToBottomBar?.invoke() ?: false
+                                            }
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                        ) {
+                            itemsIndexed(
+                                homePlatformItems.take(16),
+                                key = { idx, it -> "hpi_${idx}_${it.id}_${it.detailUrl}" }
+                            ) { idx, item ->
+                                val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                                FalconPosterCard(
+                                    contentItem = item,
+                                    isFavorite = isFav,
+                                    onClick = { onContentItemSelected(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    compact = isTv,
+                                    modifier = Modifier
+                                        .width(if (isTv) 96.dp else 115.dp)
+                                        .stackedDeckScrollEffect(platformItemsRowState, idx)
+                                        .onFocusChanged { state ->
+                                            if (state.hasFocus) {
+                                                activeShelfItemFlow.value = item
+                                            }
+                                        }
+                                        .then(
+                                            if (idx == 0) {
+                                                Modifier
+                                                    .focusRequester(platformsPosterFocusRequester)
+                                                    .then(
+                                                        if (onMoveLeftToSideRail != null) {
+                                                            Modifier.onPreviewKeyEvent { ev ->
+                                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                    onMoveLeftToSideRail()
+                                                                } else {
+                                                                    false
+                                                                }
+                                                            }
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                )
+                            }
                         }
                     }
                 }
@@ -2826,75 +2853,80 @@ fun HomeShowcaseFeed(
                             .take(16)
                     }
                     val providerRowState = rememberLazyListState()
-                    LazyRow(
-                        state = providerRowState,
-                        contentPadding = PaddingValues(
-                            horizontal = 16.dp,
-                            vertical = if (isTv) 4.dp else 12.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
-                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (isTv && ev.type == KeyEventType.KeyDown) {
-                                when (ev.key) {
-                                    Key.DirectionUp -> scrollAndFocusSection(
-                                        idxPlatforms,
-                                        if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                            platformsPosterFocusRequester
-                                        } else {
-                                            platformsChipFocusRequester
-                                        },
-                                        platformsChipFocusRequester,
-                                        directionIsDown = false
-                                    )
-                                    Key.DirectionDown -> onMoveDownToBottomBar?.invoke() ?: false
-                                    else -> false
-                                }
-                            } else {
-                                false
-                            }
-                        }
+                    @OptIn(ExperimentalFoundationApi::class)
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides parentBringIntoViewSpec
                     ) {
-                        itemsIndexed(
-                            distinctProviderItems,
-                            key = { idx, it -> "hsrc_${idx}_${it.detailUrl}_${it.title}" }
-                        ) { idx, item ->
-                            val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
-                            FalconPosterCard(
-                                contentItem = item,
-                                isFavorite = isFav,
-                                onClick = { onContentItemSelected(item) },
-                                onToggleFavorite = { onToggleFavorite(item) },
-                                compact = isTv,
-                                modifier = Modifier
-                                    .width(if (isTv) 96.dp else 115.dp)
-                                    .stackedDeckScrollEffect(providerRowState, idx)
-                                    .onFocusChanged { state ->
-                                        if (state.hasFocus) {
-                                            activeShelfItemFlow.value = item
-                                        }
+                        LazyRow(
+                            state = providerRowState,
+                            contentPadding = PaddingValues(
+                                horizontal = 16.dp,
+                                vertical = if (isTv) 4.dp else 12.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (isTv && ev.type == KeyEventType.KeyDown) {
+                                    when (ev.key) {
+                                        Key.DirectionUp -> scrollAndFocusSection(
+                                            idxPlatforms,
+                                            if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                                platformsPosterFocusRequester
+                                            } else {
+                                                platformsChipFocusRequester
+                                            },
+                                            platformsChipFocusRequester,
+                                            directionIsDown = false
+                                        )
+                                        Key.DirectionDown -> onMoveDownToBottomBar?.invoke() ?: false
+                                        else -> false
                                     }
-                                    .then(
-                                        if (idx == 0) {
-                                            Modifier
-                                                .focusRequester(providerFirstFocusRequester)
-                                                .then(
-                                                    if (onMoveLeftToSideRail != null) {
-                                                        Modifier.onPreviewKeyEvent { ev ->
-                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                onMoveLeftToSideRail()
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                )
-                                        } else {
-                                            Modifier
+                                } else {
+                                    false
+                                }
+                            }
+                        ) {
+                            itemsIndexed(
+                                distinctProviderItems,
+                                key = { idx, it -> "hsrc_${idx}_${it.detailUrl}_${it.title}" }
+                            ) { idx, item ->
+                                val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                                FalconPosterCard(
+                                    contentItem = item,
+                                    isFavorite = isFav,
+                                    onClick = { onContentItemSelected(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    compact = isTv,
+                                    modifier = Modifier
+                                        .width(if (isTv) 96.dp else 115.dp)
+                                        .stackedDeckScrollEffect(providerRowState, idx)
+                                        .onFocusChanged { state ->
+                                            if (state.hasFocus) {
+                                                activeShelfItemFlow.value = item
+                                            }
                                         }
-                                    )
-                            )
+                                        .then(
+                                            if (idx == 0) {
+                                                Modifier
+                                                    .focusRequester(providerFirstFocusRequester)
+                                                    .then(
+                                                        if (onMoveLeftToSideRail != null) {
+                                                            Modifier.onPreviewKeyEvent { ev ->
+                                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                    onMoveLeftToSideRail()
+                                                                } else {
+                                                                    false
+                                                                }
+                                                            }
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                )
+                            }
                         }
                     }
                 }

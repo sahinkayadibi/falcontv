@@ -86,6 +86,7 @@ fun TvCinematicHeroArea(
     val heroAreaHeight by animateDpAsState(targetValue = targetHeight, animationSpec = tween(300), label = "hero_height")
     val previewOverviewCache = remember { mutableMapOf<String, String>() }
     val previewLogoCache = remember { mutableMapOf<String, String>() }
+    val previewAgeRatingCache = remember { mutableMapOf<String, String>() }
     val previewTmdbClient = remember { TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
 
     val pagerState = rememberPagerState(pageCount = { heroItems.size })
@@ -398,6 +399,9 @@ fun TvCinematicHeroArea(
                     var fetchedLogoUrl by remember(cacheKey) {
                         mutableStateOf(previewLogoCache[cacheKey].orEmpty())
                     }
+                    var fetchedAgeRating by remember(cacheKey) {
+                        mutableStateOf(previewAgeRatingCache[cacheKey].orEmpty())
+                    }
 
                     LaunchedEffect(cacheKey, directOverview, directLogoUrl) {
                         val needsOverview = directOverview.isBlank() && fetchedOverview.isBlank()
@@ -407,6 +411,7 @@ fun TvCinematicHeroArea(
                         val url = item.detailUrl
                         var resolvedOverview: String? = null
                         var resolvedLogo: String? = null
+                        var resolvedAgeRating: String? = null
 
                         if (url.startsWith("tmdb://movie/", ignoreCase = true)) {
                             val tmdbId = url.substringAfter("tmdb://movie/").substringBefore("?").substringBefore("/").toIntOrNull()
@@ -414,6 +419,7 @@ fun TvCinematicHeroArea(
                                 val detail = previewTmdbClient.getMovieDetails(tmdbId).getOrNull()
                                 resolvedOverview = detail?.overview
                                 resolvedLogo = detail?.bestLogoUrl
+                                resolvedAgeRating = detail?.computedAgeRating
                             }
                         } else if (url.startsWith("tmdb://tv/", ignoreCase = true)) {
                             val tmdbId = url.substringAfter("tmdb://tv/").substringBefore("?").substringBefore("/").toIntOrNull()
@@ -421,6 +427,7 @@ fun TvCinematicHeroArea(
                                 val detail = previewTmdbClient.getTvDetails(tmdbId).getOrNull()
                                 resolvedOverview = detail?.overview
                                 resolvedLogo = detail?.bestLogoUrl
+                                resolvedAgeRating = detail?.computedAgeRating
                             }
                         } else if (item.title.isNotBlank()) {
                             val firstMatch = previewTmdbClient.searchMulti(item.title).getOrNull()?.firstOrNull()
@@ -430,11 +437,13 @@ fun TvCinematicHeroArea(
                                         val detail = previewTmdbClient.getTvDetails(firstMatch.id).getOrNull()
                                         resolvedOverview = detail?.overview
                                         resolvedLogo = detail?.bestLogoUrl
+                                        resolvedAgeRating = detail?.computedAgeRating
                                     }
                                     "movie" -> {
                                         val detail = previewTmdbClient.getMovieDetails(firstMatch.id).getOrNull()
                                         resolvedOverview = detail?.overview
                                         resolvedLogo = detail?.bestLogoUrl
+                                        resolvedAgeRating = detail?.computedAgeRating
                                     }
                                 }
                             }
@@ -447,6 +456,14 @@ fun TvCinematicHeroArea(
                         if (cleanResolvedOverview.isNotBlank()) {
                             previewOverviewCache[cacheKey] = cleanResolvedOverview
                             fetchedOverview = cleanResolvedOverview
+                        }
+                        if (resolvedLogo != null && resolvedLogo.isNotBlank()) {
+                            previewLogoCache[cacheKey] = resolvedLogo
+                            fetchedLogoUrl = resolvedLogo
+                        }
+                        if (resolvedAgeRating != null && resolvedAgeRating.isNotBlank()) {
+                            previewAgeRatingCache[cacheKey] = resolvedAgeRating
+                            fetchedAgeRating = resolvedAgeRating
                         }
 
                         val cleanResolvedLogo = resolvedLogo?.trim().orEmpty()
@@ -623,16 +640,31 @@ fun TvCinematicHeroArea(
                                 ratingText
                             ).joinToString(" • ")
 
-                            if (metaInfo.isNotBlank()) {
-                                Text(
-                                    text = metaInfo,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(bottom = 6.dp)
-                                )
+                            if (metaInfo.isNotBlank() || fetchedAgeRating.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (metaInfo.isNotBlank()) {
+                                        Text(
+                                            text = metaInfo,
+                                            color = Color.White.copy(alpha = 0.88f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(bottom = 6.dp)
+                                        )
+                                    }
+                                    if (fetchedAgeRating.isNotBlank()) {
+                                        val ageSign = com.example.falcontv.data.model.SmartSign.parseAgeRating(fetchedAgeRating)
+                                        if (ageSign != null) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            SmartSignBadgesRow(
+                                                signs = listOf(ageSign),
+                                                compact = true,
+                                                modifier = Modifier.padding(bottom = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             if (displayOverview.isNotBlank()) {

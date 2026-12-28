@@ -4568,6 +4568,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var logoUrl: String? = null
                 var tmdbLastAiredKey: String? = null
                 var resolvedPlatformInfo: PlatformLogoInfo? = null
+                var ageRating = ""
+                var smartSigns = emptyList<com.example.falcontv.data.model.SmartSign>()
 
                 var tmdbRecs = emptyList<ContentItem>()
 
@@ -4621,6 +4623,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (tv.releaseYear.isNotBlank()) year = tv.releaseYear
                             rating = String.format(Locale.US, "%.1f", tv.voteAverage)
                             if (!tv.genres.isNullOrEmpty()) genres = tv.genres.map { it.name }
+                            ageRating = tv.computedAgeRating
+                            smartSigns = tv.getComputedSmartSigns()
                             castList = tv.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
@@ -4654,6 +4658,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             rating = String.format(Locale.US, "%.1f", m.voteAverage)
                             duration = m.formattedDuration
                             if (!m.genres.isNullOrEmpty()) genres = m.genres.map { it.name }
+                            ageRating = m.computedAgeRating
+                            smartSigns = m.getComputedSmartSigns()
                             castList = m.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
@@ -4729,8 +4735,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cast = castList,
                     imdbRating = rating,
                     tmdbRating = "%${((rating.toDoubleOrNull() ?: 8.0) * 10).toInt()}",
-                    ageRating = "",
+                    ageRating = ageRating,
                     providerName = finalProviderName,
+                    contentWarnings = smartSigns,
                     genres = genres,
                     trailerUrl = trailerUrl,
                     logoUrl = logoUrl,

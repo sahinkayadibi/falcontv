@@ -303,7 +303,9 @@ data class TmdbMovieDetail(
     @SerializedName("videos") val videos: TmdbVideos? = null,
     @SerializedName("images") val images: TmdbImages? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
-    @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null
+    @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null,
+    @SerializedName("release_dates") val releaseDates: TmdbReleaseDatesResponse? = null,
+    @SerializedName("adult") val adult: Boolean? = false
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -325,6 +327,12 @@ data class TmdbMovieDetail(
 
     val resolvedPlatformLogo: PlatformLogoInfo?
         get() = resolveMoviePlatformLogo(watchProviders)
+
+    val computedAgeRating: String
+        get() = extractAgeRatingFromMovie(releaseDates)
+
+    fun getComputedSmartSigns(): List<com.example.falcontv.data.model.SmartSign> =
+        generateContentAdvisories(computedAgeRating, genres?.map { it.name }, adult)
 }
 
 data class TmdbTvDetail(
@@ -346,7 +354,9 @@ data class TmdbTvDetail(
     @SerializedName("original_language") val originalLanguage: String? = null,
     @SerializedName("last_episode_to_air") val lastEpisodeToAir: TmdbLastEpisodeToAir? = null,
     @SerializedName("networks") val networks: List<TmdbNetwork>? = null,
-    @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null
+    @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null,
+    @SerializedName("content_ratings") val contentRatings: TmdbContentRatingsResponse? = null,
+    @SerializedName("adult") val adult: Boolean? = false
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -365,6 +375,12 @@ data class TmdbTvDetail(
 
     val resolvedPlatformLogo: PlatformLogoInfo?
         get() = resolveTvPlatformLogo(networks, watchProviders)
+
+    val computedAgeRating: String
+        get() = extractAgeRatingFromTv(contentRatings)
+
+    fun getComputedSmartSigns(): List<com.example.falcontv.data.model.SmartSign> =
+        generateContentAdvisories(computedAgeRating, genres?.map { it.name }, adult)
 }
 
 data class TmdbLastEpisodeToAir(
@@ -486,4 +502,80 @@ fun TmdbTvShow.toContentItem(): ContentItem = ContentItem(
     overview = overview?.trim()?.takeIf { it.isNotBlank() }
 )
 
+data class TmdbReleaseDatesResponse(
+    @SerializedName("results") val results: List<TmdbReleaseDateResult>
+)
 
+data class TmdbReleaseDateResult(
+    @SerializedName("iso_3166_1") val countryCode: String,
+    @SerializedName("release_dates") val releaseDates: List<TmdbReleaseDateInfo>
+)
+
+data class TmdbReleaseDateInfo(
+    @SerializedName("certification") val certification: String
+)
+
+data class TmdbContentRatingsResponse(
+    @SerializedName("results") val results: List<TmdbContentRatingResult>
+)
+
+data class TmdbContentRatingResult(
+    @SerializedName("iso_3166_1") val countryCode: String,
+    @SerializedName("rating") val rating: String
+)
+
+fun mapToTurkishAgeRating(certification: String): String {
+    val clean = certification.trim().uppercase()
+    return when {
+        clean in listOf("GENEL", "G", "TV-G", "TV-Y", "U", "0") -> "Genel"
+        clean in listOf("7+", "PG", "TV-PG", "TV-Y7", "6") -> "7+"
+        clean in listOf("13+", "PG-13", "TV-14", "12", "12A") -> "13+"
+        clean in listOf("16+", "15", "16") -> "16+"
+        clean in listOf("18+", "R", "NC-17", "TV-MA", "18") -> "18+"
+        else -> ""
+    }
+}
+
+fun generateContentAdvisories(ageRatingStr: String, genres: List<String>?, adult: Boolean?): List<com.example.falcontv.data.model.SmartSign> {
+    val advisories = mutableListOf<com.example.falcontv.data.model.SmartSign>()
+    val hasAdultFlag = adult == true || ageRatingStr == "18+"
+    val isViolenceGenre = genres?.any { it.equals("Korku", true) || it.equals("Savaş", true) || it.equals("Aksiyon", true) || it.equals("Horror", true) || it.equals("War", true) || it.equals("Action", true) } == true
+    val isNegativeGenre = genres?.any { it.equals("Suç", true) || it.equals("Gerilim", true) || it.equals("Dram", true) || it.equals("Crime", true) || it.equals("Thriller", true) || it.equals("Drama", true) } == true
+    val isRomanceDrama = genres?.any { it.equals("Romantik", true) || it.equals("Romance", true) || it.equals("Dram", true) || it.equals("Drama", true) } == true
+
+    if (isViolenceGenre && (ageRatingStr == "13+" || ageRatingStr == "16+" || ageRatingStr == "18+")) {
+        advisories.add(com.example.falcontv.data.model.SmartSign.VIOLENCE_FEAR)
+    }
+    if (isNegativeGenre && (ageRatingStr == "16+" || ageRatingStr == "18+")) {
+        advisories.add(com.example.falcontv.data.model.SmartSign.NEGATIVE_EXAMPLE)
+    }
+    if (hasAdultFlag && isRomanceDrama) {
+        advisories.add(com.example.falcontv.data.model.SmartSign.SEXUAL_CONTENT)
+    }
+    return advisories.distinct()
+}
+
+fun extractAgeRatingFromMovie(releaseDates: TmdbReleaseDatesResponse?): String {
+    val results = releaseDates?.results ?: return ""
+    val targetCountries = listOf("TR", "US", "GB", "DE")
+    for (country in targetCountries) {
+        val certs = results.firstOrNull { it.countryCode.equals(country, true) }?.releaseDates
+        val cert = certs?.firstOrNull { it.certification.isNotBlank() }?.certification
+        if (!cert.isNullOrBlank()) {
+            return mapToTurkishAgeRating(cert)
+        }
+    }
+    return ""
+}
+
+fun extractAgeRatingFromTv(contentRatings: TmdbContentRatingsResponse?): String {
+    val results = contentRatings?.results ?: return ""
+    val targetCountries = listOf("TR", "US", "GB", "DE")
+    for (country in targetCountries) {
+        val cert = results.firstOrNull { it.countryCode.equals(country, true) }?.rating
+        if (!cert.isNullOrBlank()) {
+            return mapToTurkishAgeRating(cert)
+        }
+    }
+    return ""
+}

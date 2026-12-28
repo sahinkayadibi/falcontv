@@ -50,11 +50,11 @@ class TmdbClient(private val apiKey: String) {
     }
 
     suspend fun getMovieDetails(movieId: Int): Result<TmdbMovieDetail> = withContext(Dispatchers.IO) {
-        fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers&include_video_language=tr,en,null&include_image_language=tr,en,null")
+        fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers,release_dates&include_video_language=tr,en,null&include_image_language=tr,en,null")
     }
 
     suspend fun getTvDetails(tvId: Int): Result<TmdbTvDetail> = withContext(Dispatchers.IO) {
-        fetchData<TmdbTvDetail>("$baseUrl/tv/$tvId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers&include_video_language=tr,en,null&include_image_language=tr,en,null")
+        fetchData<TmdbTvDetail>("$baseUrl/tv/$tvId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers,content_ratings&include_video_language=tr,en,null&include_image_language=tr,en,null")
     }
 
     suspend fun getMovieVideos(movieId: Int): Result<TmdbVideos> = withContext(Dispatchers.IO) {
