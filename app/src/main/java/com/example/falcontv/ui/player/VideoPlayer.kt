@@ -1146,7 +1146,7 @@ fun VideoPlayerScreen(
         if (!hasShownSmartSignsForMediaKey && hasReachedReady && isPlaying && currentSmartSigns.isNotEmpty()) {
             hasShownSmartSignsForMediaKey = true
             showSmartSignsOverlay = true
-            delay(5000L)
+            delay(7000L)
             showSmartSignsOverlay = false
         }
     }
@@ -3822,15 +3822,10 @@ fun VideoPlayerScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    val titleEndPadding = when {
-                        isTv -> 0.dp
-                        topRightQualityBadgeText != null -> 146.dp
-                        else -> 50.dp
-                    }
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = titleEndPadding)
+                            .padding(end = if (isTv) 0.dp else 12.dp)
                     ) {
                         Text(
                             text = mediaItem.title,
@@ -3840,59 +3835,6 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                    if (!isLiveTv) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xCC8B5CF6),
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
-                                .clickable {
-                                    controlsInteractionNonce++
-                                    isXRayPanelOpen = true
-                                    expandedActorId = -1
-                                    activeExoPlayer?.pause()
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Person,
-                                    contentDescription = "Oyuncular (X-Ray)",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Oyuncular (X-Ray)",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                    if (!isTv) {
-                        IconButton(
-                            onClick = {
-                                isLandscape = !isLandscape
-                                activity?.requestedOrientation = if (isLandscape) {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                }
-                            },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ScreenRotation,
-                                contentDescription = if (isLandscape) "Dikey Konuma Geç" else "Yatay Konuma Geç",
-                                tint = Color.White
-                            )
-                        }
                     }
                 }
 
@@ -4723,7 +4665,7 @@ fun VideoPlayerScreen(
 
         // Initial Playback Smart Signs Overlay (shown for ~5s on initial video play start)
         AnimatedVisibility(
-            visible = showSmartSignsOverlay && currentSmartSigns.isNotEmpty() && !isXRayPanelOpen,
+            visible = showSmartSignsOverlay && currentSmartSigns.isNotEmpty() && !isXRayPanelOpen && !areControlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -4761,14 +4703,13 @@ fun VideoPlayerScreen(
         }
 
         // Top-right cluster:
-        // - Left: Cast / Screen Share icon (Icons.Rounded.Cast) — visible ONLY on phone/tablet, hidden on TV.
-        // - Right: Video Quality Badge (e.g., 1080p FHD).
+        // Grouping Cast, Oyuncular (X-Ray), Quality Badge, and Screen Rotation.
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
-                .padding(top = 6.dp, end = if (areControlsVisible && !isTv) 54.dp else 14.dp),
+                .padding(top = 6.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -4799,6 +4740,51 @@ fun VideoPlayerScreen(
                                 contentDescription = "TV'ye Yayınla",
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isLiveTv) {
+                // Oyuncular (X-Ray)
+                AnimatedVisibility(
+                    visible = errorMessage == null && !isFillLoadingVisible && !isXRayPanelOpen && (areControlsVisible || (!isPlaying && !isTv)),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xCC8B5CF6),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier
+                            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+                            .clickable {
+                                controlsInteractionNonce++
+                                isXRayPanelOpen = true
+                                expandedActorId = -1
+                                activeExoPlayer?.pause()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = "Oyuncular (X-Ray)",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Oyuncular",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -4862,6 +4848,44 @@ fun VideoPlayerScreen(
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
+                    }
+                }
+            }
+
+            if (!isTv) {
+                // Ekran Döndürme
+                AnimatedVisibility(
+                    visible = areControlsVisible && !isXRayPanelOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xCC12141C),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier.clickable {
+                            isLandscape = !isLandscape
+                            activity?.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            }
+                        }
+                    ) {
+                        Box(
+                            modifier = Modifier.size(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ScreenRotation,
+                                contentDescription = if (isLandscape) "Dikey Konuma Geç" else "Yatay Konuma Geç",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

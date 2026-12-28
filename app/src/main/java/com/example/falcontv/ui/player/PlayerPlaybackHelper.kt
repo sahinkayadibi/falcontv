@@ -197,7 +197,7 @@ object PlayerPlaybackHelper {
     }
 
     /**
-     * İzlenen bölümün bitmesine son 40 saniye (veya sürenin son %3'ü) kaldığında
+     * İzlenen bölümün bitmesine son 12 saniye kaldığında
      * sonraki bölüm geri sayım kartının gösterilip gösterilmeyeceğini belirler.
      */
     fun shouldShowAutoNextCountdown(
@@ -211,14 +211,7 @@ object PlayerPlaybackHelper {
         if (!isSeries || !hasNextEpisode || !hasReachedReady || isDismissedForEpisode) return false
         if (totalDurationMs < 20_000L || currentPositionMs <= 0L) return false
         val remainingMs = (totalDurationMs - currentPositionMs).coerceAtLeast(0L)
-        if (remainingMs <= 0L) return false
-        val threePercentMs = (totalDurationMs * 0.03).toLong()
-        val triggerWindowMs = if (totalDurationMs >= 60_000L) {
-            maxOf(40_000L, threePercentMs)
-        } else {
-            minOf(40_000L, maxOf(threePercentMs, (totalDurationMs * 0.20).toLong()))
-        }
-        return remainingMs <= triggerWindowMs
+        return remainingMs in 1L..12_000L
     }
 
     private fun normalizeEpisodeOrderAscending(episodes: List<Episode>): List<Episode> {
