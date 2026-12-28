@@ -14,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +97,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -166,7 +174,11 @@ fun ContentDetailScreen(
     val focusManager = LocalFocusManager.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     val isHorizontalLayout = isTv || isLandscape
+    val coroutineScope = rememberCoroutineScope()
     val primaryPlayFocusRequester = remember { FocusRequester() }
+    val activeTabFocusRequester = remember { FocusRequester() }
+    val franchiseFocusRequester = remember { FocusRequester() }
+    val productionDetailsFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
@@ -234,6 +246,142 @@ fun ContentDetailScreen(
     val displayCast = detail.cast
     val displaySimilarItems = detail.similarItems
     val displayCollection = detail.collection?.takeIf { !isSeries && it.items.size > 1 }
+    val tabBarItemIndex = if (isHorizontalLayout) 1 else 3
+    val franchiseItemKey = displayCollection?.let { "franchise_collection_${it.id}" }
+    val franchiseItemIndex = tabBarItemIndex + 1
+    val productionDetailsItemIndex = if (displayCollection != null && activeTab == "Detaylar") {
+        tabBarItemIndex + 2
+    } else {
+        tabBarItemIndex + 1
+    }
+
+    val moveUpToActiveTab: () -> Boolean = {
+        val topPaddingPx = with(density) { 16.dp.toPx() }.toInt()
+        if (activeTabFocusRequester.safeRequestFocus()) {
+            val visibleTabBar = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.key == "section_tab_bar" }
+            if (visibleTabBar != null && visibleTabBar.offset < 0) {
+                coroutineScope.launch {
+                    listState.animateScrollToItem(
+                        index = visibleTabBar.index,
+                        scrollOffset = -topPaddingPx
+                    )
+                }
+            }
+            true
+        } else {
+            coroutineScope.launch {
+                listState.animateScrollToItem(
+                    index = tabBarItemIndex,
+                    scrollOffset = -topPaddingPx
+                )
+                repeat(6) { attempt ->
+                    delay(if (attempt == 0) 32L else 40L)
+                    if (activeTabFocusRequester.safeRequestFocus()) {
+                        return@launch
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    val moveUpToFranchiseCollection: () -> Boolean = {
+        val topPaddingPx = with(density) { 16.dp.toPx() }.toInt()
+        if (franchiseFocusRequester.safeRequestFocus()) {
+            val visibleFranchise = franchiseItemKey?.let { key ->
+                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+            }
+            if (visibleFranchise != null && visibleFranchise.offset < 0) {
+                coroutineScope.launch {
+                    listState.animateScrollToItem(
+                        index = visibleFranchise.index,
+                        scrollOffset = -topPaddingPx
+                    )
+                }
+            }
+            true
+        } else {
+            coroutineScope.launch {
+                listState.animateScrollToItem(
+                    index = franchiseItemIndex,
+                    scrollOffset = -topPaddingPx
+                )
+                repeat(6) { attempt ->
+                    delay(if (attempt == 0) 32L else 40L)
+                    if (franchiseFocusRequester.safeRequestFocus()) {
+                        return@launch
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    val moveDownToProductionDetails: () -> Boolean = {
+        val topPaddingPx = with(density) { 24.dp.toPx() }.toInt()
+        if (productionDetailsFocusRequester.safeRequestFocus()) {
+            val visibleDetails = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.key == "production_details_section" }
+            if (visibleDetails != null) {
+                val viewportEnd = listState.layoutInfo.viewportEndOffset
+                if (visibleDetails.offset + visibleDetails.size > viewportEnd) {
+                    coroutineScope.launch {
+                        listState.animateScrollToItem(
+                            index = visibleDetails.index,
+                            scrollOffset = -topPaddingPx
+                        )
+                    }
+                }
+            }
+            true
+        } else {
+            coroutineScope.launch {
+                val totalItems = listState.layoutInfo.totalItemsCount
+                val targetIndex = if (totalItems > 0) {
+                    productionDetailsItemIndex.coerceIn(0, totalItems - 1)
+                } else {
+                    productionDetailsItemIndex
+                }
+                listState.animateScrollToItem(
+                    index = targetIndex,
+                    scrollOffset = -topPaddingPx
+                )
+                repeat(6) { attempt ->
+                    delay(if (attempt == 0) 32L else 40L)
+                    if (productionDetailsFocusRequester.safeRequestFocus()) {
+                        return@launch
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    val moveDownFromDetaylarTab: () -> Boolean = {
+        if (displayCollection != null) {
+            if (franchiseFocusRequester.safeRequestFocus()) {
+                true
+            } else {
+                coroutineScope.launch {
+                    val topPaddingPx = with(density) { 16.dp.toPx() }.toInt()
+                    listState.animateScrollToItem(
+                        index = franchiseItemIndex,
+                        scrollOffset = -topPaddingPx
+                    )
+                    repeat(6) { attempt ->
+                        delay(if (attempt == 0) 32L else 40L)
+                        if (franchiseFocusRequester.safeRequestFocus()) {
+                            return@launch
+                        }
+                    }
+                }
+                true
+            }
+        } else {
+            moveDownToProductionDetails()
+        }
+    }
     val episodesBySeason = remember(detail.episodes) {
         val seasonPattern = Regex("""(?:s|sezon\s*)(\d+)""", RegexOption.IGNORE_CASE)
         detail.episodes.groupBy { episode ->
@@ -677,7 +825,7 @@ fun ContentDetailScreen(
                     }
                 }
                 
-                item {
+                item(key = "section_tab_bar") {
                     Column(modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp).focusGroup()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(24.dp)
@@ -687,8 +835,27 @@ fun ContentDetailScreen(
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .clickable { activeTab = tab }
+                                        .then(
+                                            if (isSelected) Modifier.focusRequester(activeTabFocusRequester)
+                                            else Modifier
+                                        )
+                                        .then(
+                                            if (isTv && activeTab == "Detaylar") {
+                                                Modifier.onPreviewKeyEvent { keyEvent ->
+                                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                                        keyEvent.key == Key.DirectionDown
+                                                    ) {
+                                                        moveDownFromDetaylarTab()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .tvFocusHighlight(shape = RoundedCornerShape(4.dp), scaleOnFocus = 1.05f)
+                                        .clickable { activeTab = tab }
                                         .padding(vertical = 8.dp, horizontal = 4.dp)
                                 ) {
                                     Text(
@@ -1319,7 +1486,7 @@ fun ContentDetailScreen(
             }
 
             // 4. NUVIO-ONE STYLE INTERACTIVE SECTION TAB BAR
-            item {
+            item(key = "section_tab_bar") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1336,6 +1503,10 @@ fun ContentDetailScreen(
                             color = if (isSelected) Color(0xFF8B5CF6) else ambientButtonColor,
                             border = if (isSelected) null else BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier
+                                .then(
+                                    if (isSelected) Modifier.focusRequester(activeTabFocusRequester)
+                                    else Modifier
+                                )
                                 .focusProperties {
                                     if (isFirst) left = FocusRequester.Cancel
                                     if (isLast) right = FocusRequester.Cancel
@@ -1971,6 +2142,9 @@ fun ContentDetailScreen(
                         accentColor = themeAccentColor,
                         cardColor = ambientCardColor,
                         borderColor = ambientBorderColor,
+                        sectionFocusRequester = franchiseFocusRequester,
+                        onMoveUp = if (isTv) moveUpToActiveTab else null,
+                        onMoveDown = if (isTv && activeTab == "Detaylar") moveDownToProductionDetails else null,
                         onSelectMovie = { movie -> onSelectSimilarContent?.invoke(movie) }
                     )
                 }
@@ -2083,7 +2257,31 @@ fun ContentDetailScreen(
 
             // 9. DİZİ / FİLM DETAYLARI TABLOSU (META DETAILS TABLE)
             if (activeTab == "Detaylar" || (isSeries && activeTab == "Bölümler")) {
-                item {
+                item(key = "production_details_section") {
+                    val detailRows = remember(detail) {
+                        listOf(
+                            "Yayın Durumu" to detail.status,
+                            "Yayın Yılı" to detail.year,
+                            "Süre" to detail.duration,
+                            "Yönetmen" to detail.director,
+                            "Menşe Ülke" to detail.country,
+                            "Platform" to "Falcon TV VIP"
+                        )
+                    }
+                    val moveUpFromProductionDetails: (() -> Boolean)? = if (isTv && activeTab == "Detaylar") {
+                        {
+                            if (displayCollection != null) {
+                                moveUpToFranchiseCollection()
+                            } else {
+                                moveUpToActiveTab()
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    val scrollStepPx = with(density) { 96.dp.toPx() }
+                    val topOffsetPx = with(density) { 24.dp.toPx() }.toInt()
+
                     Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp)) {
                         Text(
                             text = "Yapım Detayları",
@@ -2099,18 +2297,63 @@ fun ContentDetailScreen(
                             border = BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                                DetailTableRow(label = "Yayın Durumu", value = detail.status)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Yayın Yılı", value = detail.year)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Süre", value = detail.duration)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Yönetmen", value = detail.director)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Menşe Ülke", value = detail.country)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Platform", value = "Falcon TV VIP")
+                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                detailRows.forEachIndexed { rowIndex, (label, value) ->
+                                    val isFirstRow = rowIndex == 0
+                                    val isLastRow = rowIndex == detailRows.lastIndex
+                                    DetailTableRow(
+                                        label = label,
+                                        value = value,
+                                        isTv = isTv,
+                                        accentColor = themeAccentColor,
+                                        rowFocusRequester = if (isFirstRow) productionDetailsFocusRequester else null,
+                                        isLastRow = isLastRow,
+                                        onFocused = if (isTv) {
+                                            {
+                                                val visibleDetails = listState.layoutInfo.visibleItemsInfo
+                                                    .firstOrNull { it.key == "production_details_section" }
+                                                if (isFirstRow && visibleDetails != null) {
+                                                    val viewportEnd = listState.layoutInfo.viewportEndOffset
+                                                    if (visibleDetails.offset < 0 ||
+                                                        visibleDetails.offset + visibleDetails.size > viewportEnd
+                                                    ) {
+                                                        coroutineScope.launch {
+                                                            listState.animateScrollToItem(
+                                                                index = visibleDetails.index,
+                                                                scrollOffset = -topOffsetPx
+                                                            )
+                                                        }
+                                                    }
+                                                } else if (isLastRow && listState.canScrollForward) {
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollBy(scrollStepPx)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onMoveUp = if (isFirstRow) moveUpFromProductionDetails else null,
+                                        onMoveDownAtEnd = if (isTv && isLastRow) {
+                                            {
+                                                if (listState.canScrollForward) {
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollBy(scrollStepPx)
+                                                    }
+                                                }
+                                                true
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                    if (!isLastRow) {
+                                        HorizontalDivider(
+                                            color = ambientBorderColor.copy(alpha = 0.45f),
+                                            modifier = Modifier.padding(horizontal = 8.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -2593,15 +2836,90 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-fun DetailTableRow(label: String, value: String) {
+fun DetailTableRow(
+    label: String,
+    value: String,
+    isTv: Boolean = false,
+    accentColor: Color = Color(0xFF8B5CF6),
+    rowFocusRequester: FocusRequester? = null,
+    isLastRow: Boolean = false,
+    onFocused: (() -> Unit)? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    onMoveDownAtEnd: (() -> Boolean)? = null
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val rowShape = RoundedCornerShape(10.dp)
+    val focusedBg by animateColorAsState(
+        targetValue = if (isTv && isFocused) accentColor.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "detail_table_row_bg"
+    )
+    val focusedBorder by animateColorAsState(
+        targetValue = if (isTv && isFocused) accentColor.copy(alpha = 0.85f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "detail_table_row_border"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+            .then(if (isTv && rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
+            .then(
+                if (isTv) {
+                    Modifier
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (keyEvent.key) {
+                                Key.DirectionUp -> onMoveUp?.invoke() ?: false
+                                Key.DirectionDown -> onMoveDownAtEnd?.invoke() ?: false
+                                else -> false
+                            }
+                        }
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = FocusRequester.Cancel
+                            if (isLastRow) {
+                                down = FocusRequester.Cancel
+                            }
+                        }
+                        .onFocusChanged { state ->
+                            isFocused = state.isFocused
+                            if (state.isFocused) {
+                                onFocused?.invoke()
+                            }
+                        }
+                        .clip(rowShape)
+                        .background(focusedBg, rowShape)
+                        .then(
+                            if (isFocused) {
+                                Modifier.border(BorderStroke(1.5.dp, focusedBorder), rowShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .focusable()
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = Color(0xFFB0B0B0), fontSize = 14.sp)
-        Text(value, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+        Text(
+            text = label,
+            color = if (isTv && isFocused) Color(0xFFDDD6FE) else Color(0xFFB0B0B0),
+            fontSize = 14.sp,
+            modifier = Modifier.padding(end = 16.dp)
+        )
+        Text(
+            text = value.ifBlank { "-" },
+            color = Color.White,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f, fill = false)
+        )
     }
 }
 
@@ -3148,6 +3466,9 @@ private fun FranchiseCollectionSection(
     accentColor: Color,
     cardColor: Color,
     borderColor: Color,
+    sectionFocusRequester: FocusRequester? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    onMoveDown: (() -> Boolean)? = null,
     onSelectMovie: (ContentItem) -> Unit
 ) {
     val sectionTitle = remember(collection.name) {
@@ -3163,8 +3484,24 @@ private fun FranchiseCollectionSection(
         }
     }
     val rowState = rememberLazyListState()
+    var lastFocusedIndex by remember(collection.id) {
+        mutableIntStateOf(currentIndex.takeIf { it >= 0 } ?: 0)
+    }
+    val focusTargetIndex by remember(collection.id, collection.items.size) {
+        derivedStateOf {
+            val maxIdx = collection.items.lastIndex.coerceAtLeast(0)
+            val clamped = lastFocusedIndex.coerceIn(0, maxIdx)
+            val visibleItems = rowState.layoutInfo.visibleItemsInfo
+            when {
+                visibleItems.isEmpty() -> clamped
+                visibleItems.any { it.index == clamped } -> clamped
+                else -> visibleItems.first().index.coerceIn(0, maxIdx)
+            }
+        }
+    }
 
     LaunchedEffect(collection.id, currentIndex) {
+        lastFocusedIndex = currentIndex.takeIf { it >= 0 } ?: 0
         if (currentIndex > 1) {
             runCatching { rowState.scrollToItem((currentIndex - 1).coerceAtLeast(0)) }
         } else {
@@ -3210,9 +3547,7 @@ private fun FranchiseCollectionSection(
             state = rowState,
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusGroup()
+            modifier = Modifier.fillMaxWidth()
         ) {
             itemsIndexed(
                 collection.items,
@@ -3225,6 +3560,32 @@ private fun FranchiseCollectionSection(
                 Card(
                     modifier = Modifier
                         .width(cardWidth)
+                        .then(
+                            if (sectionFocusRequester != null && index == focusTargetIndex) {
+                                Modifier.focusRequester(sectionFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(
+                            if (isTv && (onMoveUp != null || onMoveDown != null)) {
+                                Modifier.onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (keyEvent.key) {
+                                        Key.DirectionUp -> onMoveUp?.invoke() ?: false
+                                        Key.DirectionDown -> onMoveDown?.invoke() ?: false
+                                        else -> false
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                lastFocusedIndex = index
+                            }
+                        }
                         .focusProperties {
                             if (isFirst) left = FocusRequester.Cancel
                             if (isLast) right = FocusRequester.Cancel
