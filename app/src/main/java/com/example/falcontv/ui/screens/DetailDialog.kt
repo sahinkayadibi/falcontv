@@ -536,7 +536,7 @@ fun ContentDetailScreen(
                                     allSmartSigns.addAll(detail.contentWarnings)
                                     if (allSmartSigns.isNotEmpty()) {
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        SmartSignBadgesRow(signs = allSmartSigns, compact = true)
+                                        SmartSignsRow(signs = allSmartSigns, showLabels = true)
                                     }
                                 }
 
@@ -892,7 +892,7 @@ fun ContentDetailScreen(
                             val smartSigns = detail.getSmartSigns()
                             if (smartSigns.isNotEmpty()) {
                                 item(key = "smart_signs") {
-                                    SmartSignBadgesRow(signs = smartSigns)
+                                    SmartSignsRow(signs = smartSigns, showLabels = true)
                                 }
                             } else if (detail.ageRating.isNotBlank()) {
                                 item(key = "age_rating") {
