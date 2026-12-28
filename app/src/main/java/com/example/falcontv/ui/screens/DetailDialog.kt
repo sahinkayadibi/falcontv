@@ -154,7 +154,6 @@ fun ContentDetailScreen(
     onDownload: () -> Boolean = { false },
     isHidden: Boolean = false,
     onToggleHidden: () -> Boolean = { false },
-    onPlayTrailerInApp: (String) -> Unit = {},
     isExtractingStream: Boolean = false,
     streamExtractError: String? = null,
     onClearStreamError: () -> Unit = {}
@@ -218,7 +217,7 @@ fun ContentDetailScreen(
     val openTrailer: () -> Unit = {
         val id = youtubeId?.trim().orEmpty()
         if (id.isNotBlank()) {
-            onPlayTrailerInApp(id)
+            openYouTubeVideoDirectly(context, id)
         } else {
             // TMDB'den fragman ID'si gelmediyse doğrudan YouTube uygulamasında resmi fragmanı ara
             openYouTubeSearchDirectly(
@@ -2939,10 +2938,10 @@ private fun buildDetailTechnicalBadges(
 private val DetailCinematicDarkBase = Color(0xFF0B0B0F)
 
 private val YOUTUBE_DIRECT_PACKAGES = listOf(
-    "com.google.android.youtube.tv",
-    "com.amazon.firetv.youtube",
     "com.liskovsoft.smarttubetv.beta",
     "com.liskovsoft.smarttubetv",
+    "com.google.android.youtube.tv",
+    "com.amazon.firetv.youtube",
     "com.google.android.youtube"
 )
 

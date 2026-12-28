@@ -104,10 +104,10 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
 import com.example.falcontv.data.update.UpdateNotificationHelper
 import com.example.falcontv.ui.player.PlayerNetworkPool
-import com.example.falcontv.ui.player.TrailerStreamResult
+
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.player.WebPlayerScreen
-import com.example.falcontv.ui.player.YouTubeTrailerExtractor
+
 import com.example.falcontv.ui.screens.AccountSheet
 import com.example.falcontv.ui.screens.AppSettingsSheet
 import com.example.falcontv.ui.screens.AppUpdateDialog
@@ -123,7 +123,7 @@ import com.example.falcontv.ui.screens.SourceDialog
 import com.example.falcontv.ui.screens.extractYouTubeId
 import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
 import com.example.falcontv.ui.screens.isTelevisionDevice
-import com.example.falcontv.ui.screens.openYouTubeVideoDirectly
+
 import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvFocusHighlight
 import com.example.falcontv.ui.screens.tvSafeOverscanPadding
@@ -246,7 +246,7 @@ fun FalconTvApp(
     val lastCastReceivedNotice by viewModel.lastCastReceivedNotice.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
-    var activeTrailerYoutubeId by rememberSaveable { mutableStateOf<String?>(null) }
+
     var showSplashOverlay by rememberSaveable {
         mutableStateOf(viewModel.appSettings.value.showSplashAnimation)
     }
@@ -365,15 +365,12 @@ fun FalconTvApp(
     val isExtracting = isExtractingStream || sniffingPageUrl != null || cloudflareUrlToResolve != null
 
     LaunchedEffect(currentPlaying, playingWebPage) {
-        if ((currentPlaying != null || playingWebPage != null) && activeTrailerYoutubeId != null) {
-            activeTrailerYoutubeId = null
-        }
     }
 
     // Kullanıcının Ayarlar -> Ekran Yönü tercihini (Dikey / Yatay / Otomatik) gerçek zamanlı uygula
     // Oynatıcı açıkken ekran yönü kontrolünü VideoPlayerScreen / WebPlayerScreen yönetir.
     // TV ve Fire TV Stick cihazlarda ekran yönü hiçbir zaman dikeye (PORTRAIT) zorlanmaz.
-    val isPlayerOpen = currentPlaying != null || playingWebPage != null || activeTrailerYoutubeId != null
+    val isPlayerOpen = currentPlaying != null || playingWebPage != null
     LaunchedEffect(appSettings.orientationMode, isPlayerOpen, isTvDevice) {
         if (isPlayerOpen) return@LaunchedEffect
         val hostActivity = context as? Activity ?: return@LaunchedEffect
@@ -394,7 +391,7 @@ fun FalconTvApp(
     // BackHandler for Exit Confirmation on Main Screen
     val isOverlayActive = currentPlaying != null ||
             playingWebPage != null ||
-            activeTrailerYoutubeId != null ||
+
             selectedContentDetail != null ||
             isLoadingDetail ||
             isProviderManagerVisible ||
@@ -665,7 +662,7 @@ fun FalconTvApp(
 
         // Detail & Episode Full Screen
         if (selectedContentDetail != null) {
-            BackHandler(enabled = activeTrailerYoutubeId == null) {
+            BackHandler(enabled = true) {
                 viewModel.dismissContentDetail()
             }
             val selectedDetailKey = WatchProgressHelper.extractContentKey(selectedContentDetailUrl)
@@ -714,11 +711,7 @@ fun FalconTvApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .focusProperties {
-                        if (activeTrailerYoutubeId != null) {
-                            canFocus = false
-                        }
-                    }
+
             ) {
                 ContentDetailScreen(
                     detail = filteredDetail,
@@ -736,9 +729,7 @@ fun FalconTvApp(
                     onDownload = { viewModel.downloadSelectedContent() },
                     isHidden = isDetailHidden,
                     onToggleHidden = { viewModel.toggleSelectedContentHidden() },
-                    onPlayTrailerInApp = { youtubeId ->
-                        activeTrailerYoutubeId = youtubeId
-                    },
+
                     isExtractingStream = isExtractingStream || sniffingPageUrl != null,
                     streamExtractError = streamExtractError,
                     onClearStreamError = { viewModel.clearStreamError() }
@@ -1018,18 +1009,7 @@ fun FalconTvApp(
         }
     }
 
-                    activeTrailerYoutubeId?.let { trailerYoutubeId ->
-                        FullScreenTrailerOverlay(
-                            youtubeId = trailerYoutubeId,
-                            isTv = isTvDevice,
-                            onOpenInYouTube = {
-                                openYouTubeVideoDirectly(context, trailerYoutubeId)
-                            },
-                            onClose = {
-                                activeTrailerYoutubeId = null
-                            }
-                        )
-                    }
+
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showSplashOverlay,
@@ -1047,497 +1027,3 @@ fun FalconTvApp(
     }
 }
 
-private const val TRAILER_PLAYER_USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun FullScreenTrailerOverlay(
-    youtubeId: String,
-    isTv: Boolean,
-    onOpenInYouTube: () -> Unit,
-    onClose: () -> Unit
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val cleanId = remember(youtubeId) {
-        extractYouTubeId(youtubeId) ?: youtubeId.trim()
-    }
-
-    val playerFocusRequester = remember { FocusRequester() }
-    val openYouTubeFocusRequester = remember { FocusRequester() }
-    var isOpenYouTubeFocused by remember { mutableStateOf(false) }
-
-    var isLoading by remember(cleanId) { mutableStateOf(true) }
-    var isBuffering by remember(cleanId) { mutableStateOf(false) }
-    var isPlaying by remember(cleanId) { mutableStateOf(false) }
-    var errorMessage by remember(cleanId) { mutableStateOf<String?>(null) }
-    var streamResult by remember(cleanId) { mutableStateOf<TrailerStreamResult?>(null) }
-    var hudFeedbackText by remember(cleanId) { mutableStateOf<String?>(null) }
-    var hudFeedbackToken by remember(cleanId) { mutableIntStateOf(0) }
-
-    val mediaSourceFactory = remember(context) {
-        val okHttpFactory = OkHttpDataSource.Factory(PlayerNetworkPool.mediaClient)
-            .setUserAgent(TRAILER_PLAYER_USER_AGENT)
-        val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
-        DefaultMediaSourceFactory(dataSourceFactory)
-    }
-
-    val exoPlayer = remember(cleanId) {
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .build()
-            .apply {
-                playWhenReady = true
-                repeatMode = Player.REPEAT_MODE_OFF
-            }
-    }
-
-    BackHandler(enabled = true) {
-        onClose()
-    }
-
-    DisposableEffect(Unit) {
-        val window = (context as? Activity)?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                exoPlayer.pause()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isLoading = false
-                isBuffering = false
-                isPlaying = false
-                errorMessage = "Fragman oynatılamadı. YouTube'da Aç ile izleyebilirsiniz."
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            runCatching {
-                exoPlayer.stop()
-                exoPlayer.release()
-            }
-        }
-    }
-
-    LaunchedEffect(cleanId) {
-        isLoading = true
-        isBuffering = false
-        errorMessage = null
-        streamResult = null
-        val extracted = YouTubeTrailerExtractor.extractTrailerStream(cleanId)
-        if (extracted != null) {
-            streamResult = extracted
-            isLoading = false
-        } else {
-            isLoading = false
-            errorMessage = "Fragman akışı alınamadı. YouTube'da Aç ile izleyebilirsiniz."
-        }
-    }
-
-    LaunchedEffect(streamResult, exoPlayer) {
-        val result = streamResult ?: return@LaunchedEffect
-        isBuffering = true
-        runCatching {
-            when (result) {
-                is TrailerStreamResult.SingleStream -> {
-                    val mediaItem = if (result.isHls) {
-                        MediaItem.Builder()
-                            .setUri(result.url)
-                            .setMimeType(MimeTypes.APPLICATION_M3U8)
-                            .build()
-                    } else {
-                        MediaItem.fromUri(result.url)
-                    }
-                    exoPlayer.setMediaItem(mediaItem)
-                }
-
-                is TrailerStreamResult.MergedStream -> {
-                    val videoSource = mediaSourceFactory.createMediaSource(
-                        MediaItem.fromUri(result.videoUrl)
-                    )
-                    val audioSource = mediaSourceFactory.createMediaSource(
-                        MediaItem.fromUri(result.audioUrl)
-                    )
-                    exoPlayer.setMediaSource(MergingMediaSource(videoSource, audioSource))
-                }
-            }
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        }.onFailure {
-            isBuffering = false
-            errorMessage = "Fragman başlatılamadı. YouTube'da Aç ile izleyebilirsiniz."
-        }
-    }
-
-    LaunchedEffect(cleanId, errorMessage) {
-        delay(120L)
-        if (errorMessage != null) {
-            openYouTubeFocusRequester.safeRequestFocus()
-        } else {
-            playerFocusRequester.safeRequestFocus()
-        }
-    }
-
-    LaunchedEffect(hudFeedbackToken) {
-        if (hudFeedbackToken > 0) {
-            delay(1100L)
-            hudFeedbackText = null
-        }
-    }
-
-    fun showHudFeedback(label: String) {
-        hudFeedbackText = label
-        hudFeedbackToken += 1
-    }
-
-    fun togglePlayPause() {
-        if (exoPlayer.isPlaying) {
-            exoPlayer.pause()
-            showHudFeedback("Duraklatıldı")
-        } else {
-            if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                exoPlayer.seekTo(0L)
-            }
-            exoPlayer.play()
-            showHudFeedback("Oynatılıyor")
-        }
-    }
-
-    fun seekBy(deltaMs: Long) {
-        val duration = exoPlayer.duration
-        val rawTarget = exoPlayer.currentPosition + deltaMs
-        val clampedTarget = if (duration > 0L) {
-            rawTarget.coerceIn(0L, duration)
-        } else {
-            rawTarget.coerceAtLeast(0L)
-        }
-        exoPlayer.seekTo(clampedTarget)
-        showHudFeedback(if (deltaMs < 0L) "-10 sn" else "+10 sn")
-    }
-
-    val canControlPlayback = streamResult != null && errorMessage == null
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(50f)
-            .background(Color.Black)
-            .focusRequester(playerFocusRequester)
-            .focusable()
-            .onPreviewKeyEvent { keyEvent ->
-                val nativeCode = keyEvent.nativeKeyEvent.keyCode
-                if (nativeCode == KeyEvent.KEYCODE_ESCAPE) {
-                    if (keyEvent.type == KeyEventType.KeyUp) {
-                        onClose()
-                    }
-                    return@onPreviewKeyEvent true
-                }
-
-                when (nativeCode) {
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        if (canControlPlayback) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                togglePlayPause()
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                        if (canControlPlayback) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                exoPlayer.play()
-                                showHudFeedback("Oynatılıyor")
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                        if (canControlPlayback) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                exoPlayer.pause()
-                                showHudFeedback("Duraklatıldı")
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER,
-                    KeyEvent.KEYCODE_NUMPAD_ENTER,
-                    KeyEvent.KEYCODE_SPACE -> {
-                        if (isOpenYouTubeFocused) {
-                            false
-                        } else if (canControlPlayback) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                togglePlayPause()
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    KeyEvent.KEYCODE_DPAD_LEFT,
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        if (canControlPlayback) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                seekBy(-10_000L)
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    KeyEvent.KEYCODE_DPAD_RIGHT,
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        if (canControlPlayback) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                seekBy(10_000L)
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (!isOpenYouTubeFocused) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                openYouTubeFocusRequester.safeRequestFocus()
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (isOpenYouTubeFocused && errorMessage == null) {
-                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                playerFocusRequester.safeRequestFocus()
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-
-                    else -> false
-                }
-            }
-    ) {
-        if (streamResult != null && errorMessage == null) {
-            val playerLayoutRes = if (isTv) R.layout.view_exo_player_tv else R.layout.view_exo_player
-            key(cleanId) {
-                AndroidView(
-                    factory = { viewContext ->
-                        val container = FrameLayout(viewContext)
-                        (LayoutInflater.from(viewContext).inflate(playerLayoutRes, container, false) as PlayerView).apply {
-                            player = exoPlayer
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            useController = !isTv
-                            keepScreenOn = true
-                            if (isTv) {
-                                isFocusable = false
-                                isFocusableInTouchMode = false
-                            }
-                        }
-                    },
-                    update = { playerView ->
-                        if (playerView.player !== exoPlayer) {
-                            playerView.player = exoPlayer
-                        }
-                        playerView.useController = !isTv
-                        if (isTv) {
-                            playerView.isFocusable = false
-                            playerView.isFocusableInTouchMode = false
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .focusProperties {
-                            if (isTv) {
-                                canFocus = false
-                            }
-                        }
-                )
-            }
-        }
-
-        if ((isLoading || isBuffering) && errorMessage == null) {
-            CircularProgressIndicator(
-                color = Color.White,
-                strokeWidth = 3.dp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(44.dp)
-            )
-        }
-
-        if (isTv && canControlPlayback && !isPlaying && !isLoading && !isBuffering && hudFeedbackText == null) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Black.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Pause,
-                        contentDescription = "Duraklatıldı",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Duraklatıldı",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        hudFeedbackText?.let { feedback ->
-            if (errorMessage == null) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Text(
-                        text = feedback,
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                    )
-                }
-            }
-        }
-
-        errorMessage?.let { error ->
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xFF16161C).copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 24.dp)
-                    .widthIn(max = 420.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = Color(0xFFFF6B6B),
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Fragman Açılamadı",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = error,
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-        }
-
-        Surface(
-            onClick = {
-                exoPlayer.pause()
-                onOpenInYouTube()
-            },
-            shape = RoundedCornerShape(20.dp),
-            color = Color.Black.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .zIndex(60f)
-                .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
-                .statusBarsPadding()
-                .padding(16.dp)
-                .focusRequester(openYouTubeFocusRequester)
-                .onFocusChanged { focusState ->
-                    isOpenYouTubeFocused = focusState.isFocused
-                }
-                .tvFocusHighlight(
-                    shape = RoundedCornerShape(20.dp),
-                    borderColor = Color(0xFFFF4E4E),
-                    borderWidth = 2.dp,
-                    scaleOnFocus = 1.06f
-                )
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = "YouTube'da Aç",
-                    tint = Color(0xFFFF4E4E),
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "YouTube'da Aç",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
