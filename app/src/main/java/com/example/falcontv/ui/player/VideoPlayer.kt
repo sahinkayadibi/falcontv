@@ -2530,6 +2530,23 @@ fun VideoPlayerScreen(
         }
     }
 
+    var consumeNextBackKeyUpForXRay by remember { mutableStateOf(false) }
+
+    fun closeXRayPanelAndResume() {
+        expandedActorId = -1
+        expandedActorDetail = null
+        isXRayPanelOpen = false
+        areControlsVisible = false
+        ambientStage = PauseAmbientStage.NONE
+        controlsInteractionNonce++
+        activeExoPlayer?.let { player ->
+            if (!player.isPlaying) {
+                player.play()
+            }
+        }
+        rootPlayerFocusRequester.safeRequestFocus()
+    }
+
     // Layered Back Button flow:
     // 1) Close open episode switcher panel -> 2) Close X-Ray / settings modal ->
     // 3) Exit ambient logo overlay -> 4) Exit immediately if still loading initial stream ->
@@ -2541,9 +2558,7 @@ fun VideoPlayerScreen(
                 controlsInteractionNonce++
             }
             isXRayPanelOpen -> {
-                isXRayPanelOpen = false
-                expandedActorId = -1
-                activeExoPlayer?.play()
+                closeXRayPanelAndResume()
             }
             activeModal != PlayerSettingsModal.NONE -> {
                 activeModal = PlayerSettingsModal.NONE
@@ -2753,7 +2768,8 @@ fun VideoPlayerScreen(
     val isSkipPillVisible = (introSkipSpec != null || showSkipCreditsButton) &&
         errorMessage == null &&
         !isSwitchingSource &&
-        !isEpisodeDrawerOpen
+        !isEpisodeDrawerOpen &&
+        !isXRayPanelOpen
 
     var seekDeltaAccumulator by remember { mutableStateOf(0L) }
     LaunchedEffect(seekDeltaAccumulator) {
@@ -2877,8 +2893,16 @@ fun VideoPlayerScreen(
             .focusRequester(rootPlayerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                // KeyUp handling for Fire TV / Android TV hold-for-2x (MEDIA_FAST_FORWARD & hidden-controls DPAD_RIGHT)
+                val isBackKey = keyEvent.key == Key.Back ||
+                    keyEvent.key == Key.Escape ||
+                    keyEvent.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BACK
+
+                // KeyUp handling for X-Ray Back consumption and Fire TV / Android TV hold-for-2x
                 if (keyEvent.type == KeyEventType.KeyUp) {
+                    if (consumeNextBackKeyUpForXRay && isBackKey) {
+                        consumeNextBackKeyUpForXRay = false
+                        return@onPreviewKeyEvent true
+                    }
                     if (keyEvent.key == Key.MediaFastForward &&
                         (pendingHold2xKey == Key.MediaFastForward || isHold2xSpeedActive)
                     ) {
@@ -2915,8 +2939,18 @@ fun VideoPlayerScreen(
                 }
 
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (consumeNextBackKeyUpForXRay && isBackKey && keyEvent.nativeKeyEvent.repeatCount > 0) {
+                    return@onPreviewKeyEvent true
+                }
+                consumeNextBackKeyUpForXRay = false
+
                 if (isEpisodeDrawerOpen || isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) {
-                    if (isEpisodeDrawerOpen && (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)) {
+                    if (isXRayPanelOpen && isBackKey) {
+                        consumeNextBackKeyUpForXRay = true
+                        closeXRayPanelAndResume()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isEpisodeDrawerOpen && isBackKey) {
                         isEpisodeDrawerOpen = false
                         controlsInteractionNonce++
                         return@onPreviewKeyEvent true
@@ -3195,12 +3229,12 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv, isEpisodeDrawerOpen) {
+            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv, isEpisodeDrawerOpen, isXRayPanelOpen) {
                 val topControlsGuardPx = with(density) { 64.dp.toPx() }
                 val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
-                    if (isEpisodeDrawerOpen) {
+                    if (isEpisodeDrawerOpen || isXRayPanelOpen) {
                         return@awaitEachGesture
                     }
                     val downPos = down.position
@@ -3460,7 +3494,7 @@ fun VideoPlayerScreen(
 
         // HUD Controls Overlay
         AnimatedVisibility(
-            visible = areControlsVisible && !isFillLoadingVisible,
+            visible = areControlsVisible && !isFillLoadingVisible && !isXRayPanelOpen,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -4350,7 +4384,8 @@ fun VideoPlayerScreen(
             errorMessage == null &&
             activeModal == PlayerSettingsModal.NONE &&
             !isFillLoadingVisible &&
-            !isAmbientModeActive
+            !isAmbientModeActive &&
+            !isXRayPanelOpen
         val isWidePausedLayout = isLandscape || isTv
         AnimatedVisibility(
             visible = showPausedContentOverlay,
@@ -4397,7 +4432,7 @@ fun VideoPlayerScreen(
 
         // Initial Playback Smart Signs Overlay (shown for ~5s on initial video play start)
         AnimatedVisibility(
-            visible = showSmartSignsOverlay && currentSmartSigns.isNotEmpty(),
+            visible = showSmartSignsOverlay && currentSmartSigns.isNotEmpty() && !isXRayPanelOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -4448,7 +4483,7 @@ fun VideoPlayerScreen(
         ) {
             if (!isTv) {
                 AnimatedVisibility(
-                    visible = errorMessage == null && !isFillLoadingVisible && areControlsVisible,
+                    visible = errorMessage == null && !isFillLoadingVisible && areControlsVisible && !isXRayPanelOpen,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -4483,6 +4518,7 @@ fun VideoPlayerScreen(
                 visible = topRightQualityBadgeText != null &&
                     errorMessage == null &&
                     !isFillLoadingVisible &&
+                    !isXRayPanelOpen &&
                     (areControlsVisible || showQualityPulse),
                 enter = fadeIn(),
                 exit = fadeOut()
@@ -4613,7 +4649,7 @@ fun VideoPlayerScreen(
 
         // 3 saniyelik kısa sessiz geçiş bilgi etiketi ("1080p kaynağa geçildi") — odak almaz
         AnimatedVisibility(
-            visible = qualityUpgradeToastText != null && activeModal == PlayerSettingsModal.NONE,
+            visible = qualityUpgradeToastText != null && activeModal == PlayerSettingsModal.NONE && !isXRayPanelOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -4651,7 +4687,7 @@ fun VideoPlayerScreen(
 
         // Emniyet Kuralı 2: Odak çalmayan, 10 sn sonra kendiliğinden kapanan dokunmatik + D-Pad uyumlu köşe onay çubuğu
         AnimatedVisibility(
-            visible = visibleUpgradePrompt != null && activeModal == PlayerSettingsModal.NONE && errorMessage == null,
+            visible = visibleUpgradePrompt != null && activeModal == PlayerSettingsModal.NONE && errorMessage == null && !isXRayPanelOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -5659,11 +5695,9 @@ fun VideoPlayerScreen(
 
         XRayCastPanel(
             isOpen = isXRayPanelOpen,
-            onClose = {
-                isXRayPanelOpen = false
-                expandedActorId = -1
-                activeExoPlayer?.play()
-            },
+            isTv = isTv,
+            isLandscape = isLandscape,
+            onClose = { closeXRayPanelAndResume() },
             castList = xrayCastList,
             isLoading = isXrayLoading,
             expandedActorId = expandedActorId,
@@ -7978,10 +8012,21 @@ private fun PausedContentSideCard(
     }
 }
 
+private fun formatBirthdayTr(birthday: String?): String {
+    if (birthday.isNullOrBlank()) return ""
+    val trimmed = birthday.trim()
+    val parts = trimmed.split("-")
+    return if (parts.size >= 3 && parts[0].length == 4) {
+        "${parts[2].padStart(2, '0')}.${parts[1].padStart(2, '0')}.${parts[0]}"
+    } else {
+        trimmed
+    }
+}
+
 private fun calculateAgeFromBirthday(birthday: String?): String {
     if (birthday.isNullOrBlank()) return ""
     return runCatching {
-        val parts = birthday.split("-")
+        val parts = birthday.trim().split("-")
         if (parts.size >= 3) {
             val birthYear = parts[0].toInt()
             val birthMonth = parts[1].toInt()
@@ -7993,7 +8038,7 @@ private fun calculateAgeFromBirthday(birthday: String?): String {
             if (currentMonth < birthMonth || (currentMonth == birthMonth && currentDay < birthDay)) {
                 age--
             }
-            if (age in 0..120) "$age Yaşında" else ""
+            if (age in 0..120) "$age yaş" else ""
         } else ""
     }.getOrDefault("")
 }
@@ -8001,6 +8046,8 @@ private fun calculateAgeFromBirthday(birthday: String?): String {
 @Composable
 private fun XRayCastPanel(
     isOpen: Boolean,
+    isTv: Boolean,
+    isLandscape: Boolean,
     onClose: () -> Unit,
     castList: List<com.example.falcontv.data.tmdb.TmdbCastMember>,
     isLoading: Boolean,
@@ -8012,21 +8059,59 @@ private fun XRayCastPanel(
 ) {
     if (!isOpen) return
 
-    val context = LocalContext.current
-    val isTv = remember(context) { isTelevisionDevice(context) }
-    val focusRequester = remember { FocusRequester() }
+    val xrayListState = rememberLazyListState()
+    val itemFocusRequesters = remember(castList) {
+        castList.associate { it.id to FocusRequester() }
+    }
+    val closeButtonFocusRequester = remember { FocusRequester() }
+    var didRequestInitialFocus by remember(isOpen) { mutableStateOf(false) }
 
-    LaunchedEffect(isOpen) {
-        if (isOpen) {
-            delay(100)
-            runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(isOpen, isLoading, castList) {
+        if (!isOpen) return@LaunchedEffect
+        if (!isLoading && castList.isNotEmpty() && !didRequestInitialFocus) {
+            didRequestInitialFocus = true
+            delay(80L)
+            val targetId = if (expandedActorId > 0) expandedActorId else castList.first().id
+            itemFocusRequesters[targetId]?.safeRequestFocus()
+        } else if (isLoading || castList.isEmpty()) {
+            delay(80L)
+            closeButtonFocusRequester.safeRequestFocus()
         }
+    }
+
+    LaunchedEffect(expandedActorId, isActorDetailLoading, expandedActorDetail?.id) {
+        if (expandedActorId > 0) {
+            val expandedIndex = castList.indexOfFirst { it.id == expandedActorId }
+            if (expandedIndex >= 0) {
+                xrayListState.animateScrollToItem(index = expandedIndex, scrollOffset = 0)
+                itemFocusRequesters[expandedActorId]?.safeRequestFocus()
+            }
+        }
+    }
+
+    val panelWidthModifier = if (isTv || isLandscape) {
+        Modifier
+            .widthIn(min = 340.dp, max = 420.dp)
+            .width(if (isTv) 396.dp else 368.dp)
+    } else {
+        Modifier
+            .fillMaxWidth(0.86f)
+            .widthIn(max = 380.dp)
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.40f))
+            .background(
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Black.copy(alpha = 0.88f),
+                        0.45f to Color.Black.copy(alpha = 0.72f),
+                        0.72f to Color.Black.copy(alpha = 0.30f),
+                        1.0f to Color.Transparent
+                    )
+                )
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -8036,22 +8121,23 @@ private fun XRayCastPanel(
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(max = if (isTv) 380.dp else 320.dp)
-                .fillMaxWidth(0.45f)
+                .then(panelWidthModifier)
                 .align(Alignment.CenterStart)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 ),
-            color = Color.Black.copy(alpha = 0.78f),
+            color = Color.Transparent,
             shape = androidx.compose.ui.graphics.RectangleShape
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(16.dp)
+                    .navigationBarsPadding()
+                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -8072,17 +8158,22 @@ private fun XRayCastPanel(
                             text = "Oyuncular (X-Ray)",
                             color = Color.White,
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(
                         onClick = onClose,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier
+                            .size(34.dp)
+                            .focusRequester(closeButtonFocusRequester)
+                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Kapat",
-                            tint = Color.White.copy(alpha = 0.7f)
+                            tint = Color.White.copy(alpha = 0.78f)
                         )
                     }
                 }
@@ -8116,19 +8207,24 @@ private fun XRayCastPanel(
                     }
                 } else {
                     LazyColumn(
+                        state = xrayListState,
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        itemsIndexed(castList) { index, actor ->
+                        itemsIndexed(
+                            items = castList,
+                            key = { _, actor -> actor.id }
+                        ) { _, actor ->
                             val isExpanded = expandedActorId == actor.id
-                            val itemFocusRequester = if (index == 0) focusRequester else remember { FocusRequester() }
+                            val itemFocusRequester = itemFocusRequesters[actor.id] ?: remember { FocusRequester() }
 
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (isExpanded) Color(0xFF1F1D2B) else Color.White.copy(alpha = 0.08f),
+                                color = if (isExpanded) Color(0xEB1B1829) else Color.White.copy(alpha = 0.10f),
                                 border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (isExpanded) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.12f)
+                                    width = if (isExpanded) 1.5.dp else 1.dp,
+                                    color = if (isExpanded) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.14f)
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -8173,7 +8269,10 @@ private fun XRayCastPanel(
                                             }
                                         }
 
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
                                             Text(
                                                 text = actor.name,
                                                 color = Color.White,
@@ -8184,8 +8283,8 @@ private fun XRayCastPanel(
                                             )
                                             val charName = actor.character?.trim()
                                             Text(
-                                                text = if (!charName.isNullOrBlank()) "Portreler: $charName" else "Oyuncu",
-                                                color = Color.White.copy(alpha = 0.7f),
+                                                text = if (!charName.isNullOrBlank()) charName else "Oyuncu",
+                                                color = Color.White.copy(alpha = 0.72f),
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -8195,7 +8294,7 @@ private fun XRayCastPanel(
 
                                     if (isExpanded) {
                                         Spacer(modifier = Modifier.height(10.dp))
-                                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
                                         Spacer(modifier = Modifier.height(10.dp))
 
                                         if (isActorDetailLoading) {
@@ -8212,25 +8311,64 @@ private fun XRayCastPanel(
                                             }
                                         } else if (expandedActorDetail != null && expandedActorDetail.id == actor.id) {
                                             val birthday = expandedActorDetail.birthday
+                                            val formattedBirth = formatBirthdayTr(birthday)
                                             val ageStr = calculateAgeFromBirthday(birthday)
-                                            val placeOfBirth = expandedActorDetail.placeOfBirth
+                                            val birthSummary = buildString {
+                                                if (formattedBirth.isNotBlank()) {
+                                                    append(formattedBirth)
+                                                    if (ageStr.isNotBlank()) append(" ($ageStr)")
+                                                }
+                                            }
+                                            val placeOfBirth = expandedActorDetail.placeOfBirth?.trim().orEmpty()
 
-                                            if (!birthday.isNullOrBlank() || !placeOfBirth.isNullOrBlank()) {
-                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    if (!birthday.isNullOrBlank()) {
-                                                        Text(
-                                                            text = "Doğum Tarihi: $birthday${if (ageStr.isNotBlank()) " ($ageStr)" else ""}",
-                                                            color = Color.White.copy(alpha = 0.85f),
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
+                                            if (birthSummary.isNotBlank() || placeOfBirth.isNotBlank()) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    if (birthSummary.isNotBlank()) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "Doğum:",
+                                                                color = Color.White.copy(alpha = 0.60f),
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1
+                                                            )
+                                                            Text(
+                                                                text = birthSummary,
+                                                                color = Color.White.copy(alpha = 0.92f),
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                        }
                                                     }
-                                                    if (!placeOfBirth.isNullOrBlank()) {
-                                                        Text(
-                                                            text = "Doğum Yeri: $placeOfBirth",
-                                                            color = Color.White.copy(alpha = 0.75f),
-                                                            fontSize = 11.sp
-                                                        )
+                                                    if (placeOfBirth.isNotBlank()) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "Yer:",
+                                                                color = Color.White.copy(alpha = 0.60f),
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1
+                                                            )
+                                                            Text(
+                                                                text = placeOfBirth,
+                                                                color = Color.White.copy(alpha = 0.88f),
+                                                                fontSize = 11.5.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                                 Spacer(modifier = Modifier.height(8.dp))
@@ -8246,21 +8384,25 @@ private fun XRayCastPanel(
 
                                             if (top3Credits.isNotEmpty()) {
                                                 Text(
-                                                    text = "Diğer Popüler Yapımları:",
-                                                    color = Color(0xFF8B5CF6),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    text = "Diğer Yapımlar:",
+                                                    color = Color(0xFFA78BFA),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
                                                 )
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                top3Credits.forEach { credit ->
-                                                    val yearStr = credit.releaseYear.ifBlank { "" }
-                                                    Text(
-                                                        text = "• ${credit.displayTitle}${if (yearStr.isNotBlank()) " ($yearStr)" else ""}",
-                                                        color = Color.White.copy(alpha = 0.9f),
-                                                        fontSize = 11.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    top3Credits.forEach { credit ->
+                                                        val yearStr = credit.releaseYear.ifBlank { "" }
+                                                        Text(
+                                                            text = "• ${credit.displayTitle}${if (yearStr.isNotBlank()) " ($yearStr)" else ""}",
+                                                            color = Color.White.copy(alpha = 0.90f),
+                                                            fontSize = 11.5.sp,
+                                                            lineHeight = 15.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
