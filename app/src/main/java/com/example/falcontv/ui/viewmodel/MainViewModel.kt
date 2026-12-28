@@ -15,6 +15,7 @@ import com.example.falcontv.data.model.AppThemeMode
 import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.CastMember
+import com.example.falcontv.data.model.ContentCollection
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
@@ -78,6 +79,7 @@ import com.example.falcontv.data.sync.AccountSyncManager
 import com.example.falcontv.data.sync.SyncOutcome
 import com.example.falcontv.data.sync.SyncStatusState
 import com.example.falcontv.data.tmdb.TmdbClient
+import com.example.falcontv.data.tmdb.TmdbMovieDetail
 import com.example.falcontv.data.tmdb.resolveMoviePlatformLogo
 import com.example.falcontv.data.tmdb.toContentItem
 import com.example.falcontv.data.update.AppUpdateHelper
@@ -4595,6 +4597,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var resolvedPlatformInfo: PlatformLogoInfo? = null
                 var ageRating = ""
                 var smartSigns = emptyList<com.example.falcontv.data.model.SmartSign>()
+                var movieCollection: ContentCollection? = null
 
                 var tmdbRecs = emptyList<ContentItem>()
 
@@ -4688,10 +4691,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             castList = m.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
-                            var key = m.youtubeTrailerKey
-                            if (key == null) {
-                                key = tmdbClient.getMovieVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                            val (key, resolvedCollection) = coroutineScope {
+                                val trailerDeferred = async {
+                                    m.youtubeTrailerKey ?: tmdbClient.getMovieVideos(tmdbId).getOrNull()
+                                        ?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                }
+                                val collectionDeferred = async {
+                                    fetchMovieCollection(m)
+                                }
+                                trailerDeferred.await() to collectionDeferred.await()
                             }
+                            movieCollection = resolvedCollection
                             if (key != null) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                             } else {
@@ -4768,7 +4778,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     logoUrl = logoUrl,
                     platformLogoUrl = finalPlatformLogoUrl,
                     isPlatformLogoSquare = finalIsPlatformLogoSquare,
-                    similarItems = emptyList()
+                    similarItems = emptyList(),
+                    collection = movieCollection
                 )
 
                 _selectedContentDetail.value = baseTmdbDetail.copy(
@@ -4904,6 +4915,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (resolvedPlatform != null) {
                                     recordPlatformLogoCache(isTv = false, tmdbId = tmdbId, info = resolvedPlatform)
                                 }
+                                val movieCollection = fetchMovieCollection(m)
                                 finalDetail = finalDetail.copy(
                                     title = m.title.ifBlank { finalDetail.title },
                                     backdropUrl = if (m.fullBackdropUrl.isNotBlank()) m.fullBackdropUrl else finalDetail.backdropUrl,
@@ -4927,7 +4939,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     isPlatformLogoSquare = when {
                                         resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) false else resolvedPlatform.isSquareIcon
                                         else -> finalDetail.isPlatformLogoSquare
-                                    }
+                                    },
+                                    collection = movieCollection ?: finalDetail.collection
                                 )
                             }
                             tmdbRecs = runCatching {
@@ -5009,6 +5022,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private suspend fun fetchMovieCollection(movie: TmdbMovieDetail): ContentCollection? {
+        val colRef = movie.belongsToCollection?.takeIf { it.id > 0 } ?: return null
+        val colDetail = runCatching {
+            tmdbClient.getCollectionDetails(colRef.id).getOrNull()
+        }.getOrNull()
+        val parts = colDetail?.parts.orEmpty().map { it.toContentItem() }
+        if (parts.size < 2) return null
+        return ContentCollection(
+            id = colDetail?.id ?: colRef.id,
+            name = colDetail?.name?.takeIf { it.isNotBlank() } ?: colRef.name.orEmpty(),
+            posterUrl = colDetail?.fullPosterUrl?.ifBlank { colRef.fullPosterUrl } ?: colRef.fullPosterUrl,
+            backdropUrl = colDetail?.fullBackdropUrl?.ifBlank { colRef.fullBackdropUrl } ?: colRef.fullBackdropUrl,
+            currentMovieTmdbId = movie.id,
+            items = parts
+        )
     }
 
     suspend fun loadActorFilmography(actor: CastMember): Result<List<ContentItem>> {

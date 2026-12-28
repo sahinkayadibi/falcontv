@@ -115,6 +115,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.falcontv.data.model.CastMember
+import com.example.falcontv.data.model.ContentCollection
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.Episode
@@ -232,6 +233,7 @@ fun ContentDetailScreen(
 
     val displayCast = detail.cast
     val displaySimilarItems = detail.similarItems
+    val displayCollection = detail.collection?.takeIf { !isSeries && it.items.size > 1 }
     val episodesBySeason = remember(detail.episodes) {
         val seasonPattern = Regex("""(?:s|sezon\s*)(\d+)""", RegexOption.IGNORE_CASE)
         detail.episodes.groupBy { episode ->
@@ -1959,6 +1961,21 @@ fun ContentDetailScreen(
                 }
             }
 
+            // 7.5 SERİ / EVREN KOLEKSİYONU (FRANCHISE COLLECTION STRIP)
+            if (displayCollection != null && (activeTab == "Detaylar" || activeTab == "Benzerler")) {
+                item(key = "franchise_collection_${displayCollection.id}") {
+                    FranchiseCollectionSection(
+                        collection = displayCollection,
+                        currentMovieTitle = detail.title,
+                        isTv = isTv,
+                        accentColor = themeAccentColor,
+                        cardColor = ambientCardColor,
+                        borderColor = ambientBorderColor,
+                        onSelectMovie = { movie -> onSelectSimilarContent?.invoke(movie) }
+                    )
+                }
+            }
+
             // 8. DAHA FAZLA BENZER İÇERİK (MORE LIKE THIS SECTION)
             if (activeTab == "Benzerler" || (isSeries && activeTab == "Bölümler")) {
                 item {
@@ -3074,4 +3091,293 @@ private fun rememberPaletteDominantDarkColor(
     )
     return animatedColor
 }
+
+private fun formatCollectionSectionTitle(rawName: String): String {
+    val cleaned = rawName.trim()
+    if (cleaned.isBlank()) return "Seri Filmleri"
+    if (cleaned.endsWith("Serisi", ignoreCase = true)) {
+        return cleaned
+    }
+    val stripped = cleaned
+        .replace(Regex("""\s+(?:Koleksiyonu|Collection|Film\s+Serisi)$""", RegexOption.IGNORE_CASE), "")
+        .trim()
+        .ifBlank { cleaned }
+    return "$stripped Serisi"
+}
+
+private fun extractTmdbMovieIdFromItem(detailUrl: String, id: String): Int {
+    val fromUrl = Regex("""tmdb://movie/(\d+)""", RegexOption.IGNORE_CASE)
+        .find(detailUrl)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toIntOrNull()
+    if (fromUrl != null && fromUrl > 0) return fromUrl
+    val fromId = Regex("""tmdb_movie_(\d+)""", RegexOption.IGNORE_CASE)
+        .find(id)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toIntOrNull()
+    return fromId ?: 0
+}
+
+private fun isCollectionItemCurrent(
+    item: ContentItem,
+    currentMovieTmdbId: Int,
+    currentMovieTitle: String
+): Boolean {
+    if (currentMovieTmdbId > 0) {
+        val itemTmdbId = extractTmdbMovieIdFromItem(item.detailUrl, item.id)
+        if (itemTmdbId > 0) {
+            return itemTmdbId == currentMovieTmdbId
+        }
+    }
+    val normalizedCurrent = currentMovieTitle
+        .replace(Regex("""\s*\(\s*(?:19|20)\d{2}\s*\)\s*$"""), "")
+        .trim()
+    val normalizedItem = item.title
+        .replace(Regex("""\s*\(\s*(?:19|20)\d{2}\s*\)\s*$"""), "")
+        .trim()
+    return normalizedCurrent.isNotBlank() && normalizedCurrent.equals(normalizedItem, ignoreCase = true)
+}
+
+@Composable
+private fun FranchiseCollectionSection(
+    collection: ContentCollection,
+    currentMovieTitle: String,
+    isTv: Boolean,
+    accentColor: Color,
+    cardColor: Color,
+    borderColor: Color,
+    onSelectMovie: (ContentItem) -> Unit
+) {
+    val sectionTitle = remember(collection.name) {
+        formatCollectionSectionTitle(collection.name)
+    }
+    val currentIndex = remember(collection.items, collection.currentMovieTmdbId, currentMovieTitle) {
+        collection.items.indexOfFirst { item ->
+            isCollectionItemCurrent(
+                item = item,
+                currentMovieTmdbId = collection.currentMovieTmdbId,
+                currentMovieTitle = currentMovieTitle
+            )
+        }
+    }
+    val rowState = rememberLazyListState()
+
+    LaunchedEffect(collection.id, currentIndex) {
+        if (currentIndex > 1) {
+            runCatching { rowState.scrollToItem((currentIndex - 1).coerceAtLeast(0)) }
+        } else {
+            runCatching { rowState.scrollToItem(0) }
+        }
+    }
+
+    val cardWidth = if (isTv) 152.dp else 140.dp
+
+    Column(modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = sectionTitle,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = accentColor.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = "${collection.items.size} Film",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFDDD6FE),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusGroup()
+        ) {
+            itemsIndexed(
+                collection.items,
+                key = { _, item -> item.id.ifBlank { item.detailUrl.ifBlank { item.title } } }
+            ) { index, movie ->
+                val isCurrentMovie = index == currentIndex
+                val isFirst = index == 0
+                val isLast = index == collection.items.lastIndex
+
+                Card(
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .focusProperties {
+                            if (isFirst) left = FocusRequester.Cancel
+                            if (isLast) right = FocusRequester.Cancel
+                        }
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(14.dp),
+                            borderColor = accentColor,
+                            borderWidth = 2.5.dp,
+                            scaleOnFocus = 1.05f,
+                            glowColor = accentColor
+                        )
+                        .clickable {
+                            if (!isCurrentMovie) {
+                                onSelectMovie(movie)
+                            }
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isCurrentMovie) accentColor.copy(alpha = 0.16f) else cardColor
+                    ),
+                    border = if (isCurrentMovie) {
+                        BorderStroke(1.75.dp, accentColor.copy(alpha = 0.85f))
+                    } else {
+                        BorderStroke(1.dp, borderColor)
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(2f / 3f)
+                                .background(cardColor)
+                        ) {
+                            if (movie.posterUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = movie.posterUrl,
+                                    contentDescription = movie.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Movie,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                            }
+
+                            if (movie.rating.isNotBlank()) {
+                                PosterRatingBadge(
+                                    rating = movie.rating,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(6.dp)
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isCurrentMovie) {
+                                    accentColor.copy(alpha = 0.92f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.68f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    Color.White.copy(alpha = if (isCurrentMovie) 0.4f else 0.18f)
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = "#${index + 1}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+
+                            if (isCurrentMovie) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0.0f to Color.Transparent,
+                                                1.0f to Color.Black.copy(alpha = 0.85f)
+                                            )
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = accentColor,
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Visibility,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = "Şu an bakılan",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = movie.title,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (isCurrentMovie) Color(0xFFEDE9FE) else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = movie.year.ifBlank { "Yakında" },
+                                fontSize = 11.sp,
+                                color = if (isCurrentMovie) Color(0xFFC4B5FD) else Color.Gray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 

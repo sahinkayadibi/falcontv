@@ -21,6 +21,7 @@ class TmdbClient(private val apiKey: String) {
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
     private val actorCreditsCache = ConcurrentHashMap<String, List<ContentItem>>()
+    private val collectionCache = ConcurrentHashMap<Int, TmdbCollectionDetail>()
     private val gson = Gson()
     private val baseUrl = "https://api.themoviedb.org/3"
     private val defaultLanguage = "tr-TR"
@@ -51,6 +52,30 @@ class TmdbClient(private val apiKey: String) {
 
     suspend fun getMovieDetails(movieId: Int): Result<TmdbMovieDetail> = withContext(Dispatchers.IO) {
         fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers,release_dates&include_video_language=tr,en,null&include_image_language=tr,en,null")
+    }
+
+    suspend fun getCollectionDetails(collectionId: Int): Result<TmdbCollectionDetail> = withContext(Dispatchers.IO) {
+        if (collectionId <= 0) return@withContext Result.failure(Exception("Geçersiz koleksiyon ID"))
+        collectionCache[collectionId]?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+        fetchData<TmdbCollectionDetail>(
+            "$baseUrl/collection/$collectionId?api_key=$apiKey&language=$defaultLanguage"
+        ).map { detail ->
+            val sortedParts = detail.parts.orEmpty()
+                .filter { it.displayTitle.isNotBlank() }
+                .distinctBy { it.id }
+                .sortedWith(
+                    compareBy<TmdbCollectionPart> { it.releaseDate.isNullOrBlank() }
+                        .thenBy { it.releaseDate?.trim().orEmpty() }
+                        .thenBy { it.id }
+                )
+            val normalized = detail.copy(parts = sortedParts)
+            if (sortedParts.isNotEmpty()) {
+                collectionCache[collectionId] = normalized
+            }
+            normalized
+        }
     }
 
     suspend fun getTvDetails(tvId: Int): Result<TmdbTvDetail> = withContext(Dispatchers.IO) {
