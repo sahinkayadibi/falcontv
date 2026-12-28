@@ -103,6 +103,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
@@ -114,6 +115,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material3.Button
@@ -132,6 +134,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -251,10 +255,12 @@ import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SmartSign
 import com.example.falcontv.data.model.StreamSourceOption
+import com.example.falcontv.data.model.SubtitleBackgroundStyle
 import com.example.falcontv.data.model.SubtitleEdgeStyle
 import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitlePosition
+import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
@@ -345,7 +351,7 @@ internal object PlayerNetworkPool {
 }
 
 private enum class PlayerSettingsModal {
-    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, SUBTITLE_HEIGHT, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO, CAST
+    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, SUBTITLE_STYLE, SUBTITLE_HEIGHT, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO, CAST
 }
 
 private enum class PauseAmbientStage { NONE, LOGO, POSTER }
@@ -728,6 +734,8 @@ fun VideoPlayerScreen(
     playbackSettings: PlaybackSettings = PlaybackSettings(),
     onAspectRatioChanged: (VideoAspectRatio) -> Unit = {},
     onSubtitlePositionChanged: (SubtitlePosition) -> Unit = {},
+    onDialogueBoostChanged: (Boolean) -> Unit = {},
+    onSubtitleStyleChanged: (textSizeScale: Float, textColorHex: Long, backgroundStyle: SubtitleBackgroundStyle) -> Unit = { _, _, _ -> },
     appOrientationMode: AppOrientationMode = AppOrientationMode.AUTO,
     isSeries: Boolean = false,
     hasPreviousEpisode: Boolean = false,
@@ -799,6 +807,8 @@ fun VideoPlayerScreen(
     val latestOnBuildCastPayload by rememberUpdatedState(onBuildCastPayload)
     val latestOnAspectRatioChanged by rememberUpdatedState(onAspectRatioChanged)
     val latestOnSubtitlePositionChanged by rememberUpdatedState(onSubtitlePositionChanged)
+    val latestOnDialogueBoostChanged by rememberUpdatedState(onDialogueBoostChanged)
+    val latestOnSubtitleStyleChanged by rememberUpdatedState(onSubtitleStyleChanged)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
     val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
     val latestOnSelectLiveTvChannel by rememberUpdatedState(onSelectLiveTvChannel)
@@ -1020,7 +1030,10 @@ fun VideoPlayerScreen(
     
      
     var currentAspectRatio by remember(playbackSettings.aspectRatio) { mutableStateOf(playbackSettings.aspectRatio) }
-
+    var livePlaybackSettings by remember(playbackSettings) {
+        mutableStateOf(playbackSettings.normalized())
+    }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     fun applyAndPersistAspectRatio(nextRatio: VideoAspectRatio) {
         currentAspectRatio = nextRatio
@@ -1029,13 +1042,65 @@ fun VideoPlayerScreen(
         latestOnAspectRatioChanged(nextRatio)
     }
 
+    fun applyAndPersistLiveSubtitleStyle(
+        textSizeScale: Float = livePlaybackSettings.subtitleTextSizeScale,
+        textColorHex: Long = livePlaybackSettings.subtitleTextColorHex,
+        backgroundStyle: SubtitleBackgroundStyle = livePlaybackSettings.subtitleBackgroundStyle
+    ) {
+        val updated = livePlaybackSettings.copy(
+            subtitleTextSizeScale = textSizeScale.coerceIn(
+                SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE,
+                SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE
+            ),
+            subtitleTextColorHex = textColorHex,
+            subtitleBackgroundStyle = backgroundStyle
+        ).normalized()
+        livePlaybackSettings = updated
+        applySubtitleStyleToView(playerViewRef?.subtitleView, updated)
+        latestOnSubtitleStyleChanged(
+            updated.subtitleTextSizeScale,
+            updated.subtitleTextColorHex,
+            updated.subtitleBackgroundStyle
+        )
+    }
+
+    // 1. Diyalog Güçlendirme (Dialogue Boost) state & AudioEffect controller
+    val dialogueBoostController = remember { DialogueBoostController() }
+    var isDialogueBoostEnabled by remember(playbackSettings.dialogueBoostEnabled) {
+        mutableStateOf(playbackSettings.dialogueBoostEnabled)
+    }
+    var activeAudioSessionId by remember { mutableIntStateOf(C.AUDIO_SESSION_ID_UNSET) }
+
+    fun toggleDialogueBoost() {
+        val next = !isDialogueBoostEnabled
+        isDialogueBoostEnabled = next
+        latestOnDialogueBoostChanged(next)
+        controlsInteractionNonce++
+        uiToastMessage = if (next) "Diyalog Güçlendirme: Açık" else "Diyalog Güçlendirme: Kapalı"
+        uiToastNonce++
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            dialogueBoostController.release()
+        }
+    }
+
     var isAutoQuality by remember(playbackSettings.videoQuality) {
         mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
     }
     var hasManualQualityOverride by remember(mediaItem.id) { mutableStateOf(false) }
     var areSubtitlesOff by remember { mutableStateOf(false) }
     var pendingAutoSelectSubtitleLabel by remember(mediaItem.id) { mutableStateOf<String?>(null) }
+    // 3. "Ne Dedi?" (Akıllı Geri Sarma) geçici altyazı durumu
+    var smartRewindTempSubtitleActive by remember(mediaItem.id) { mutableStateOf(false) }
+    var smartRewindResetNonce by remember(mediaItem.id) { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    // 4. Basılı tutarak geçici 2x hız durumu
+    var isHold2xSpeedActive by remember(mediaItem.id) { mutableStateOf(false) }
+    var speedBeforeHold2x by remember(mediaItem.id) { mutableFloatStateOf(1.0f) }
+    var hold2xKeyJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
+    var pendingHold2xKey by remember(mediaItem.id) { mutableStateOf<Key?>(null) }
     var didAutoTriggerNext by remember(mediaItem.id) { mutableStateOf(false) }
 
     // Smart Signs (Akıllı İşaretler) initial overlay state (shown for ~5s on initial play)
@@ -1366,6 +1431,10 @@ fun VideoPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                activeAudioSessionId = audioSessionId
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1886,6 +1955,41 @@ fun VideoPlayerScreen(
         }
     }
 
+    // Bind Dialogue Boost Equalizer/LoudnessEnhancer to ExoPlayer's audioSessionId
+    LaunchedEffect(activeExoPlayer, activeAudioSessionId, isDialogueBoostEnabled) {
+        val player = activeExoPlayer
+        if (player == null) {
+            dialogueBoostController.release()
+            return@LaunchedEffect
+        }
+        val resolvedSessionId = if (activeAudioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+            activeAudioSessionId
+        } else {
+            player.audioSessionId
+        }
+        if (resolvedSessionId != C.AUDIO_SESSION_ID_UNSET && resolvedSessionId != activeAudioSessionId) {
+            activeAudioSessionId = resolvedSessionId
+        }
+        dialogueBoostController.apply(resolvedSessionId, isDialogueBoostEnabled)
+    }
+
+    // "Ne Dedi?" 15 saniye sonra geçici altyazıyı otomatik kapat
+    LaunchedEffect(smartRewindTempSubtitleActive, smartRewindResetNonce, mediaItem.id) {
+        if (!smartRewindTempSubtitleActive) return@LaunchedEffect
+        delay(15_000L)
+        if (smartRewindTempSubtitleActive) {
+            smartRewindTempSubtitleActive = false
+            areSubtitlesOff = true
+            activeExoPlayer?.let { p ->
+                p.trackSelectionParameters = p.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .build()
+            }
+        }
+    }
+
     // Apply saved PlaybackSettings.videoQuality live if user hasn't manually locked a track in-player
     LaunchedEffect(playbackSettings.videoQuality, activeExoPlayer) {
         val p = activeExoPlayer ?: return@LaunchedEffect
@@ -2336,6 +2440,8 @@ fun VideoPlayerScreen(
                     latestOnProgressUpdate(pos, dur)
                 }
                 listener?.let { runCatching { player.removeListener(it) } }
+                dialogueBoostController.release()
+                activeAudioSessionId = C.AUDIO_SESSION_ID_UNSET
                 runCatching { player.release() }
             }
             activeListener = null
@@ -2562,6 +2668,79 @@ fun VideoPlayerScreen(
         }
     }
 
+    fun startTemporary2xSpeed() {
+        if (isLiveTv ||
+            errorMessage != null ||
+            activeModal != PlayerSettingsModal.NONE ||
+            isFillLoadingVisible ||
+            isXRayPanelOpen
+        ) {
+            return
+        }
+        val player = activeExoPlayer ?: return
+        if (!isHold2xSpeedActive) {
+            speedBeforeHold2x = playbackSpeed
+            isHold2xSpeedActive = true
+            player.playbackParameters = PlaybackParameters(2.0f)
+        }
+    }
+
+    fun stopTemporary2xSpeed() {
+        hold2xKeyJob?.cancel()
+        hold2xKeyJob = null
+        pendingHold2xKey = null
+        if (!isHold2xSpeedActive) return
+        isHold2xSpeedActive = false
+        val restoreSpeed = speedBeforeHold2x
+        playbackSpeed = restoreSpeed
+        activeExoPlayer?.playbackParameters = PlaybackParameters(restoreSpeed)
+    }
+
+    LaunchedEffect(activeModal, errorMessage, isLiveTv, isStoppedInBackground, isXRayPanelOpen) {
+        if (activeModal != PlayerSettingsModal.NONE ||
+            errorMessage != null ||
+            isLiveTv ||
+            isStoppedInBackground ||
+            isXRayPanelOpen
+        ) {
+            stopTemporary2xSpeed()
+        }
+    }
+
+    DisposableEffect(mediaItem.id) {
+        onDispose {
+            stopTemporary2xSpeed()
+        }
+    }
+
+    fun triggerSmartRewindSubtitlesIfNeeded() {
+        if (isLiveTv) return
+        if (smartRewindTempSubtitleActive) {
+            // Geçici altyazı zaten açıksa süreyi 15 sn daha uzat
+            smartRewindResetNonce++
+            return
+        }
+        val player = activeExoPlayer ?: return
+        val isTextDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val hasSelectedSub = subtitleTracks.any { it.isSelected }
+        val isCurrentlySubOff = areSubtitlesOff || isTextDisabled || !hasSelectedSub
+        if (!isCurrentlySubOff) return
+
+        val targetTrack = selectSmartRewindSubtitleTrack(subtitleTracks) ?: return
+        areSubtitlesOff = false
+        smartRewindTempSubtitleActive = true
+        smartRewindResetNonce++
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(
+                TrackSelectionOverride(targetTrack.group.mediaTrackGroup, targetTrack.trackIndex)
+            )
+            .build()
+        uiToastMessage = "Ne Dedi? • Altyazı 15 sn açıldı"
+        uiToastNonce++
+    }
+
     fun seekByDeltaMs(deltaMs: Long) {
         activeExoPlayer?.let { p ->
             val dur = p.duration.coerceAtLeast(0L)
@@ -2574,6 +2753,10 @@ fun VideoPlayerScreen(
                 seekDeltaAccumulator = deltaMs
             } else {
                 seekDeltaAccumulator += deltaMs
+            }
+
+            if (deltaMs < 0L) {
+                triggerSmartRewindSubtitlesIfNeeded()
             }
         }
     }
@@ -2597,6 +2780,42 @@ fun VideoPlayerScreen(
             .focusRequester(rootPlayerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                // KeyUp handling for Fire TV / Android TV hold-for-2x (MEDIA_FAST_FORWARD & hidden-controls DPAD_RIGHT)
+                if (keyEvent.type == KeyEventType.KeyUp) {
+                    if (keyEvent.key == Key.MediaFastForward &&
+                        (pendingHold2xKey == Key.MediaFastForward || isHold2xSpeedActive)
+                    ) {
+                        val was2x = isHold2xSpeedActive
+                        stopTemporary2xSpeed()
+                        if (!was2x && !isXRayPanelOpen && activeModal == PlayerSettingsModal.NONE && errorMessage == null) {
+                            seekByDeltaMs(10_000L)
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (keyEvent.key == Key.DirectionRight &&
+                        (pendingHold2xKey == Key.DirectionRight || isHold2xSpeedActive)
+                    ) {
+                        val was2x = isHold2xSpeedActive
+                        stopTemporary2xSpeed()
+                        if (!was2x &&
+                            !areControlsVisible &&
+                            !isXRayPanelOpen &&
+                            activeModal == PlayerSettingsModal.NONE &&
+                            errorMessage == null &&
+                            !isLiveTv
+                        ) {
+                            seekByDeltaMs(10_000L)
+                            requestSeekBarFocusOnOpen = true
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
 
@@ -2673,7 +2892,32 @@ fun VideoPlayerScreen(
                         controlsInteractionNonce++
                         true
                     }
-                    Key.MediaFastForward, Key.MediaSkipForward -> {
+                    Key.MediaFastForward -> {
+                        if (!isLiveTv && errorMessage == null) {
+                            val repeatCount = keyEvent.nativeKeyEvent.repeatCount
+                            if (repeatCount == 0) {
+                                pendingHold2xKey = Key.MediaFastForward
+                                hold2xKeyJob?.cancel()
+                                hold2xKeyJob = recoveryScope.launch {
+                                    delay(300L)
+                                    if (pendingHold2xKey == Key.MediaFastForward) {
+                                        startTemporary2xSpeed()
+                                    }
+                                }
+                            } else {
+                                hold2xKeyJob?.cancel()
+                                if (pendingHold2xKey == Key.MediaFastForward || isHold2xSpeedActive) {
+                                    startTemporary2xSpeed()
+                                }
+                            }
+                        } else {
+                            seekByDeltaMs(10_000L)
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                        }
+                        true
+                    }
+                    Key.MediaSkipForward -> {
                         seekByDeltaMs(10_000L)
                         areControlsVisible = true
                         controlsInteractionNonce++
@@ -2774,10 +3018,22 @@ fun VideoPlayerScreen(
                                 areControlsVisible = true
                                 controlsInteractionNonce++
                             } else {
-                                seekByDeltaMs(10_000L)
-                                requestSeekBarFocusOnOpen = true
-                                areControlsVisible = true
-                                controlsInteractionNonce++
+                                val repeatCount = keyEvent.nativeKeyEvent.repeatCount
+                                if (repeatCount == 0) {
+                                    pendingHold2xKey = Key.DirectionRight
+                                    hold2xKeyJob?.cancel()
+                                    hold2xKeyJob = recoveryScope.launch {
+                                        delay(300L)
+                                        if (pendingHold2xKey == Key.DirectionRight) {
+                                            startTemporary2xSpeed()
+                                        }
+                                    }
+                                } else {
+                                    hold2xKeyJob?.cancel()
+                                    if (pendingHold2xKey == Key.DirectionRight || isHold2xSpeedActive) {
+                                        startTemporary2xSpeed()
+                                    }
+                                }
                             }
                             true
                         } else {
@@ -2825,7 +3081,9 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible) {
+            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv) {
+                val topControlsGuardPx = with(density) { 64.dp.toPx() }
+                val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
                     val downPos = down.position
@@ -2858,6 +3116,21 @@ fun VideoPlayerScreen(
                         downPos.y > (boxH - edgeGuardTopBottomPx) ||
                         downPos.x < edgeGuardSidePx ||
                         downPos.x > (boxW - edgeGuardSidePx)
+                    val inControlsBand = areControlsVisible && (
+                        downPos.y < topControlsGuardPx || downPos.y > (boxH - bottomControlsGuardPx)
+                    )
+                    val canHoldFor2x = !isTv &&
+                        !isLiveTv &&
+                        !inEdgeGuard &&
+                        !inControlsBand &&
+                        downPos.x >= boxW * 0.25f &&
+                        activeModal == PlayerSettingsModal.NONE &&
+                        errorMessage == null &&
+                        !isFillLoadingVisible &&
+                        !isXRayPanelOpen
+                    val hold2xThresholdMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 420L)
+                    val pressStartMs = System.currentTimeMillis()
+                    var isLongPress2xTriggered = false
 
                     var totalDx = 0f
                     var totalDy = 0f
@@ -2866,66 +3139,133 @@ fun VideoPlayerScreen(
                     var currentFraction = 0.5f
                     var maxVolume = 15
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (activeGesture == null && !canceledByChild && !change.isConsumed) {
-                                if (isAmbientModeActive) {
-                                    ambientStage = PauseAmbientStage.NONE
-                                    areControlsVisible = true
-                                    controlsInteractionNonce++
-                                } else {
-                                    areControlsVisible = !areControlsVisible
+                    try {
+                        while (true) {
+                            val waitingForHold2x = canHoldFor2x &&
+                                !isLongPress2xTriggered &&
+                                activeGesture == null &&
+                                !canceledByChild &&
+                                abs(totalDx) <= touchSlop &&
+                                abs(totalDy) <= touchSlop
+                            val event = if (waitingForHold2x) {
+                                val remainingMs = (hold2xThresholdMs - (System.currentTimeMillis() - pressStartMs))
+                                    .coerceAtLeast(1L)
+                                withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                            } else {
+                                awaitPointerEvent()
+                            }
+
+                            if (event == null) {
+                                // Hold threshold reached without dragging -> activate temporary 2x speed
+                                if (activeModal == PlayerSettingsModal.NONE &&
+                                    errorMessage == null &&
+                                    !isLiveTv &&
+                                    !isFillLoadingVisible &&
+                                    !isXRayPanelOpen
+                                ) {
+                                    isLongPress2xTriggered = true
+                                    startTemporary2xSpeed()
+                                }
+                                continue
+                            }
+
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (!isLongPress2xTriggered && activeGesture == null && !canceledByChild && !change.isConsumed) {
+                                    if (isAmbientModeActive) {
+                                        ambientStage = PauseAmbientStage.NONE
+                                        areControlsVisible = true
+                                        controlsInteractionNonce++
+                                    } else {
+                                        areControlsVisible = !areControlsVisible
+                                    }
+                                }
+                                if (activeGesture != null) {
+                                    isGestureDragging = false
+                                    gestureHudNonce++
+                                }
+                                break
+                            }
+
+                            if (isLongPress2xTriggered) {
+                                change.consume()
+                                continue
+                            }
+
+                            if (change.isConsumed && activeGesture == null) {
+                                break
+                            }
+
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (activeGesture == null &&
+                                !inEdgeGuard &&
+                                activeModal == PlayerSettingsModal.NONE &&
+                                errorMessage == null
+                            ) {
+                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
+                                    activeGesture = if (downPos.x >= boxW / 2f) {
+                                        PlayerGestureType.VOLUME
+                                    } else {
+                                        PlayerGestureType.BRIGHTNESS
+                                    }
+                                    isGestureDragging = true
+                                    when (activeGesture) {
+                                        PlayerGestureType.VOLUME -> {
+                                            val am = audioManager
+                                            maxVolume = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                                            val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                            currentFraction = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                            gestureHud = PlayerGestureHud(
+                                                type = PlayerGestureType.VOLUME,
+                                                percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
+                                            )
+                                        }
+                                        PlayerGestureType.BRIGHTNESS -> {
+                                            val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+                                            currentFraction = if (winBrightness in 0.01f..1f) {
+                                                winBrightness
+                                            } else {
+                                                val sysVal = runCatching {
+                                                    Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                                                }.getOrDefault(128)
+                                                (sysVal / 255f).coerceIn(0.05f, 1f)
+                                            }
+                                            gestureHud = PlayerGestureHud(
+                                                type = PlayerGestureType.BRIGHTNESS,
+                                                percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
+                                            )
+                                        }
+                                    }
+                                } else if (abs(totalDx) > touchSlop * 2f) {
+                                    canceledByChild = true
                                 }
                             }
-                            if (activeGesture != null) {
-                                isGestureDragging = false
-                                gestureHudNonce++
-                            }
-                            break
-                        }
 
-                        if (change.isConsumed && activeGesture == null) {
-                            break
-                        }
-
-                        val delta = change.positionChange()
-                        totalDx += delta.x
-                        totalDy += delta.y
-
-                        if (activeGesture == null &&
-                            !inEdgeGuard &&
-                            activeModal == PlayerSettingsModal.NONE &&
-                            errorMessage == null
-                        ) {
-                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
-                                activeGesture = if (downPos.x >= boxW / 2f) {
-                                    PlayerGestureType.VOLUME
-                                } else {
-                                    PlayerGestureType.BRIGHTNESS
-                                }
-                                isGestureDragging = true
-                                when (activeGesture) {
+                            val gesture = activeGesture
+                            if (gesture != null && delta.y != 0f) {
+                                change.consume()
+                                val deltaFraction = -delta.y / (boxH * 0.65f)
+                                when (gesture) {
                                     PlayerGestureType.VOLUME -> {
-                                        val am = audioManager
-                                        maxVolume = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                                        val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                                        currentFraction = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                        currentFraction = (currentFraction + deltaFraction).coerceIn(0f, 1f)
+                                        val targetStep = (currentFraction * maxVolume).roundToInt().coerceIn(0, maxVolume)
+                                        runCatching {
+                                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                        }
                                         gestureHud = PlayerGestureHud(
                                             type = PlayerGestureType.VOLUME,
                                             percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
                                         )
                                     }
                                     PlayerGestureType.BRIGHTNESS -> {
-                                        val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
-                                        currentFraction = if (winBrightness in 0.01f..1f) {
-                                            winBrightness
-                                        } else {
-                                            val sysVal = runCatching {
-                                                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-                                            }.getOrDefault(128)
-                                            (sysVal / 255f).coerceIn(0.05f, 1f)
+                                        currentFraction = (currentFraction + deltaFraction).coerceIn(0.01f, 1f)
+                                        activity?.window?.let { win ->
+                                            val lp = win.attributes
+                                            lp.screenBrightness = currentFraction
+                                            win.attributes = lp
                                         }
                                         gestureHud = PlayerGestureHud(
                                             type = PlayerGestureType.BRIGHTNESS,
@@ -2933,45 +3273,16 @@ fun VideoPlayerScreen(
                                         )
                                     }
                                 }
-                            } else if (abs(totalDx) > touchSlop * 2f) {
-                                canceledByChild = true
                             }
                         }
-
-                        val gesture = activeGesture
-                        if (gesture != null && delta.y != 0f) {
-                            change.consume()
-                            val deltaFraction = -delta.y / (boxH * 0.65f)
-                            when (gesture) {
-                                PlayerGestureType.VOLUME -> {
-                                    currentFraction = (currentFraction + deltaFraction).coerceIn(0f, 1f)
-                                    val targetStep = (currentFraction * maxVolume).roundToInt().coerceIn(0, maxVolume)
-                                    runCatching {
-                                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
-                                    }
-                                    gestureHud = PlayerGestureHud(
-                                        type = PlayerGestureType.VOLUME,
-                                        percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
-                                    )
-                                }
-                                PlayerGestureType.BRIGHTNESS -> {
-                                    currentFraction = (currentFraction + deltaFraction).coerceIn(0.01f, 1f)
-                                    activity?.window?.let { win ->
-                                        val lp = win.attributes
-                                        lp.screenBrightness = currentFraction
-                                        win.attributes = lp
-                                    }
-                                    gestureHud = PlayerGestureHud(
-                                        type = PlayerGestureType.BRIGHTNESS,
-                                        percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
-                                    )
-                                }
-                            }
+                    } finally {
+                        if (isLongPress2xTriggered) {
+                            stopTemporary2xSpeed()
                         }
-                    }
-                    if (isGestureDragging) {
-                        isGestureDragging = false
-                        gestureHudNonce++
+                        if (isGestureDragging) {
+                            isGestureDragging = false
+                            gestureHudNonce++
+                        }
                     }
                 }
             }
@@ -2996,10 +3307,12 @@ fun VideoPlayerScreen(
                         isFocusableInTouchMode = false
                         player = activeExoPlayer
                         keepScreenOn = shouldKeepScreenOn
-                        applySubtitleStyleToView(subtitleView, playbackSettings)
+                        playerViewRef = this
+                        applySubtitleStyleToView(subtitleView, livePlaybackSettings)
                     }
                 },
                 update = { view ->
+                    playerViewRef = view
                     if (view.player !== activeExoPlayer) {
                         view.player = activeExoPlayer
                     }
@@ -3012,9 +3325,12 @@ fun VideoPlayerScreen(
                         com.example.falcontv.data.model.VideoAspectRatio.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                         else -> AspectRatioFrameLayout.RESIZE_MODE_FILL // for fixed aspect ratios via Compose Modifier
                     }
-                    applySubtitleStyleToView(view.subtitleView, playbackSettings)
+                    applySubtitleStyleToView(view.subtitleView, livePlaybackSettings)
                 },
                 onRelease = { view ->
+                    if (playerViewRef === view) {
+                        playerViewRef = null
+                    }
                     view.keepScreenOn = false
                     view.player = null
                 },
@@ -3681,11 +3997,45 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        // Right side: CC, Aspect Ratio (direct cycle), Settings
+                        // Right side: Dialogue Boost, CC, Aspect Ratio (direct cycle), Settings
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isDialogueBoostEnabled) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .then(
+                                        if (isDialogueBoostEnabled) {
+                                            Modifier.border(
+                                                width = 1.dp,
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                                shape = CircleShape
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { toggleDialogueBoost() }
+                                    .padding(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.RecordVoiceOver,
+                                    contentDescription = "Diyalog Güçlendirme",
+                                    tint = if (isDialogueBoostEnabled) MaterialTheme.colorScheme.primary else Color.White
+                                )
+                            }
                             if (!isLiveTv || subtitleTracks.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
@@ -4410,9 +4760,36 @@ fun VideoPlayerScreen(
             )
         }
 
+        // Temporary Hold-for-2x Speed Indicator ("2x >>")
+        AnimatedVisibility(
+            visible = isHold2xSpeedActive && activeModal == PlayerSettingsModal.NONE,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -40 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -40 }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                .padding(top = 16.dp)
+        ) {
+            Surface(
+                color = Color(0xCC0D101B),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+            ) {
+                Text(
+                    text = "2x >>",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                )
+            }
+        }
+
         // UI Toast Overlay (Top-center for 1.2 seconds)
     AnimatedVisibility(
-        visible = uiToastMessage != null && activeModal == PlayerSettingsModal.NONE,
+        visible = uiToastMessage != null && !isHold2xSpeedActive && activeModal == PlayerSettingsModal.NONE,
         enter = fadeIn() + slideInVertically(initialOffsetY = { -50 }),
         exit = fadeOut() + slideOutVertically(targetOffsetY = { -50 }),
         modifier = Modifier
@@ -4658,6 +5035,7 @@ fun VideoPlayerScreen(
                         label = "Kapalı",
                         selected = areSubtitlesOff,
                         onClick = {
+                            smartRewindTempSubtitleActive = false
                             areSubtitlesOff = true
                             activeExoPlayer?.let { p ->
                                 p.trackSelectionParameters = p.trackSelectionParameters
@@ -4676,6 +5054,7 @@ fun VideoPlayerScreen(
                                 label = sub.label,
                                 selected = !areSubtitlesOff && sub.isSelected,
                                 onClick = {
+                                    smartRewindTempSubtitleActive = false
                                     areSubtitlesOff = false
                                     activeExoPlayer?.let { p ->
                                         p.trackSelectionParameters = p.trackSelectionParameters
@@ -4704,6 +5083,15 @@ fun VideoPlayerScreen(
                         modifier = Modifier.padding(vertical = 10.dp)
                     )
 
+                    SettingsMenuCardRow(
+                        icon = Icons.Default.TextFields,
+                        title = "Altyazı Stili",
+                        value = formatLiveSubtitleStyleSummary(livePlaybackSettings),
+                        onClick = { activeModal = PlayerSettingsModal.SUBTITLE_STYLE }
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
                     Button(
                         onClick = { activeModal = PlayerSettingsModal.EXTERNAL_SUBTITLE },
                         modifier = Modifier.fillMaxWidth(),
@@ -4724,6 +5112,88 @@ fun VideoPlayerScreen(
                             fontSize = 13.sp
                         )
                     }
+                }
+            }
+
+            PlayerSettingsModal.SUBTITLE_STYLE -> {
+                PlayerSelectionDialog(
+                    title = "Altyazı Stili",
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                ) {
+                    // Canlı stil önizlemesi (arka plandaki video altyazısı da eşzamanlı güncellenir)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A0D16))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val previewBg = Color(livePlaybackSettings.subtitleBackgroundStyle.argbColor)
+                        val previewTextColor = Color(livePlaybackSettings.subtitleTextColorHex)
+                        val previewFontSp = (14f * livePlaybackSettings.subtitleTextSizeScale)
+                            .coerceIn(11f, 22f)
+                            .sp
+                        Text(
+                            text = "Canlı altyazı önizleme",
+                            color = previewTextColor,
+                            fontSize = previewFontSp,
+                            fontWeight = if (livePlaybackSettings.subtitleBold) FontWeight.Bold else FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(previewBg)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    SectionHeader("Boyut")
+                    val currentScale = livePlaybackSettings.subtitleTextSizeScale
+                    SelectionRow(
+                        label = "Küçük",
+                        selected = currentScale < 1.0f,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textSizeScale = 0.85f) }
+                    )
+                    SelectionRow(
+                        label = "Orta",
+                        selected = currentScale in 1.0f..1.30f,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textSizeScale = 1.15f) }
+                    )
+                    SelectionRow(
+                        label = "Büyük",
+                        selected = currentScale > 1.30f,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textSizeScale = 1.45f) }
+                    )
+
+                    SectionHeader("Yazı Rengi")
+                    SelectionRow(
+                        label = "Beyaz",
+                        selected = livePlaybackSettings.subtitleTextColorHex == 0xFFFFFFFFL,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textColorHex = 0xFFFFFFFFL) }
+                    )
+                    SelectionRow(
+                        label = "Sarı",
+                        selected = livePlaybackSettings.subtitleTextColorHex == 0xFFFFEB3BL,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textColorHex = 0xFFFFEB3BL) }
+                    )
+
+                    SectionHeader("Arka Plan")
+                    SelectionRow(
+                        label = "Şeffaf",
+                        selected = livePlaybackSettings.subtitleBackgroundStyle == SubtitleBackgroundStyle.NONE,
+                        onClick = { applyAndPersistLiveSubtitleStyle(backgroundStyle = SubtitleBackgroundStyle.NONE) }
+                    )
+                    SelectionRow(
+                        label = "Yarı Saydam Siyah",
+                        selected = livePlaybackSettings.subtitleBackgroundStyle == SubtitleBackgroundStyle.SEMI_TRANSPARENT,
+                        onClick = { applyAndPersistLiveSubtitleStyle(backgroundStyle = SubtitleBackgroundStyle.SEMI_TRANSPARENT) }
+                    )
+                    SelectionRow(
+                        label = "Siyah Kutu",
+                        selected = livePlaybackSettings.subtitleBackgroundStyle == SubtitleBackgroundStyle.SOLID_BLACK,
+                        onClick = { applyAndPersistLiveSubtitleStyle(backgroundStyle = SubtitleBackgroundStyle.SOLID_BLACK) }
+                    )
                 }
             }
 
@@ -4754,6 +5224,7 @@ fun VideoPlayerScreen(
                     onSelectResult = { res ->
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleResult(res, pos).onSuccess { track ->
+                            smartRewindTempSubtitleActive = false
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
                             activeModal = PlayerSettingsModal.NONE
@@ -4762,6 +5233,7 @@ fun VideoPlayerScreen(
                     onSubmitUrl = { url, lang ->
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleUrl(url, lang, pos).onSuccess { track ->
+                            smartRewindTempSubtitleActive = false
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
                             activeModal = PlayerSettingsModal.NONE
@@ -4770,6 +5242,7 @@ fun VideoPlayerScreen(
                     onPickLocalFile = { uri, fileName, lang ->
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleUri(uri, fileName, lang, pos).onSuccess { track ->
+                            smartRewindTempSubtitleActive = false
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
                             activeModal = PlayerSettingsModal.NONE
@@ -4839,6 +5312,8 @@ fun VideoPlayerScreen(
                             label = if (speed == 1.0f) "1.0x (Normal)" else "${formatSpeed(speed)}x",
                             selected = playbackSpeed == speed,
                             onClick = {
+                                isHold2xSpeedActive = false
+                                speedBeforeHold2x = speed
                                 playbackSpeed = speed
                                 activeExoPlayer?.playbackParameters = PlaybackParameters(speed)
                                 activeModal = PlayerSettingsModal.NONE
@@ -4878,6 +5353,12 @@ fun VideoPlayerScreen(
                     title = "Ayarlar",
                     onDismiss = { activeModal = PlayerSettingsModal.NONE }
                 ) {
+                    SettingsToggleCardRow(
+                        icon = Icons.Default.RecordVoiceOver,
+                        title = "Diyalog Güçlendirme",
+                        checked = isDialogueBoostEnabled,
+                        onToggle = { toggleDialogueBoost() }
+                    )
                     SettingsMenuCardRow(
                         icon = Icons.Default.Link,
                         title = "Kaynak",
@@ -4896,6 +5377,12 @@ fun VideoPlayerScreen(
                             title = "Altyazı",
                             value = activeSubtitleSummary,
                             onClick = { activeModal = PlayerSettingsModal.SUBTITLE }
+                        )
+                        SettingsMenuCardRow(
+                            icon = Icons.Default.TextFields,
+                            title = "Altyazı Stili",
+                            value = formatLiveSubtitleStyleSummary(livePlaybackSettings),
+                            onClick = { activeModal = PlayerSettingsModal.SUBTITLE_STYLE }
                         )
                     }
                     if (videoQualities.isNotEmpty()) {
@@ -5503,6 +5990,125 @@ private fun SettingsMenuCardRow(
             )
         }
     }
+}
+
+@Composable
+private fun SettingsToggleCardRow(
+    icon: ImageVector,
+    title: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val initialFocusProvider = LocalSelectionDialogInitialFocus.current
+    val rowFocusRequester = remember { initialFocusProvider?.invoke() }
+    var isFocused by remember { mutableStateOf(false) }
+
+    val cardBg = when {
+        isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.07f)
+    }
+    val borderColor = when {
+        isFocused -> MaterialTheme.colorScheme.primary
+        checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+        else -> Color.White.copy(alpha = 0.14f)
+    }
+    val rowShape = RoundedCornerShape(if (isTv) 14.dp else 11.dp)
+
+    Surface(
+        shape = rowShape,
+        color = cardBg,
+        border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(rowShape)
+            .tvFocusHighlight(
+                shape = rowShape,
+                borderWidth = 2.dp,
+                scaleOnFocus = 1.02f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onToggle
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (isTv) 13.dp else 11.dp,
+                    vertical = if (isTv) 8.dp else 6.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (isFocused || checked) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(if (isTv) 20.dp else 18.dp)
+            )
+            Spacer(modifier = Modifier.width(if (isTv) 12.dp else 9.dp))
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = if (isTv) 14.sp else 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = null, // Row click handles both Touch and TV D-Pad OK cleanly
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                    uncheckedBorderColor = Color.White.copy(alpha = 0.30f)
+                )
+            )
+        }
+    }
+}
+
+private fun formatLiveSubtitleStyleSummary(settings: PlaybackSettings): String {
+    val sizeLabel = when {
+        settings.subtitleTextSizeScale < 1.0f -> "Küçük"
+        settings.subtitleTextSizeScale > 1.30f -> "Büyük"
+        else -> "Orta"
+    }
+    val colorLabel = when (settings.subtitleTextColorHex) {
+        0xFFFFEB3BL -> "Sarı"
+        0xFFFFFFFFL -> "Beyaz"
+        else -> SubtitleStyleDefaults.colorNameTr(settings.subtitleTextColorHex)
+    }
+    return "$sizeLabel • $colorLabel"
+}
+
+private fun selectSmartRewindSubtitleTrack(tracks: List<SubtitleTrackUi>): SubtitleTrackUi? {
+    if (tracks.isEmpty()) return null
+    val trLocale = Locale("tr", "TR")
+    val turkishMatch = tracks.firstOrNull { track ->
+        val fmt = track.group.getTrackFormat(track.trackIndex)
+        val lang = fmt.language?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val labelLower = track.label.lowercase(trLocale)
+        lang == "tr" ||
+            lang == "tur" ||
+            lang.startsWith("tr-") ||
+            lang.startsWith("tr_") ||
+            labelLower.contains("türkçe") ||
+            labelLower.contains("turkce") ||
+            labelLower.contains("turkish")
+    }
+    return turkishMatch ?: tracks.firstOrNull()
 }
 
 @Composable

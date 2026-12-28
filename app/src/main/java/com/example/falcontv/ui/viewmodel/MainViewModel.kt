@@ -1381,6 +1381,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSubtitleEdgeStyle(style: SubtitleEdgeStyle) =
         updatePlaybackSettings { it.copy(subtitleEdgeStyle = style) }
 
+    fun setDialogueBoostEnabled(enabled: Boolean) =
+        updatePlaybackSettings { it.copy(dialogueBoostEnabled = enabled) }
+
+    fun updateLiveSubtitleStyle(
+        textSizeScale: Float,
+        textColorHex: Long,
+        backgroundStyle: SubtitleBackgroundStyle
+    ) = updatePlaybackSettings {
+        it.copy(
+            subtitleTextSizeScale = textSizeScale.coerceIn(
+                SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE,
+                SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE
+            ),
+            subtitleTextColorHex = textColorHex,
+            subtitleBackgroundStyle = backgroundStyle
+        )
+    }
+
     fun resetSubtitleStyle() =
         updatePlaybackSettings { it.resetSubtitleStyle() }
 

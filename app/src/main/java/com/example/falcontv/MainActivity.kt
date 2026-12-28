@@ -8,10 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.KeyEvent
-import android.view.LayoutInflater
 import android.view.WindowManager
-import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -19,33 +16,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,46 +32,22 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.zIndex
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import com.example.falcontv.data.cast.FalconCastTvAdvertiser
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.ContentItem
@@ -103,11 +56,8 @@ import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
 import com.example.falcontv.data.update.UpdateNotificationHelper
-import com.example.falcontv.ui.player.PlayerNetworkPool
-
 import com.example.falcontv.ui.player.VideoPlayerScreen
 import com.example.falcontv.ui.player.WebPlayerScreen
-
 import com.example.falcontv.ui.screens.AccountSheet
 import com.example.falcontv.ui.screens.AppSettingsSheet
 import com.example.falcontv.ui.screens.AppUpdateDialog
@@ -120,13 +70,10 @@ import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
-import com.example.falcontv.ui.screens.extractYouTubeId
 import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
 import com.example.falcontv.ui.screens.isTelevisionDevice
-
 import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvFocusHighlight
-import com.example.falcontv.ui.screens.tvSafeOverscanPadding
 import com.example.falcontv.ui.theme.FalcontvTheme
 import com.example.falcontv.ui.theme.ProvideFalconStrings
 import com.example.falcontv.ui.viewmodel.MainViewModel
@@ -481,6 +428,14 @@ fun FalconTvApp(
                         playbackSettings = playbackSettings,
                         onAspectRatioChanged = { ratio -> viewModel.setVideoAspectRatio(ratio) },
                         onSubtitlePositionChanged = { pos -> viewModel.setSubtitlePosition(pos) },
+                        onDialogueBoostChanged = { enabled -> viewModel.setDialogueBoostEnabled(enabled) },
+                        onSubtitleStyleChanged = { scale, colorHex, bgStyle ->
+                            viewModel.updateLiveSubtitleStyle(
+                                textSizeScale = scale,
+                                textColorHex = colorHex,
+                                backgroundStyle = bgStyle
+                            )
+                        },
                         appOrientationMode = appSettings.orientationMode,
                         isSeries = isSeriesPlayback,
                         hasPreviousEpisode = adjacentEpisodes.previous != null,
