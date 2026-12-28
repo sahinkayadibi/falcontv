@@ -579,3 +579,15 @@ fun extractAgeRatingFromTv(contentRatings: TmdbContentRatingsResponse?): String 
     }
     return ""
 }
+
+data class TmdbPersonDetailResponse(
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String,
+    @SerializedName("birthday") val birthday: String?,
+    @SerializedName("place_of_birth") val placeOfBirth: String?,
+    @SerializedName("profile_path") val profilePath: String?,
+    @SerializedName("combined_credits") val combinedCredits: TmdbPersonCombinedCreditsResponse?
+) {
+    val fullProfileUrl: String
+        get() = if (profilePath.isNullOrBlank()) "" else "https://image.tmdb.org/t/p/w500$profilePath"
+}

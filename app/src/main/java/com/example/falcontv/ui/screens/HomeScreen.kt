@@ -2188,50 +2188,16 @@ fun FalconPosterCard(
                 isSquareIcon = contentItem.isPlatformLogoSquare
             )
             if (platformLogo != null) {
-                when {
-                    platformLogo.isCompactLogo -> {
-                        AsyncImage(
-                            model = platformLogo.model,
-                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                            contentScale = ContentScale.Fit,
-                            alignment = Alignment.TopStart,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(overlayPad)
-                                .sizeIn(
-                                    maxWidth = if (compact) 20.dp else 24.dp,
-                                    maxHeight = if (compact) 16.dp else 20.dp
-                                )
-                        )
-                    }
-                    platformLogo.isSquareIcon -> {
-                        AsyncImage(
-                            model = platformLogo.model,
-                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(overlayPad)
-                                .size(if (compact) 18.dp else 20.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                        )
-                    }
-                    else -> {
-                        AsyncImage(
-                            model = platformLogo.model,
-                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                            contentScale = ContentScale.Fit,
-                            alignment = Alignment.TopStart,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(overlayPad)
-                                .sizeIn(
-                                    maxWidth = if (compact) 36.dp else 42.dp,
-                                    maxHeight = if (compact) 15.dp else 18.dp
-                                )
-                        )
-                    }
-                }
+                AsyncImage(
+                    model = platformLogo.model,
+                    contentDescription = contentItem.providerName.ifBlank { "Platform" },
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.TopStart,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(overlayPad)
+                        .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
+                )
             }
 
             if (contentItem.rating.isNotBlank()) {

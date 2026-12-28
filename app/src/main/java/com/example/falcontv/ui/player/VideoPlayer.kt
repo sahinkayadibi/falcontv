@@ -101,6 +101,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
@@ -850,6 +851,46 @@ fun VideoPlayerScreen(
     var backgroundRestoreTrigger by remember { mutableIntStateOf(0) }
     var savedBackgroundPositionMs by remember(mediaItem.id) { mutableLongStateOf(mediaItem.startPositionMs) }
     var wasPlayingBeforeBackground by remember { mutableStateOf(true) }
+
+    var isXRayPanelOpen by remember { mutableStateOf(false) }
+    var xrayCastList by remember(mediaItem.id) { mutableStateOf<List<com.example.falcontv.data.tmdb.TmdbCastMember>>(emptyList()) }
+    var isXrayLoading by remember(mediaItem.id) { mutableStateOf(false) }
+    var expandedActorId by remember { mutableIntStateOf(-1) }
+    var expandedActorDetail by remember { mutableStateOf<com.example.falcontv.data.tmdb.TmdbPersonDetailResponse?>(null) }
+    var isActorDetailLoading by remember { mutableStateOf(false) }
+
+    val playerTmdbClient = remember { com.example.falcontv.data.tmdb.TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
+
+    LaunchedEffect(isXRayPanelOpen, mediaItem.title) {
+        if (isXRayPanelOpen && xrayCastList.isEmpty()) {
+            isXrayLoading = true
+            val cleanTitle = mediaItem.title
+                .substringBefore(" - ")
+                .replace(Regex("(?i)S\\d+E\\d+.*"), "")
+                .trim()
+            val searchRes = playerTmdbClient.searchMulti(cleanTitle).getOrNull()
+            val topResult = searchRes?.firstOrNull()
+            if (topResult != null) {
+                val cast = if (topResult.mediaType == "tv") {
+                    playerTmdbClient.getTvDetails(topResult.id).getOrNull()?.credits?.cast
+                } else {
+                    playerTmdbClient.getMovieDetails(topResult.id).getOrNull()?.credits?.cast
+                }
+                xrayCastList = cast.orEmpty()
+            }
+            isXrayLoading = false
+        }
+    }
+
+    LaunchedEffect(expandedActorId) {
+        if (expandedActorId > 0) {
+            isActorDetailLoading = true
+            expandedActorDetail = playerTmdbClient.getPersonDetail(expandedActorId).getOrNull()
+            isActorDetailLoading = false
+        } else {
+            expandedActorDetail = null
+        }
+    }
 
     // Loading / Switching Source Indicator State
     val isInitialOrSwitchLoading = errorMessage == null && (
@@ -2363,6 +2404,11 @@ fun VideoPlayerScreen(
     // 4) Close visible HUD controls -> 5) Exit player
     BackHandler(enabled = true) {
         when {
+            isXRayPanelOpen -> {
+                isXRayPanelOpen = false
+                expandedActorId = -1
+                activeExoPlayer?.play()
+            }
             activeModal != PlayerSettingsModal.NONE -> {
                 activeModal = PlayerSettingsModal.NONE
             }
@@ -2552,7 +2598,7 @@ fun VideoPlayerScreen(
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
+                if (isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
 
                 // Reset auto-hide and screensaver idle timer on any user key interaction
                 controlsInteractionNonce++
@@ -2766,6 +2812,11 @@ fun VideoPlayerScreen(
                                 areControlsVisible = true
                                 controlsInteractionNonce++
                             }
+                            true
+                        } else if (areControlsVisible && keyEvent.key == Key.DirectionUp && !isLiveTv && !isXRayPanelOpen) {
+                            isXRayPanelOpen = true
+                            expandedActorId = -1
+                            activeExoPlayer?.pause()
                             true
                         } else {
                             false
@@ -3029,6 +3080,40 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    if (!isLiveTv) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xCC8B5CF6),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+                                .clickable {
+                                    controlsInteractionNonce++
+                                    isXRayPanelOpen = true
+                                    expandedActorId = -1
+                                    activeExoPlayer?.pause()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Person,
+                                    contentDescription = "Oyuncular (X-Ray)",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Oyuncular (X-Ray)",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                     if (!isTv) {
                         IconButton(
@@ -4916,6 +5001,23 @@ fun VideoPlayerScreen(
 
             PlayerSettingsModal.NONE -> Unit
         }
+
+        XRayCastPanel(
+            isOpen = isXRayPanelOpen,
+            onClose = {
+                isXRayPanelOpen = false
+                expandedActorId = -1
+                activeExoPlayer?.play()
+            },
+            castList = xrayCastList,
+            isLoading = isXrayLoading,
+            expandedActorId = expandedActorId,
+            onActorClick = { id ->
+                expandedActorId = if (expandedActorId == id) -1 else id
+            },
+            expandedActorDetail = expandedActorDetail,
+            isActorDetailLoading = isActorDetailLoading
+        )
     }
 }
 
@@ -7065,6 +7167,303 @@ private fun PausedContentSideCard(
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+        }
+    }
+}
+
+private fun calculateAgeFromBirthday(birthday: String?): String {
+    if (birthday.isNullOrBlank()) return ""
+    return runCatching {
+        val parts = birthday.split("-")
+        if (parts.size >= 3) {
+            val birthYear = parts[0].toInt()
+            val birthMonth = parts[1].toInt()
+            val birthDay = parts[2].toInt()
+            val today = java.util.Calendar.getInstance()
+            var age = today.get(java.util.Calendar.YEAR) - birthYear
+            val currentMonth = today.get(java.util.Calendar.MONTH) + 1
+            val currentDay = today.get(java.util.Calendar.DAY_OF_MONTH)
+            if (currentMonth < birthMonth || (currentMonth == birthMonth && currentDay < birthDay)) {
+                age--
+            }
+            if (age in 0..120) "$age Yaşında" else ""
+        } else ""
+    }.getOrDefault("")
+}
+
+@Composable
+private fun XRayCastPanel(
+    isOpen: Boolean,
+    onClose: () -> Unit,
+    castList: List<com.example.falcontv.data.tmdb.TmdbCastMember>,
+    isLoading: Boolean,
+    expandedActorId: Int,
+    onActorClick: (Int) -> Unit,
+    expandedActorDetail: com.example.falcontv.data.tmdb.TmdbPersonDetailResponse?,
+    isActorDetailLoading: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!isOpen) return
+
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(isOpen) {
+        if (isOpen) {
+            delay(100)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.40f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose
+            )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = if (isTv) 380.dp else 320.dp)
+                .fillMaxWidth(0.45f)
+                .align(Alignment.CenterStart)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
+            color = Color.Black.copy(alpha = 0.78f),
+            shape = androidx.compose.ui.graphics.RectangleShape
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = Color(0xFF8B5CF6),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Oyuncular (X-Ray)",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF8B5CF6),
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                } else if (castList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Oyuncu bilgisi bulunamadı.",
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        itemsIndexed(castList) { index, actor ->
+                            val isExpanded = expandedActorId == actor.id
+                            val itemFocusRequester = if (index == 0) focusRequester else remember { FocusRequester() }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isExpanded) Color(0xFF1F1D2B) else Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isExpanded) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.12f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(itemFocusRequester)
+                                    .tvFocusHighlight(
+                                        shape = RoundedCornerShape(12.dp),
+                                        scaleOnFocus = 1.02f
+                                    )
+                                    .clickable {
+                                        onActorClick(actor.id)
+                                    }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        if (actor.fullProfileUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = actor.fullProfileUrl,
+                                                contentDescription = actor.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.15f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Person,
+                                                    contentDescription = null,
+                                                    tint = Color.White.copy(alpha = 0.6f)
+                                                )
+                                            }
+                                        }
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = actor.name,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val charName = actor.character?.trim()
+                                            Text(
+                                                text = if (!charName.isNullOrBlank()) "Portreler: $charName" else "Oyuncu",
+                                                color = Color.White.copy(alpha = 0.7f),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    if (isExpanded) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        if (isActorDetailLoading) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = Color(0xFF8B5CF6),
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            }
+                                        } else if (expandedActorDetail != null && expandedActorDetail.id == actor.id) {
+                                            val birthday = expandedActorDetail.birthday
+                                            val ageStr = calculateAgeFromBirthday(birthday)
+                                            val placeOfBirth = expandedActorDetail.placeOfBirth
+
+                                            if (!birthday.isNullOrBlank() || !placeOfBirth.isNullOrBlank()) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    if (!birthday.isNullOrBlank()) {
+                                                        Text(
+                                                            text = "Doğum Tarihi: $birthday${if (ageStr.isNotBlank()) " ($ageStr)" else ""}",
+                                                            color = Color.White.copy(alpha = 0.85f),
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
+                                                    if (!placeOfBirth.isNullOrBlank()) {
+                                                        Text(
+                                                            text = "Doğum Yeri: $placeOfBirth",
+                                                            color = Color.White.copy(alpha = 0.75f),
+                                                            fontSize = 11.sp
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                            }
+
+                                            val top3Credits = remember(expandedActorDetail) {
+                                                expandedActorDetail.combinedCredits?.cast.orEmpty()
+                                                    .filter { !it.displayTitle.isNullOrBlank() }
+                                                    .sortedByDescending { it.popularity ?: 0.0 }
+                                                    .distinctBy { it.displayTitle }
+                                                    .take(3)
+                                            }
+
+                                            if (top3Credits.isNotEmpty()) {
+                                                Text(
+                                                    text = "Diğer Popüler Yapımları:",
+                                                    color = Color(0xFF8B5CF6),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                top3Credits.forEach { credit ->
+                                                    val yearStr = credit.releaseYear.ifBlank { "" }
+                                                    Text(
+                                                        text = "• ${credit.displayTitle}${if (yearStr.isNotBlank()) " ($yearStr)" else ""}",
+                                                        color = Color.White.copy(alpha = 0.9f),
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

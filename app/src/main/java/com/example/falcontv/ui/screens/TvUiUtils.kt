@@ -1631,7 +1631,14 @@ fun SmartSignsRow(
         // 2. Tek satırda kompakt Türkçe özet metni (showLabels = true iken)
         if (showLabels) {
             val summaryText = remember(signs) {
-                signs.joinToString(" • ") { getRtukTurkishLabel(it) }
+                signs.filter { 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_6 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_7 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_10 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_13 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_16 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_18 
+                }.joinToString(" • ") { getRtukTurkishLabel(it) }
             }
             if (summaryText.isNotBlank()) {
                 Spacer(modifier = Modifier.width(2.dp))

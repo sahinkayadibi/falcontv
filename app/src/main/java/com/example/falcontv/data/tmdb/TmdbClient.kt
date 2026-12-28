@@ -375,10 +375,16 @@ class TmdbClient(private val apiKey: String) {
                 }
             if (items.isNotEmpty()) {
                 actorCreditsCache[cacheKey] = items
-                actorCreditsCache["id:$resolvedId"] = items
             }
             items
         }
+    }
+
+    suspend fun getPersonDetail(personId: Int): Result<TmdbPersonDetailResponse> = withContext(Dispatchers.IO) {
+        if (personId <= 0) return@withContext Result.failure(Exception("Geçersiz oyuncu ID"))
+        fetchData<TmdbPersonDetailResponse>(
+            "$baseUrl/person/$personId?api_key=$apiKey&language=$defaultLanguage&append_to_response=combined_credits"
+        )
     }
 
     private inline fun <reified T> fetchData(url: String): Result<T> {

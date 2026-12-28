@@ -206,13 +206,13 @@ fun ContentDetailScreen(
     val themeAccentColor = Color(0xFF8B5CF6)
 
     val sectionTabs = if (isSeries) {
-        listOf("Bölümler", "Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
+        listOf("Bölümler", "Detaylar", "Oyuncular", "Fragmanlar", "Benzerler")
     } else {
-        listOf("Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
+        listOf("Detaylar", "Oyuncular", "Fragmanlar", "Benzerler")
     }
 
     var activeTab by remember(detail.title) {
-        mutableStateOf(if (isSeries) "Bölümler" else "Oyuncular")
+        mutableStateOf(if (isSeries) "Bölümler" else "Detaylar")
     }
     val openTrailer: () -> Unit = {
         val id = youtubeId?.trim().orEmpty()
@@ -1339,7 +1339,7 @@ fun ContentDetailScreen(
                                     if (isLast) right = FocusRequester.Cancel
                                 }
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
-                                .clickable { openTrailer() }
+                                .clickable { activeTab = tab }
                         ) {
                             Text(
                                 text = tab,
