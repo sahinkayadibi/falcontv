@@ -122,6 +122,105 @@ object PlayerPlaybackHelper {
         return AdjacentEpisodes(previous = prev, next = next)
     }
 
+    /**
+     * Dizi bölümlerini sezon numarasına göre gruplar ve her sezon içindeki bölümleri artan sırada döndürür.
+     */
+    fun groupEpisodesBySeason(episodes: List<Episode>): Map<Int, List<Episode>> {
+        if (episodes.isEmpty()) return emptyMap()
+        val ordered = normalizeEpisodeOrderAscending(episodes)
+        return ordered.groupBy { episode ->
+            parseSeasonEpisodePair(episode)?.first ?: extractSeasonNumberFallback(episode) ?: 1
+        }.toSortedMap()
+    }
+
+    /**
+     * Mevcut oynatılan bölüm URL'sinin bulunduğu sezon numarasını döndürür.
+     */
+    fun findSeasonForEpisode(
+        episodesBySeason: Map<Int, List<Episode>>,
+        currentEpisodeUrl: String
+    ): Int {
+        if (episodesBySeason.isEmpty()) return 1
+        if (currentEpisodeUrl.isNotBlank()) {
+            val currentKey = WatchProgressHelper.normalizeEpisodeKey(currentEpisodeUrl)
+            for ((season, list) in episodesBySeason) {
+                if (list.any { WatchProgressHelper.normalizeEpisodeKey(it.url) == currentKey }) {
+                    return season
+                }
+            }
+        }
+        return episodesBySeason.keys.firstOrNull() ?: 1
+    }
+
+    /**
+     * Bölüm numarası (örn. "1. Bölüm") ve temiz bölüm başlığını (örn. "Pilot") döndürür.
+     */
+    fun formatEpisodeDisplayInfo(
+        episode: Episode,
+        fallbackIndexInSeason: Int
+    ): Pair<String, String> {
+        val parsed = parseSeasonEpisodePair(episode)
+        val epNum = parsed?.second ?: (fallbackIndexInSeason + 1)
+        val numberBadge = "$epNum. Bölüm"
+
+        val rawTitle = episode.title.trim()
+        val cleanedTitle = rawTitle
+            .replace(Regex("""^(?:s\d+\s*[-•.:]?\s*)?(?:b|e)\d+\s*[-•.:|]*\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^\d+\s*\.?\s*sezon\s*\d+\s*\.?\s*b[öo]l[üu]m\s*[-•.:|]*\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^\d+\s*\.?\s*b[öo]l[üu]m\s*[-•.:|]*\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val displayTitle = cleanedTitle.ifBlank {
+            rawTitle.ifBlank { episode.episodeCode.ifBlank { numberBadge } }
+        }
+        return numberBadge to displayTitle
+    }
+
+    /**
+     * Sonraki Bölüm geri sayım kartında gösterilecek kısa başlığı üretir.
+     */
+    fun formatNextEpisodeCardTitle(episode: Episode?): String {
+        if (episode == null) return "Sonraki Bölüm"
+        val parsed = parseSeasonEpisodePair(episode)
+        val prefix = when {
+            parsed != null -> "S${parsed.first} B${parsed.second}"
+            episode.episodeCode.isNotBlank() -> episode.episodeCode.trim()
+            else -> ""
+        }
+        val (_, cleanTitle) = formatEpisodeDisplayInfo(episode, fallbackIndexInSeason = 0)
+        return when {
+            prefix.isNotBlank() && cleanTitle.isNotBlank() &&
+                !cleanTitle.equals(prefix, ignoreCase = true) -> "$prefix • $cleanTitle"
+            cleanTitle.isNotBlank() -> cleanTitle
+            prefix.isNotBlank() -> prefix
+            else -> "Sonraki Bölüm"
+        }
+    }
+
+    /**
+     * İzlenen bölümün bitmesine son 40 saniye (veya sürenin son %3'ü) kaldığında
+     * sonraki bölüm geri sayım kartının gösterilip gösterilmeyeceğini belirler.
+     */
+    fun shouldShowAutoNextCountdown(
+        isSeries: Boolean,
+        hasNextEpisode: Boolean,
+        hasReachedReady: Boolean,
+        isDismissedForEpisode: Boolean,
+        currentPositionMs: Long,
+        totalDurationMs: Long
+    ): Boolean {
+        if (!isSeries || !hasNextEpisode || !hasReachedReady || isDismissedForEpisode) return false
+        if (totalDurationMs < 20_000L || currentPositionMs <= 0L) return false
+        val remainingMs = (totalDurationMs - currentPositionMs).coerceAtLeast(0L)
+        if (remainingMs <= 0L) return false
+        val threePercentMs = (totalDurationMs * 0.03).toLong()
+        val triggerWindowMs = if (totalDurationMs >= 60_000L) {
+            maxOf(40_000L, threePercentMs)
+        } else {
+            minOf(40_000L, maxOf(threePercentMs, (totalDurationMs * 0.20).toLong()))
+        }
+        return remainingMs <= triggerWindowMs
+    }
+
     private fun normalizeEpisodeOrderAscending(episodes: List<Episode>): List<Episode> {
         val parsed = episodes.map { ep -> ep to parseSeasonEpisodePair(ep) }
         val firstKey = parsed.firstOrNull { it.second != null }?.second
@@ -139,11 +238,22 @@ object PlayerPlaybackHelper {
             val e = match.groupValues[2].toIntOrNull()
             if (s != null && e != null) return s to e
         }
+        // Fallback: TMDB episode URL query params (?season=2&episode=5)
+        val urlSeason = Regex("""[?&]season=(\d+)""", RegexOption.IGNORE_CASE).find(episode.url)?.groupValues?.get(1)?.toIntOrNull()
+        val urlEp = Regex("""[?&]episode=(\d+)""", RegexOption.IGNORE_CASE).find(episode.url)?.groupValues?.get(1)?.toIntOrNull()
+        if (urlSeason != null && urlEp != null) return urlSeason to urlEp
+
         EPISODE_ONLY_REGEX.find(text)?.let { match ->
             val e = match.groupValues[1].toIntOrNull() ?: match.groupValues[2].toIntOrNull()
             if (e != null) return 1 to e
         }
         return null
+    }
+
+    private fun extractSeasonNumberFallback(episode: Episode): Int? {
+        val text = "${episode.episodeCode} ${episode.title}"
+        return Regex("""(?:s|sezon\s*)(\d+)""", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
     private fun comparePairs(a: Pair<Int, Int>, b: Pair<Int, Int>): Int {

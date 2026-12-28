@@ -291,6 +291,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _currentPlayingEpisodeTitle = MutableStateFlow("")
 
+    private val _currentPlayingEpisodeUrl = MutableStateFlow("")
+    val currentPlayingEpisodeUrl: StateFlow<String> = _currentPlayingEpisodeUrl.asStateFlow()
+
     private val _streamExtractError = MutableStateFlow<String?>(null)
     val streamExtractError: StateFlow<String?> = _streamExtractError.asStateFlow()
 
@@ -825,6 +828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         continueWatchingDetailPreloadJob?.cancel()
         currentContentDetailUrl = progress.contentDetailUrl
         activeWatchProgressMeta = progress
+        _currentPlayingEpisodeUrl.value = progress.episodeUrl
         pendingResumePositionMs = if (progress.isResumable) progress.positionMs else 0L
 
         val targetDetailItem = if (_selectedContentDetail.value == null) {
@@ -1781,7 +1785,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findAdjacentEpisodesForCurrentPlayback(): AdjacentEpisodes {
         val detail = _selectedContentDetail.value ?: return AdjacentEpisodes()
-        val currentEpUrl = activeWatchProgressMeta?.episodeUrl.orEmpty()
+        val currentEpUrl = _currentPlayingEpisodeUrl.value.ifBlank {
+            activeWatchProgressMeta?.episodeUrl.orEmpty()
+        }
         return PlayerPlaybackHelper.findAdjacentEpisodes(detail.episodes, currentEpUrl)
     }
 
@@ -2989,6 +2995,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeSwitchSourceJob = null
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
         activeWatchProgressMeta = null
+        _currentPlayingEpisodeUrl.value = ""
         pendingResumePositionMs = 0L
         _isSwitchingSource.value = false
         _streamExtractError.value = null
@@ -5952,6 +5959,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             _currentPlayingEpisodeTitle.value = title
+            _currentPlayingEpisodeUrl.value = episode.url
             startImmediatePlayerLoading(
                 title = title,
                 posterUrl = overridePosterUrl.ifBlank { episode.thumbnailUrl },
@@ -7509,6 +7517,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
         resetPlaybackRecoverySession()
         _activeLiveTvChannelId.value = null
+        _currentPlayingEpisodeUrl.value = ""
         _playingMedia.value = null
         _playingWebPage.value = null
         _isSwitchingSource.value = false

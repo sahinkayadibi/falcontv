@@ -189,6 +189,7 @@ fun FalconTvApp(
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val activeLiveTvChannelId by viewModel.activeLiveTvChannelId.collectAsState()
+    val currentPlayingEpisodeUrl by viewModel.currentPlayingEpisodeUrl.collectAsState()
     val remoteCastSeekRequest by viewModel.remoteCastSeekRequest.collectAsState()
     val lastCastReceivedNotice by viewModel.lastCastReceivedNotice.collectAsState()
 
@@ -377,13 +378,21 @@ fun FalconTvApp(
                 }
 
                 if (currentPlaying != null) {
-                    val adjacentEpisodes = remember(currentPlaying, selectedContentDetail) {
-                        viewModel.findAdjacentEpisodesForCurrentPlayback()
+                    val isLiveTvPlayback = activeLiveTvChannelId != null
+                    val adjacentEpisodes = remember(currentPlaying, selectedContentDetail, currentPlayingEpisodeUrl, isLiveTvPlayback) {
+                        if (isLiveTvPlayback) com.example.falcontv.ui.player.AdjacentEpisodes()
+                        else viewModel.findAdjacentEpisodesForCurrentPlayback()
                     }
-                    val isSeriesPlayback = remember(currentPlaying, selectedContentDetail, adjacentEpisodes) {
-                        viewModel.isCurrentPlaybackSeries() ||
-                            adjacentEpisodes.previous != null ||
-                            adjacentEpisodes.next != null
+                    val isSeriesPlayback = remember(currentPlaying, selectedContentDetail, adjacentEpisodes, isLiveTvPlayback) {
+                        !isLiveTvPlayback && (
+                            viewModel.isCurrentPlaybackSeries() ||
+                                adjacentEpisodes.previous != null ||
+                                adjacentEpisodes.next != null ||
+                                (selectedContentDetail?.episodes?.size ?: 0) > 1
+                            )
+                    }
+                    val seriesEpisodesForPlayer = remember(selectedContentDetail, isSeriesPlayback) {
+                        if (isSeriesPlayback) selectedContentDetail?.episodes.orEmpty() else emptyList()
                     }
 
                     val subtitleSearchContext = remember(
@@ -403,7 +412,6 @@ fun FalconTvApp(
                             }
                         }
                     }
-                    val isLiveTvPlayback = activeLiveTvChannelId != null
                     val orderedPlayerLiveChannels = remember(liveTvChannels, liveTvFavoriteKeySet, isLiveTvPlayback) {
                         if (!isLiveTvPlayback) {
                             emptyList()
@@ -440,6 +448,12 @@ fun FalconTvApp(
                         isSeries = isSeriesPlayback,
                         hasPreviousEpisode = adjacentEpisodes.previous != null,
                         hasNextEpisode = adjacentEpisodes.next != null,
+                        seriesEpisodes = seriesEpisodesForPlayer,
+                        currentEpisodeUrl = if (isSeriesPlayback) currentPlayingEpisodeUrl else "",
+                        nextEpisode = if (isSeriesPlayback) adjacentEpisodes.next else null,
+                        onSelectEpisode = { episode ->
+                            viewModel.playEpisode(episode, startFromBeginning = false)
+                        },
                         pausedContentInfo = pausedContentInfo,
                         contentLogoUrl = if (isLiveTvPlayback) null else selectedContentDetail?.logoUrl,
                         isLiveTv = isLiveTvPlayback,

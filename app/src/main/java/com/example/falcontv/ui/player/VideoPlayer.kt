@@ -81,6 +81,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -250,6 +251,7 @@ import com.example.falcontv.data.cast.SystemCastFallback
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.DiscoveryCatalogs
+import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PlaybackSettings
@@ -264,6 +266,7 @@ import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
+import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ResilientDns
 import com.example.falcontv.data.scraper.StreamPlaybackUtils
 import com.example.falcontv.data.subtitle.ExternalSubtitleResult
@@ -740,6 +743,10 @@ fun VideoPlayerScreen(
     isSeries: Boolean = false,
     hasPreviousEpisode: Boolean = false,
     hasNextEpisode: Boolean = false,
+    seriesEpisodes: List<Episode> = emptyList(),
+    currentEpisodeUrl: String = "",
+    nextEpisode: Episode? = null,
+    onSelectEpisode: (Episode) -> Unit = {},
     pausedContentInfo: PlayerPausedContentInfo? = null,
     contentLogoUrl: String? = null,
     isLiveTv: Boolean = false,
@@ -811,6 +818,7 @@ fun VideoPlayerScreen(
     val latestOnSubtitleStyleChanged by rememberUpdatedState(onSubtitleStyleChanged)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
     val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
+    val latestOnSelectEpisode by rememberUpdatedState(onSelectEpisode)
     val latestOnSelectLiveTvChannel by rememberUpdatedState(onSelectLiveTvChannel)
     val latestOnPlayPreviousLiveChannel by rememberUpdatedState(onPlayPreviousLiveChannel)
     val latestOnPlayNextLiveChannel by rememberUpdatedState(onPlayNextLiveChannel)
@@ -822,7 +830,7 @@ fun VideoPlayerScreen(
     val latestOnQualityUpgradeRollback by rememberUpdatedState(onQualityUpgradeRollback)
     val latestOnQualityUpgradePromptDismissed by rememberUpdatedState(onQualityUpgradePromptDismissed)
     val latestPlaybackSettings by rememberUpdatedState(playbackSettings)
-    val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode)
+    val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode || nextEpisode != null)
     val latestAppOrientationMode by rememberUpdatedState(appOrientationMode)
     val latestMediaItem by rememberUpdatedState(mediaItem)
     val latestOnSwitchSource by rememberUpdatedState(onSwitchSource)
@@ -861,6 +869,12 @@ fun VideoPlayerScreen(
     var backgroundRestoreTrigger by remember { mutableIntStateOf(0) }
     var savedBackgroundPositionMs by remember(mediaItem.id) { mutableLongStateOf(mediaItem.startPositionMs) }
     var wasPlayingBeforeBackground by remember { mutableStateOf(true) }
+
+    var isEpisodeDrawerOpen by remember { mutableStateOf(false) }
+    var isAutoNextDismissedForEpisode by remember(mediaItem.id, currentEpisodeUrl) { mutableStateOf(false) }
+    var autoNextCountdownSeconds by remember(mediaItem.id, currentEpisodeUrl) { mutableIntStateOf(10) }
+    var isAutoNextCardFocused by remember { mutableStateOf(false) }
+    val autoNextWatchNowFocusRequester = remember { FocusRequester() }
 
     var isXRayPanelOpen by remember { mutableStateOf(false) }
     var xrayCastList by remember(mediaItem.id) { mutableStateOf<List<com.example.falcontv.data.tmdb.TmdbCastMember>>(emptyList()) }
@@ -1228,7 +1242,11 @@ fun VideoPlayerScreen(
                     if (dur > 0L) {
                         latestOnProgressUpdate(dur, dur)
                     }
-                    if (!didAutoTriggerNext && latestPlaybackSettings.autoPlayNextEpisode && latestHasNextEpisode) {
+                    if (!didAutoTriggerNext &&
+                        !isAutoNextDismissedForEpisode &&
+                        latestPlaybackSettings.autoPlayNextEpisode &&
+                        latestHasNextEpisode
+                    ) {
                         didAutoTriggerNext = true
                         latestOnPlayNextEpisode()
                     }
@@ -2275,11 +2293,13 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list)
+    // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list or episode drawer open)
     LaunchedEffect(
         areControlsVisible,
         isPlaying,
         activeModal,
+        isEpisodeDrawerOpen,
+        isXRayPanelOpen,
         controlsInteractionNonce,
         isChannelListScrolling,
         showLiveChannelDrawer
@@ -2287,6 +2307,8 @@ fun VideoPlayerScreen(
         if (areControlsVisible &&
             isPlaying &&
             activeModal == PlayerSettingsModal.NONE &&
+            !isEpisodeDrawerOpen &&
+            !isXRayPanelOpen &&
             !isChannelListScrolling
         ) {
             val hideDelayMs = when {
@@ -2339,6 +2361,8 @@ fun VideoPlayerScreen(
         isPlaying,
         isFillLoadingVisible,
         activeModal,
+        isEpisodeDrawerOpen,
+        isXRayPanelOpen,
         errorMessage,
         controlsInteractionNonce
     ) {
@@ -2346,6 +2370,8 @@ fun VideoPlayerScreen(
         val canTriggerAmbient = !isPlaying &&
             !isFillLoadingVisible &&
             activeModal == PlayerSettingsModal.NONE &&
+            !isEpisodeDrawerOpen &&
+            !isXRayPanelOpen &&
             errorMessage == null
 
         if (canTriggerAmbient) {
@@ -2505,11 +2531,15 @@ fun VideoPlayerScreen(
     }
 
     // Layered Back Button flow:
-    // 1) Close open settings modal -> 2) Exit ambient logo overlay ->
-    // 3) Exit immediately if still loading initial stream ->
-    // 4) Close visible HUD controls -> 5) Exit player
+    // 1) Close open episode switcher panel -> 2) Close X-Ray / settings modal ->
+    // 3) Exit ambient logo overlay -> 4) Exit immediately if still loading initial stream ->
+    // 5) Close visible HUD controls -> 6) Exit player
     BackHandler(enabled = true) {
         when {
+            isEpisodeDrawerOpen -> {
+                isEpisodeDrawerOpen = false
+                controlsInteractionNonce++
+            }
             isXRayPanelOpen -> {
                 isXRayPanelOpen = false
                 expandedActorId = -1
@@ -2575,8 +2605,8 @@ fun VideoPlayerScreen(
     }
 
     // Keep D-Pad focus anchored at all times (Error Retry -> Channel List / Play-Pause when HUD opens -> Root player when HUD hides)
-    LaunchedEffect(areControlsVisible, activeModal, errorMessage) {
-        if (activeModal != PlayerSettingsModal.NONE) return@LaunchedEffect
+    LaunchedEffect(areControlsVisible, activeModal, isEpisodeDrawerOpen, isXRayPanelOpen, errorMessage) {
+        if (activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen || isXRayPanelOpen) return@LaunchedEffect
         delay(60L)
         when {
             errorMessage != null -> retryButtonFocusRequester.safeRequestFocus()
@@ -2594,7 +2624,9 @@ fun VideoPlayerScreen(
             }
             else -> {
                 requestLiveChannelListFocusOnOpen = false
-                rootPlayerFocusRequester.safeRequestFocus()
+                if (!isAutoNextCardFocused) {
+                    rootPlayerFocusRequester.safeRequestFocus()
+                }
             }
         }
     }
@@ -2638,8 +2670,70 @@ fun VideoPlayerScreen(
     val edgeGuardTopBottomPx = with(density) { 48.dp.toPx() }
     val edgeGuardSidePx = with(density) { 20.dp.toPx() }
 
-    // Precompute skip intro / credits availability so root key handler knows when floating skip pill is active
-    val isSeriesContent = isSeries || hasPreviousEpisode || hasNextEpisode
+    // Precompute skip intro / credits & series episode switcher / auto-next state
+    val isSeriesContent = !isLiveTv && (isSeries || hasPreviousEpisode || hasNextEpisode || seriesEpisodes.size > 1)
+    val hasSeriesEpisodeSwitcher = isSeriesContent && seriesEpisodes.isNotEmpty()
+
+    val isAutoNextWindowActive = PlayerPlaybackHelper.shouldShowAutoNextCountdown(
+        isSeries = isSeriesContent,
+        hasNextEpisode = latestHasNextEpisode,
+        hasReachedReady = hasReachedReady,
+        isDismissedForEpisode = isAutoNextDismissedForEpisode,
+        currentPositionMs = currentPositionMs,
+        totalDurationMs = totalDurationMs
+    )
+    val isAutoNextCardVisible = isAutoNextWindowActive &&
+        !didAutoTriggerNext &&
+        errorMessage == null &&
+        !isSwitchingSource &&
+        !isFillLoadingVisible &&
+        activeModal == PlayerSettingsModal.NONE &&
+        !isEpisodeDrawerOpen &&
+        !isXRayPanelOpen
+
+    // Reset 10-second countdown if user seeks back outside the end-of-episode trigger window
+    LaunchedEffect(isAutoNextWindowActive, mediaItem.id, currentEpisodeUrl) {
+        if (!isAutoNextWindowActive) {
+            autoNextCountdownSeconds = 10
+            isAutoNextCardFocused = false
+        }
+    }
+
+    // Countdown tick (10 -> 0) while Auto-Next card is visible and video is playing
+    LaunchedEffect(isAutoNextCardVisible, isPlaying, mediaItem.id, currentEpisodeUrl) {
+        if (!isAutoNextCardVisible || !isPlaying) return@LaunchedEffect
+        while (autoNextCountdownSeconds > 0 && !isAutoNextDismissedForEpisode && !didAutoTriggerNext) {
+            delay(1_000L)
+            autoNextCountdownSeconds = (autoNextCountdownSeconds - 1).coerceAtLeast(0)
+        }
+        if (autoNextCountdownSeconds <= 0 && !isAutoNextDismissedForEpisode && !didAutoTriggerNext && latestHasNextEpisode) {
+            didAutoTriggerNext = true
+            val dur = activeExoPlayer?.duration?.coerceAtLeast(0L) ?: totalDurationMs
+            if (dur > 0L) {
+                latestOnProgressUpdate(dur, dur)
+            }
+            latestOnPlayNextEpisode()
+        }
+    }
+
+    // Default TV focus onto "Hemen İzle" button when Auto-Next card appears
+    LaunchedEffect(isAutoNextCardVisible, isTv) {
+        if (isAutoNextCardVisible && isTv) {
+            delay(80L)
+            autoNextWatchNowFocusRequester.safeRequestFocus()
+        } else if (!isAutoNextCardVisible && isAutoNextCardFocused) {
+            isAutoNextCardFocused = false
+            delay(60L)
+            if (activeModal == PlayerSettingsModal.NONE && !isEpisodeDrawerOpen && !isXRayPanelOpen && errorMessage == null) {
+                if (areControlsVisible) {
+                    playPauseFocusRequester.safeRequestFocus()
+                } else {
+                    rootPlayerFocusRequester.safeRequestFocus()
+                }
+            }
+        }
+    }
+
     val introSkipSpec = PlayerPlaybackHelper.resolveIntroSkipSpec(
         skipEnabled = playbackSettings.skipIntrosAndCredits,
         hasReachedReady = hasReachedReady,
@@ -2648,17 +2742,18 @@ fun VideoPlayerScreen(
         currentPositionMs = currentPositionMs,
         totalDurationMs = totalDurationMs
     )
-    val showSkipCreditsButton = PlayerPlaybackHelper.shouldShowCreditsSkip(
+    val showSkipCreditsButton = !isAutoNextCardVisible && PlayerPlaybackHelper.shouldShowCreditsSkip(
         skipEnabled = playbackSettings.skipIntrosAndCredits,
         hasReachedReady = hasReachedReady,
         hasAlreadySkippedCredits = hasSkippedCredits,
-        hasNextEpisode = hasNextEpisode,
+        hasNextEpisode = latestHasNextEpisode,
         currentPositionMs = currentPositionMs,
         totalDurationMs = totalDurationMs
     )
     val isSkipPillVisible = (introSkipSpec != null || showSkipCreditsButton) &&
         errorMessage == null &&
-        !isSwitchingSource
+        !isSwitchingSource &&
+        !isEpisodeDrawerOpen
 
     var seekDeltaAccumulator by remember { mutableStateOf(0L) }
     LaunchedEffect(seekDeltaAccumulator) {
@@ -2673,6 +2768,7 @@ fun VideoPlayerScreen(
             errorMessage != null ||
             activeModal != PlayerSettingsModal.NONE ||
             isFillLoadingVisible ||
+            isEpisodeDrawerOpen ||
             isXRayPanelOpen
         ) {
             return
@@ -2696,11 +2792,12 @@ fun VideoPlayerScreen(
         activeExoPlayer?.playbackParameters = PlaybackParameters(restoreSpeed)
     }
 
-    LaunchedEffect(activeModal, errorMessage, isLiveTv, isStoppedInBackground, isXRayPanelOpen) {
+    LaunchedEffect(activeModal, errorMessage, isLiveTv, isStoppedInBackground, isEpisodeDrawerOpen, isXRayPanelOpen) {
         if (activeModal != PlayerSettingsModal.NONE ||
             errorMessage != null ||
             isLiveTv ||
             isStoppedInBackground ||
+            isEpisodeDrawerOpen ||
             isXRayPanelOpen
         ) {
             stopTemporary2xSpeed()
@@ -2787,7 +2884,7 @@ fun VideoPlayerScreen(
                     ) {
                         val was2x = isHold2xSpeedActive
                         stopTemporary2xSpeed()
-                        if (!was2x && !isXRayPanelOpen && activeModal == PlayerSettingsModal.NONE && errorMessage == null) {
+                        if (!was2x && !isEpisodeDrawerOpen && !isXRayPanelOpen && activeModal == PlayerSettingsModal.NONE && errorMessage == null) {
                             seekByDeltaMs(10_000L)
                             areControlsVisible = true
                             controlsInteractionNonce++
@@ -2801,6 +2898,7 @@ fun VideoPlayerScreen(
                         stopTemporary2xSpeed()
                         if (!was2x &&
                             !areControlsVisible &&
+                            !isEpisodeDrawerOpen &&
                             !isXRayPanelOpen &&
                             activeModal == PlayerSettingsModal.NONE &&
                             errorMessage == null &&
@@ -2817,7 +2915,14 @@ fun VideoPlayerScreen(
                 }
 
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
+                if (isEpisodeDrawerOpen || isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) {
+                    if (isEpisodeDrawerOpen && (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)) {
+                        isEpisodeDrawerOpen = false
+                        controlsInteractionNonce++
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
 
                 // Reset auto-hide and screensaver idle timer on any user key interaction
                 controlsInteractionNonce++
@@ -2982,7 +3087,8 @@ fun VideoPlayerScreen(
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            if ((isSkipPillVisible && isSkipPillFocused) ||
+                            if ((isAutoNextCardVisible && isAutoNextCardFocused) ||
+                                (isSkipPillVisible && isSkipPillFocused) ||
                                 (visibleUpgradePrompt != null && isUpgradePromptFocused)
                             ) {
                                 false
@@ -2997,26 +3103,32 @@ fun VideoPlayerScreen(
                     }
                     Key.DirectionLeft -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            if (showLiveChannelDrawer) {
+                            if (isAutoNextCardVisible && isAutoNextCardFocused) {
+                                false
+                            } else if (showLiveChannelDrawer) {
                                 requestLiveChannelListFocusOnOpen = true
                                 areControlsVisible = true
                                 controlsInteractionNonce++
+                                true
                             } else {
                                 seekByDeltaMs(-10_000L)
                                 requestSeekBarFocusOnOpen = true
                                 areControlsVisible = true
                                 controlsInteractionNonce++
+                                true
                             }
-                            true
                         } else {
                             false
                         }
                     }
                     Key.DirectionRight -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            if (isLiveTv) {
+                            if (isAutoNextCardVisible && isAutoNextCardFocused) {
+                                false
+                            } else if (isLiveTv) {
                                 areControlsVisible = true
                                 controlsInteractionNonce++
+                                true
                             } else {
                                 val repeatCount = keyEvent.nativeKeyEvent.repeatCount
                                 if (repeatCount == 0) {
@@ -3034,8 +3146,8 @@ fun VideoPlayerScreen(
                                         startTemporary2xSpeed()
                                     }
                                 }
+                                true
                             }
-                            true
                         } else {
                             false
                         }
@@ -3055,6 +3167,8 @@ fun VideoPlayerScreen(
                                 }
                                 isQuickChannelStripVisible = true
                                 quickChannelStripNonce++
+                            } else if (isAutoNextCardVisible && !isAutoNextCardFocused) {
+                                autoNextWatchNowFocusRequester.safeRequestFocus()
                             } else if (isSkipPillVisible && !isSkipPillFocused) {
                                 skipPillFocusRequester.safeRequestFocus()
                             } else if (keyEvent.key == Key.DirectionUp &&
@@ -3069,7 +3183,7 @@ fun VideoPlayerScreen(
                                 controlsInteractionNonce++
                             }
                             true
-                        } else if (areControlsVisible && keyEvent.key == Key.DirectionUp && !isLiveTv && !isXRayPanelOpen) {
+                        } else if (areControlsVisible && keyEvent.key == Key.DirectionUp && !isLiveTv && !isXRayPanelOpen && !isEpisodeDrawerOpen) {
                             isXRayPanelOpen = true
                             expandedActorId = -1
                             activeExoPlayer?.pause()
@@ -3081,11 +3195,14 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv) {
+            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv, isEpisodeDrawerOpen) {
                 val topControlsGuardPx = with(density) { 64.dp.toPx() }
                 val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
+                    if (isEpisodeDrawerOpen) {
+                        return@awaitEachGesture
+                    }
                     val downPos = down.position
                     // Let Quick EPG mini channel strip consume its own taps and scrolling
                     val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
@@ -3127,6 +3244,7 @@ fun VideoPlayerScreen(
                         activeModal == PlayerSettingsModal.NONE &&
                         errorMessage == null &&
                         !isFillLoadingVisible &&
+                        !isEpisodeDrawerOpen &&
                         !isXRayPanelOpen
                     val hold2xThresholdMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 420L)
                     val pressStartMs = System.currentTimeMillis()
@@ -3960,11 +4078,59 @@ fun VideoPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left side: clean & empty for VOD; Live TV prev/next channel buttons if applicable
+                        // Left side: Series "Bölümler" button (only for series) or Live TV prev/next channel buttons
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (hasSeriesEpisodeSwitcher) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isEpisodeDrawerOpen) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.14f)
+                                    },
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isEpisodeDrawerOpen) {
+                                            Color.White.copy(alpha = 0.7f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.28f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.06f)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            controlsInteractionNonce++
+                                            isEpisodeDrawerOpen = true
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.List,
+                                            contentDescription = "Bölümler",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Bölümler",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                             if (hasAdjacentLiveChannels) {
                                 Box(
                                     modifier = Modifier
@@ -4083,44 +4249,46 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Next Episode Card for Series (last 45 seconds)
-        val isNextEpisodeCardVisible = isSeries && latestHasNextEpisode && 
-                                       totalDurationMs > 0 && 
-                                       (totalDurationMs - currentPositionMs) <= 45_000L && 
-                                       errorMessage == null &&
-                                       !isSwitchingSource
-
+        // Auto-Next Episode Countdown Card for Series (last 40s or last 3% of duration)
         AnimatedVisibility(
-            visible = isNextEpisodeCardVisible && activeModal == PlayerSettingsModal.NONE,
-            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 3 }),
-            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 3 }),
+            visible = isAutoNextCardVisible,
+            enter = fadeIn(animationSpec = tween(220)) + slideInHorizontally(
+                animationSpec = tween(240),
+                initialOffsetX = { it / 2 }
+            ),
+            exit = fadeOut(animationSpec = tween(180)) + slideOutHorizontally(
+                animationSpec = tween(200),
+                targetOffsetX = { it / 2 }
+            ),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(bottom = if (areControlsVisible) 130.dp else 40.dp, end = 32.dp)
+                .navigationBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 24.dp, vertical = 12.dp)
+                .padding(
+                    bottom = if (areControlsVisible) 136.dp else 32.dp,
+                    end = 24.dp
+                )
         ) {
-            Surface(
-                color = Color(0xD90A0C12),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { latestOnPlayNextEpisode() }
-                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
-            ) {
-                Column(modifier = Modifier.padding(16.dp).width(200.dp)) {
-                    Text("Sonraki Bölüm", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    val remainingSecs = ((totalDurationMs - currentPositionMs) / 1000L).coerceAtLeast(0)
-                    Text("$remainingSecs saniye", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { 1f - (remainingSecs / 45f).coerceIn(0f, 1f) },
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.White.copy(alpha = 0.2f),
-                        modifier = Modifier.fillMaxWidth().height(4.dp)
-                    )
+            AutoNextEpisodeCard(
+                nextEpisode = nextEpisode,
+                countdownSeconds = autoNextCountdownSeconds,
+                watchNowFocusRequester = autoNextWatchNowFocusRequester,
+                onFocusStateChanged = { focused -> isAutoNextCardFocused = focused },
+                onWatchNow = {
+                    if (!didAutoTriggerNext && !isSwitchingSource) {
+                        didAutoTriggerNext = true
+                        val dur = activeExoPlayer?.duration?.coerceAtLeast(0L) ?: totalDurationMs
+                        if (dur > 0L) {
+                            latestOnProgressUpdate(dur, dur)
+                        }
+                        latestOnPlayNextEpisode()
+                    }
+                },
+                onCancel = {
+                    isAutoNextDismissedForEpisode = true
+                    isAutoNextCardFocused = false
                 }
-            }
+            )
         }
 
         // Transparent Frosted-Glass Mini Channel Strip (Quick EPG / Zap) on Live TV when controls are hidden
@@ -5505,6 +5673,37 @@ fun VideoPlayerScreen(
             expandedActorDetail = expandedActorDetail,
             isActorDetailLoading = isActorDetailLoading
         )
+
+        if (hasSeriesEpisodeSwitcher) {
+            SeriesEpisodeSwitcherDrawer(
+                isOpen = isEpisodeDrawerOpen,
+                episodes = seriesEpisodes,
+                currentEpisodeUrl = currentEpisodeUrl,
+                seriesTitle = mediaItem.title.substringBefore(" - ").trim(),
+                isTv = isTv,
+                isLandscape = isLandscape,
+                isSwitching = isSwitchingSource,
+                onSelectEpisode = { chosenEpisode ->
+                    val chosenKey = WatchProgressHelper.normalizeEpisodeKey(chosenEpisode.url)
+                    val activeKey = WatchProgressHelper.normalizeEpisodeKey(currentEpisodeUrl)
+                    isEpisodeDrawerOpen = false
+                    controlsInteractionNonce++
+                    if (chosenKey != activeKey) {
+                        val player = activeExoPlayer
+                        val dur = player?.duration?.coerceAtLeast(0L) ?: totalDurationMs
+                        val pos = player?.currentPosition?.coerceAtLeast(0L) ?: currentPositionMs
+                        if (hasReachedReady && dur > 0L && pos >= 5_000L) {
+                            latestOnProgressUpdate(pos, dur)
+                        }
+                        latestOnSelectEpisode(chosenEpisode)
+                    }
+                },
+                onClose = {
+                    isEpisodeDrawerOpen = false
+                    controlsInteractionNonce++
+                }
+            )
+        }
     }
 }
 
@@ -8075,6 +8274,662 @@ private fun XRayCastPanel(
         }
     }
 }
+
+@Composable
+private fun AutoNextEpisodeCard(
+    nextEpisode: Episode?,
+    countdownSeconds: Int,
+    watchNowFocusRequester: FocusRequester,
+    onFocusStateChanged: (Boolean) -> Unit,
+    onWatchNow: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val nextTitle = remember(nextEpisode) {
+        PlayerPlaybackHelper.formatNextEpisodeCardTitle(nextEpisode)
+    }
+    val thumbUrl = nextEpisode?.thumbnailUrl?.trim().orEmpty()
+    val safeSeconds = countdownSeconds.coerceIn(0, 10)
+    val animatedProgress by animateFloatAsState(
+        targetValue = ((10 - safeSeconds) / 10f).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 450, easing = LinearEasing),
+        label = "autoNextCountdownProgress"
+    )
+    var isWatchFocused by remember { mutableStateOf(false) }
+    var isCancelFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isWatchFocused, isCancelFocused) {
+        onFocusStateChanged(isWatchFocused || isCancelFocused)
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    Surface(
+        color = Color(0xEB0A0D16),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.2.dp, primaryColor.copy(alpha = 0.62f)),
+        shadowElevation = 14.dp,
+        modifier = modifier.widthIn(min = 286.dp, max = 356.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (thumbUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .width(84.dp)
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                    ) {
+                        AsyncImage(
+                            model = thumbUrl,
+                            contentDescription = nextTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = nextTitle,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Sonraki Bölüm $safeSeconds sn içinde başlıyor",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                color = primaryColor,
+                trackColor = Color.White.copy(alpha = 0.18f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = primaryColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(watchNowFocusRequester)
+                        .onFocusChanged { isWatchFocused = it.isFocused }
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(12.dp),
+                            borderWidth = 2.5.dp,
+                            scaleOnFocus = 1.04f
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onWatchNow
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Hemen İzle",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                    modifier = Modifier
+                        .onFocusChanged { isCancelFocused = it.isFocused }
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(12.dp),
+                            borderWidth = 2.dp,
+                            scaleOnFocus = 1.04f
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCancel
+                        )
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "İptal",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeriesEpisodeSwitcherDrawer(
+    isOpen: Boolean,
+    episodes: List<Episode>,
+    currentEpisodeUrl: String,
+    seriesTitle: String,
+    isTv: Boolean,
+    isLandscape: Boolean,
+    isSwitching: Boolean,
+    onSelectEpisode: (Episode) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val episodesBySeason = remember(episodes) {
+        PlayerPlaybackHelper.groupEpisodesBySeason(episodes)
+    }
+    val seasonNumbers = remember(episodesBySeason) {
+        episodesBySeason.keys.toList()
+    }
+    val activeEpisodeKey = remember(currentEpisodeUrl) {
+        WatchProgressHelper.normalizeEpisodeKey(currentEpisodeUrl)
+    }
+    val activeSeason = remember(episodesBySeason, currentEpisodeUrl) {
+        PlayerPlaybackHelper.findSeasonForEpisode(episodesBySeason, currentEpisodeUrl)
+    }
+
+    var selectedSeason by remember(episodesBySeason) { mutableIntStateOf(activeSeason) }
+    val seasonRowState = rememberLazyListState()
+    val episodeListState = rememberLazyListState()
+    val initialItemFocusRequester = remember { FocusRequester() }
+
+    val selectedSeasonEpisodes = remember(episodesBySeason, selectedSeason) {
+        episodesBySeason[selectedSeason].orEmpty()
+    }
+    val activeIndexInSelectedSeason = remember(selectedSeasonEpisodes, activeEpisodeKey) {
+        if (activeEpisodeKey.isBlank()) {
+            -1
+        } else {
+            selectedSeasonEpisodes.indexOfFirst {
+                WatchProgressHelper.normalizeEpisodeKey(it.url) == activeEpisodeKey
+            }
+        }
+    }
+
+    // Sync selected season & scroll to currently playing episode whenever drawer opens
+    LaunchedEffect(isOpen, activeSeason) {
+        if (isOpen) {
+            selectedSeason = activeSeason
+            val seasonIdx = seasonNumbers.indexOf(activeSeason)
+            if (seasonIdx >= 0) {
+                runCatching { seasonRowState.scrollToItem(seasonIdx) }
+            }
+        }
+    }
+
+    LaunchedEffect(isOpen, selectedSeason, activeIndexInSelectedSeason) {
+        if (!isOpen) return@LaunchedEffect
+        val targetIndex = if (activeIndexInSelectedSeason >= 0) activeIndexInSelectedSeason else 0
+        if (selectedSeasonEpisodes.isNotEmpty()) {
+            runCatching {
+                episodeListState.scrollToItem((targetIndex - 1).coerceAtLeast(0))
+            }
+        }
+        delay(100L)
+        initialItemFocusRequester.safeRequestFocus()
+    }
+
+    val useRightSideDrawer = isTv || isLandscape
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    AnimatedVisibility(
+        visible = isOpen,
+        enter = fadeIn(animationSpec = tween(180)),
+        exit = fadeOut(animationSpec = tween(180)),
+        modifier = modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.36f))
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                    ) {
+                        onClose()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClose
+                )
+        ) {
+            AnimatedVisibility(
+                visible = isOpen,
+                enter = if (useRightSideDrawer) {
+                    slideInHorizontally(animationSpec = tween(240), initialOffsetX = { it })
+                } else {
+                    slideInVertically(animationSpec = tween(240), initialOffsetY = { it })
+                },
+                exit = if (useRightSideDrawer) {
+                    slideOutHorizontally(animationSpec = tween(200), targetOffsetX = { it })
+                } else {
+                    slideOutVertically(animationSpec = tween(200), targetOffsetY = { it })
+                },
+                modifier = if (useRightSideDrawer) {
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(if (isTv) 400.dp else 350.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.64f)
+                }
+            ) {
+                val drawerShape = if (useRightSideDrawer) {
+                    RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+                } else {
+                    RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                }
+
+                Surface(
+                    shape = drawerShape,
+                    color = Color(0xE6090C14),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (useRightSideDrawer) {
+                                    Modifier
+                                        .statusBarsPadding()
+                                        .navigationBarsPadding()
+                                        .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
+                                } else {
+                                    Modifier.navigationBarsPadding()
+                                }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        // Drawer Header
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.List,
+                                    contentDescription = null,
+                                    tint = primaryColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Bölümler",
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    if (seriesTitle.isNotBlank()) {
+                                        Text(
+                                            text = seriesTitle,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onClose
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Kapat",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Season Selector Row
+                        if (seasonNumbers.isNotEmpty()) {
+                            LazyRow(
+                                state = seasonRowState,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(
+                                    items = seasonNumbers,
+                                    key = { season -> "drawer_season_$season" }
+                                ) { season ->
+                                    val isSelectedSeason = season == selectedSeason
+                                    val seasonCount = episodesBySeason[season]?.size ?: 0
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isSelectedSeason) {
+                                            primaryColor
+                                        } else {
+                                            Color.White.copy(alpha = 0.10f)
+                                        },
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (isSelectedSeason) {
+                                                Color.White.copy(alpha = 0.65f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.16f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .tvFocusHighlight(
+                                                shape = RoundedCornerShape(14.dp),
+                                                scaleOnFocus = 1.05f
+                                            )
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                selectedSeason = season
+                                            }
+                                    ) {
+                                        Text(
+                                            text = if (seasonNumbers.size == 1) {
+                                                "$season. Sezon ($seasonCount)"
+                                            } else {
+                                                "$season. Sezon"
+                                            },
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelectedSeason) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Episode List for Selected Season
+                        LazyColumn(
+                            state = episodeListState,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            itemsIndexed(
+                                items = selectedSeasonEpisodes,
+                                key = { idx, ep -> "drawer_ep_${selectedSeason}_${idx}_${ep.url}" }
+                            ) { index, episode ->
+                                val isCurrent = index == activeIndexInSelectedSeason
+                                val focusTargetIndex = if (activeIndexInSelectedSeason >= 0) activeIndexInSelectedSeason else 0
+                                val isInitialFocusTarget = index == focusTargetIndex
+                                val (episodeNumberLabel, episodeDisplayTitle) = remember(episode, index) {
+                                    PlayerPlaybackHelper.formatEpisodeDisplayInfo(episode, index)
+                                }
+                                val epThumb = episode.thumbnailUrl.trim()
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isCurrent) {
+                                        primaryColor.copy(alpha = 0.22f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.06f)
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isCurrent) 1.5.dp else 1.dp,
+                                        color = if (isCurrent) {
+                                            primaryColor.copy(alpha = 0.90f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.10f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isInitialFocusTarget) {
+                                                Modifier.focusRequester(initialItemFocusRequester)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .tvFocusHighlight(
+                                            shape = RoundedCornerShape(12.dp),
+                                            borderWidth = 2.dp,
+                                            scaleOnFocus = 1.02f,
+                                            focusedBackgroundColor = Color.White.copy(alpha = 0.14f)
+                                        )
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = !isSwitching
+                                        ) {
+                                            onSelectEpisode(episode)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        // Thumbnail or stylized episode number box
+                                        Box(
+                                            modifier = Modifier
+                                                .width(if (epThumb.isNotBlank()) 96.dp else 56.dp)
+                                                .height(56.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    if (isCurrent) {
+                                                        primaryColor.copy(alpha = 0.30f)
+                                                    } else {
+                                                        Color.White.copy(alpha = 0.09f)
+                                                    }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (epThumb.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = epThumb,
+                                                    contentDescription = episodeDisplayTitle,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(
+                                                            Color.Black.copy(alpha = if (isCurrent) 0.42f else 0.18f)
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isCurrent) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.PlayArrow,
+                                                            contentDescription = "İzleniyor",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(24.dp)
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.Center
+                                                ) {
+                                                    if (isCurrent) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.PlayArrow,
+                                                            contentDescription = "İzleniyor",
+                                                            tint = primaryColor,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = "B${index + 1}",
+                                                            color = Color.White.copy(alpha = 0.85f),
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Episode Metadata
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = episodeNumberLabel,
+                                                    color = if (isCurrent) primaryColor else Color.White.copy(alpha = 0.72f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                                if (isCurrent) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = primaryColor
+                                                    ) {
+                                                        Text(
+                                                            text = "İzleniyor",
+                                                            color = Color.White,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            Text(
+                                                text = episodeDisplayTitle,
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+
+                                            val durationMeta = episode.duration.trim()
+                                            if (durationMeta.isNotBlank() && durationMeta != "2s 42dk") {
+                                                Text(
+                                                    text = durationMeta,
+                                                    color = Color.White.copy(alpha = 0.54f),
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 
 
