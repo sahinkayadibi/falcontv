@@ -15,6 +15,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.LayoutInflater
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -963,7 +964,7 @@ fun VideoPlayerScreen(
     val isFillLoadingVisible = showFillLoadingOverlay && errorMessage == null
 
     // TV & D-Pad Focus Requesters + auto-hide interaction counter
-    val rootPlayerFocusRequester = remember { FocusRequester() }
+    val playerRootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
     val settingsIconFocusRequester = remember { FocusRequester() }
      
@@ -974,6 +975,7 @@ fun VideoPlayerScreen(
     var requestLiveChannelListFocusOnOpen by remember { mutableStateOf(false) }
     val seekBarFocusRequester = remember { FocusRequester() }
     var requestSeekBarFocusOnOpen by remember { mutableStateOf(false) }
+    var seekBarFocusRequestedAtMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
     var isSeekBarFocused by remember { mutableStateOf(false) }
     val liveChannelListState = rememberLazyListState()
     var liveChannelDrawerBounds by remember { mutableStateOf<Rect?>(null) }
@@ -1125,7 +1127,7 @@ fun VideoPlayerScreen(
     var isContinuousScrubbing by remember(mediaItem.id) { mutableStateOf(false) }
     var continuousScrubDirection by remember(mediaItem.id) { mutableIntStateOf(0) }
     var continuousScrubSpeedMultiplier by remember(mediaItem.id) { mutableIntStateOf(2) }
-    var activeDpadScrubKey by remember(mediaItem.id) { mutableStateOf<Key?>(null) }
+    var activeDpadScrubKeyCode by remember(mediaItem.id) { mutableStateOf<Int?>(null) }
     var dpadKeyDownAtMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
     var dpadHoldDetectorJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
     var continuousScrubJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
@@ -2207,7 +2209,7 @@ fun VideoPlayerScreen(
                 if (areControlsVisible) {
                     playPauseFocusRequester.safeRequestFocus()
                 } else {
-                    focusManager.clearFocus()
+                    runCatching { playerRootFocusRequester.requestFocus() }
                 }
             }
             latestOnQualityUpgradePromptDismissed()
@@ -2565,7 +2567,7 @@ fun VideoPlayerScreen(
                 player.play()
             }
         }
-        rootPlayerFocusRequester.safeRequestFocus()
+        runCatching { playerRootFocusRequester.requestFocus() }
     }
 
     // Layered Back Button flow:
@@ -2640,20 +2642,38 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Keep D-Pad focus anchored at all times (Error Retry -> Channel List / Play-Pause when HUD opens -> Root player when HUD hides)
-    LaunchedEffect(areControlsVisible, activeModal, isEpisodeDrawerOpen, isXRayPanelOpen, errorMessage) {
+    // Keep D-Pad focus anchored at all times (Error Retry -> Channel List / SeekBar / Play-Pause when HUD opens -> Root player when HUD hides)
+    LaunchedEffect(
+        areControlsVisible,
+        isXRayPanelOpen,
+        isEpisodeDrawerOpen,
+        activeModal,
+        errorMessage,
+        isFillLoadingVisible
+    ) {
         if (activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen || isXRayPanelOpen) return@LaunchedEffect
         delay(60L)
         when {
             errorMessage != null -> retryButtonFocusRequester.safeRequestFocus()
-            areControlsVisible -> {
+            areControlsVisible && !isFillLoadingVisible -> {
                 if (requestLiveChannelListFocusOnOpen && showLiveChannelDrawer) {
                     requestLiveChannelListFocusOnOpen = false
                     activeLiveChannelFocusRequester.safeRequestFocus()
                 } else if (requestSeekBarFocusOnOpen) {
+                    var focusedSeekBar = totalDurationMs > 0L &&
+                        runCatching {
+                            seekBarFocusRequester.requestFocus()
+                            true
+                        }.getOrDefault(false)
+                    if ((!focusedSeekBar || !isSeekBarFocused) && totalDurationMs > 0L) {
+                        delay(80L)
+                        focusedSeekBar = runCatching {
+                            seekBarFocusRequester.requestFocus()
+                            true
+                        }.getOrDefault(false)
+                    }
                     requestSeekBarFocusOnOpen = false
-                    val focusedSeekBar = totalDurationMs > 0L && seekBarFocusRequester.safeRequestFocus()
-                    if (!focusedSeekBar) {
+                    if (!focusedSeekBar && !isSeekBarFocused) {
                         playPauseFocusRequester.safeRequestFocus()
                     }
                 } else {
@@ -2661,12 +2681,16 @@ fun VideoPlayerScreen(
                     playPauseFocusRequester.safeRequestFocus()
                 }
             }
-            else -> {
+            !areControlsVisible -> {
                 requestLiveChannelListFocusOnOpen = false
                 requestSeekBarFocusOnOpen = false
+                seekBarFocusRequestedAtMs = 0L
                 if (!isAutoNextCardFocused) {
-                    rootPlayerFocusRequester.safeRequestFocus()
+                    runCatching { playerRootFocusRequester.requestFocus() }
                 }
+            }
+            else -> {
+                runCatching { playerRootFocusRequester.requestFocus() }
             }
         }
     }
@@ -2768,7 +2792,7 @@ fun VideoPlayerScreen(
                 if (areControlsVisible) {
                     playPauseFocusRequester.safeRequestFocus()
                 } else {
-                    rootPlayerFocusRequester.safeRequestFocus()
+                    runCatching { playerRootFocusRequester.requestFocus() }
                 }
             }
         }
@@ -2917,7 +2941,7 @@ fun VideoPlayerScreen(
         isContinuousScrubbing = false
         continuousScrubDirection = 0
         continuousScrubSpeedMultiplier = 2
-        activeDpadScrubKey = null
+        activeDpadScrubKeyCode = null
         pendingTapDeltaMs = 0L
 
         if (commitPendingTarget && target != null) {
@@ -2991,6 +3015,7 @@ fun VideoPlayerScreen(
 
         if (!areControlsVisible) {
             requestSeekBarFocusOnOpen = true
+            seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
             areControlsVisible = true
         }
         controlsInteractionNonce++
@@ -3031,7 +3056,7 @@ fun VideoPlayerScreen(
         isContinuousScrubbing = false
         continuousScrubDirection = 0
         continuousScrubSpeedMultiplier = 2
-        activeDpadScrubKey = null
+        activeDpadScrubKeyCode = null
         pendingTapDeltaMs = 0L
 
         if (target != null) {
@@ -3094,15 +3119,30 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(rootPlayerFocusRequester)
-            .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                val nativeEvent = keyEvent.nativeKeyEvent
+                val nativeKeyCode = nativeEvent.keyCode
+                val nativeAction = nativeEvent.action
+                val isKeyUp = nativeAction == android.view.KeyEvent.ACTION_UP ||
+                    keyEvent.type == KeyEventType.KeyUp
+                val isKeyDown = nativeAction == android.view.KeyEvent.ACTION_DOWN ||
+                    keyEvent.type == KeyEventType.KeyDown
+                val isDpadRight = nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    keyEvent.key == Key.DirectionRight
+                val isDpadLeft = nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT ||
+                    keyEvent.key == Key.DirectionLeft
+                val isDpadHorizontal = isDpadRight || isDpadLeft
+                val dpadKeyCode = when {
+                    isDpadRight -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    isDpadLeft -> android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    else -> 0
+                }
                 val isBackKey = keyEvent.key == Key.Back ||
                     keyEvent.key == Key.Escape ||
-                    keyEvent.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BACK
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_BACK
 
                 // KeyUp handling for X-Ray Back consumption, D-Pad scrubbing, and MediaFastForward
-                if (keyEvent.type == KeyEventType.KeyUp) {
+                if (isKeyUp) {
                     if (consumeNextBackKeyUpForXRay && isBackKey) {
                         consumeNextBackKeyUpForXRay = false
                         return@onPreviewKeyEvent true
@@ -3119,16 +3159,19 @@ fun VideoPlayerScreen(
                         }
                         return@onPreviewKeyEvent true
                     }
-                    if ((keyEvent.key == Key.DirectionRight || keyEvent.key == Key.DirectionLeft) &&
-                        (activeDpadScrubKey == keyEvent.key || isContinuousScrubbing)
+                    if (isDpadHorizontal &&
+                        (activeDpadScrubKeyCode != null || isContinuousScrubbing || isScrubbingActive || scrubPositionMs != null)
                     ) {
-                        val direction = if (keyEvent.key == Key.DirectionRight) 1 else -1
+                        if (activeDpadScrubKeyCode != null && activeDpadScrubKeyCode != dpadKeyCode) {
+                            return@onPreviewKeyEvent true
+                        }
+                        val direction = if (isDpadRight) 1 else -1
                         if (isContinuousScrubbing) {
                             finishContinuousScrubAndCommit()
-                        } else {
+                        } else if (activeDpadScrubKeyCode == dpadKeyCode) {
                             dpadHoldDetectorJob?.cancel()
                             dpadHoldDetectorJob = null
-                            activeDpadScrubKey = null
+                            activeDpadScrubKeyCode = null
                             if (!isEpisodeDrawerOpen &&
                                 !isXRayPanelOpen &&
                                 activeModal == PlayerSettingsModal.NONE &&
@@ -3143,8 +3186,8 @@ fun VideoPlayerScreen(
                     return@onPreviewKeyEvent false
                 }
 
-                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (consumeNextBackKeyUpForXRay && isBackKey && keyEvent.nativeKeyEvent.repeatCount > 0) {
+                if (!isKeyDown) return@onPreviewKeyEvent false
+                if (consumeNextBackKeyUpForXRay && isBackKey && nativeEvent.repeatCount > 0) {
                     return@onPreviewKeyEvent true
                 }
                 consumeNextBackKeyUpForXRay = false
@@ -3216,6 +3259,85 @@ fun VideoPlayerScreen(
                             true
                         }
                         else -> false
+                    }
+                }
+
+                if (isDpadHorizontal) {
+                    val direction = if (isDpadRight) 1 else -1
+                    if (isLiveTv) {
+                        return@onPreviewKeyEvent if (!areControlsVisible && errorMessage == null) {
+                            if (isAutoNextCardVisible && isAutoNextCardFocused) {
+                                false
+                            } else if (!isDpadRight && showLiveChannelDrawer) {
+                                requestLiveChannelListFocusOnOpen = true
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                                true
+                            } else {
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                                true
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        val inSeekBarFocusTransition = seekBarFocusRequestedAtMs > 0L &&
+                            (SystemClock.elapsedRealtime() - seekBarFocusRequestedAtMs) < 250L
+                        val canHandleDpadScrub = errorMessage == null &&
+                            !isFillLoadingVisible &&
+                            !(isAutoNextCardVisible && isAutoNextCardFocused) &&
+                            (
+                                !areControlsVisible ||
+                                    isSeekBarFocused ||
+                                    requestSeekBarFocusOnOpen ||
+                                    inSeekBarFocusTransition ||
+                                    activeDpadScrubKeyCode != null ||
+                                    isScrubbingActive ||
+                                    scrubPositionMs != null
+                                )
+
+                        if (!canHandleDpadScrub) {
+                            return@onPreviewKeyEvent false
+                        }
+
+                        if (activeDpadScrubKeyCode != null && activeDpadScrubKeyCode != dpadKeyCode) {
+                            return@onPreviewKeyEvent true
+                        }
+                        val repeatCount = nativeEvent.repeatCount
+                        if (repeatCount == 0) {
+                            debouncedSeekJob?.cancel()
+                            debouncedSeekJob = null
+                            dpadHoldDetectorJob?.cancel()
+                            activeDpadScrubKeyCode = dpadKeyCode
+                            dpadKeyDownAtMs = SystemClock.elapsedRealtime()
+                            if (!areControlsVisible) {
+                                requestSeekBarFocusOnOpen = true
+                                seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
+                                areControlsVisible = true
+                            } else if (!isSeekBarFocused) {
+                                seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
+                                runCatching { seekBarFocusRequester.requestFocus() }
+                            }
+                            controlsInteractionNonce++
+                            dpadHoldDetectorJob = recoveryScope.launch {
+                                delay(300L)
+                                if (activeDpadScrubKeyCode == dpadKeyCode && !isContinuousScrubbing) {
+                                    startContinuousScrub(direction)
+                                }
+                            }
+                        } else {
+                            dpadHoldDetectorJob?.cancel()
+                            dpadHoldDetectorJob = null
+                            if (activeDpadScrubKeyCode == null) {
+                                activeDpadScrubKeyCode = dpadKeyCode
+                                dpadKeyDownAtMs = SystemClock.elapsedRealtime() - 300L
+                            }
+                            if (!isContinuousScrubbing) {
+                                startContinuousScrub(direction)
+                            }
+                        }
+                        return@onPreviewKeyEvent true
                     }
                 }
 
@@ -3340,71 +3462,6 @@ fun VideoPlayerScreen(
                             false
                         }
                     }
-                    Key.DirectionLeft, Key.DirectionRight -> {
-                        val isRight = keyEvent.key == Key.DirectionRight
-                        val direction = if (isRight) 1 else -1
-                        if (isLiveTv) {
-                            if (!areControlsVisible && errorMessage == null) {
-                                if (isAutoNextCardVisible && isAutoNextCardFocused) {
-                                    false
-                                } else if (!isRight && showLiveChannelDrawer) {
-                                    requestLiveChannelListFocusOnOpen = true
-                                    areControlsVisible = true
-                                    controlsInteractionNonce++
-                                    true
-                                } else {
-                                    areControlsVisible = true
-                                    controlsInteractionNonce++
-                                    true
-                                }
-                            } else {
-                                false
-                            }
-                        } else {
-                            val canHandleDpadScrub = errorMessage == null &&
-                                !isFillLoadingVisible &&
-                                !(isAutoNextCardVisible && isAutoNextCardFocused) &&
-                                (!areControlsVisible || isSeekBarFocused || requestSeekBarFocusOnOpen || activeDpadScrubKey != null || isContinuousScrubbing)
-
-                            if (!canHandleDpadScrub) {
-                                false
-                            } else {
-                                if (activeDpadScrubKey != null && activeDpadScrubKey != keyEvent.key) {
-                                    return@onPreviewKeyEvent true
-                                }
-                                val repeatCount = keyEvent.nativeKeyEvent.repeatCount
-                                if (repeatCount == 0) {
-                                    debouncedSeekJob?.cancel()
-                                    debouncedSeekJob = null
-                                    dpadHoldDetectorJob?.cancel()
-                                    activeDpadScrubKey = keyEvent.key
-                                    dpadKeyDownAtMs = SystemClock.elapsedRealtime()
-                                    if (!areControlsVisible) {
-                                        requestSeekBarFocusOnOpen = true
-                                        areControlsVisible = true
-                                    }
-                                    controlsInteractionNonce++
-                                    dpadHoldDetectorJob = recoveryScope.launch {
-                                        delay(300L)
-                                        if (activeDpadScrubKey == keyEvent.key && !isContinuousScrubbing) {
-                                            startContinuousScrub(direction)
-                                        }
-                                    }
-                                } else {
-                                    dpadHoldDetectorJob?.cancel()
-                                    dpadHoldDetectorJob = null
-                                    if (activeDpadScrubKey == null) {
-                                        activeDpadScrubKey = keyEvent.key
-                                        dpadKeyDownAtMs = SystemClock.elapsedRealtime() - 300L
-                                    }
-                                    if (!isContinuousScrubbing) {
-                                        startContinuousScrub(direction)
-                                    }
-                                }
-                                true
-                            }
-                        }
-                    }
                     Key.DirectionUp, Key.DirectionDown -> {
                         if (!areControlsVisible && errorMessage == null) {
                             if (showLiveChannelDrawer) {
@@ -3448,6 +3505,8 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
+            .focusRequester(playerRootFocusRequester)
+            .focusable()
             .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv, isEpisodeDrawerOpen, isXRayPanelOpen) {
                 val topControlsGuardPx = with(density) { 64.dp.toPx() }
                 val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
@@ -3674,8 +3733,10 @@ fun VideoPlayerScreen(
                 factory = { ctx ->
                     val container = FrameLayout(ctx)
                     (LayoutInflater.from(ctx).inflate(playerLayoutRes, container, false) as PlayerView).apply {
+                        useController = false
                         isFocusable = false
                         isFocusableInTouchMode = false
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                         player = activeExoPlayer
                         keepScreenOn = shouldKeepScreenOn
                         playerViewRef = this
@@ -3684,6 +3745,18 @@ fun VideoPlayerScreen(
                 },
                 update = { view ->
                     playerViewRef = view
+                    if (view.useController) {
+                        view.useController = false
+                    }
+                    if (view.isFocusable) {
+                        view.isFocusable = false
+                    }
+                    if (view.isFocusableInTouchMode) {
+                        view.isFocusableInTouchMode = false
+                    }
+                    if (view.descendantFocusability != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                        view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    }
                     if (view.player !== activeExoPlayer) {
                         view.player = activeExoPlayer
                     }
@@ -4169,10 +4242,14 @@ fun VideoPlayerScreen(
                                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                         when (keyEvent.key) {
                                             Key.DirectionUp -> {
+                                                commitPendingTapScrubImmediately()
+                                                seekBarFocusRequestedAtMs = 0L
                                                 focusManager.moveFocus(FocusDirection.Up)
                                                 true
                                             }
                                             Key.DirectionDown -> {
+                                                commitPendingTapScrubImmediately()
+                                                seekBarFocusRequestedAtMs = 0L
                                                 focusManager.moveFocus(FocusDirection.Down)
                                                 true
                                             }
@@ -4220,7 +4297,7 @@ fun VideoPlayerScreen(
                                     valueRange = 0f..maxRange,
                                     interactionSource = interactionSource,
                                     modifier = Modifier
-                                        .onFocusChanged { isSliderFocused = it.isFocused }
+                                        .onFocusChanged { isSliderFocused = it.hasFocus }
                                         .padding(horizontal = 4.dp),
                                     thumb = {
                                         Box(
@@ -4927,8 +5004,12 @@ fun VideoPlayerScreen(
                             val wasFocused = isUpgradePromptFocused
                             visibleUpgradePrompt = null
                             isUpgradePromptFocused = false
-                            if (wasFocused && areControlsVisible) {
-                                playPauseFocusRequester.safeRequestFocus()
+                            if (wasFocused) {
+                                if (areControlsVisible) {
+                                    playPauseFocusRequester.safeRequestFocus()
+                                } else {
+                                    runCatching { playerRootFocusRequester.requestFocus() }
+                                }
                             }
                             executeSingleDecoder1080pSwitch(prompt, showAutoToast = true)
                         }
