@@ -2,6 +2,7 @@ package com.example.falcontv.ui.screens
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
@@ -22,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -47,10 +50,11 @@ import com.example.falcontv.R
 import kotlinx.coroutines.delay
 import android.graphics.Color as AndroidColor
 
-private const val VORTEX_TRIGGER_POSITION_MS = 2_850L
-private const val VORTEX_TRANSITION_DURATION_MS = 800
+private const val INTRO_LOG_TAG = "FalconIntro"
+private const val VORTEX_TRIGGER_POSITION_MS = 5_150L
+private const val VORTEX_TRANSITION_DURATION_MS = 1_000
 private const val POSITION_POLL_INTERVAL_MS = 33L
-private const val INTRO_SAFETY_TIMEOUT_MS = 6_000L
+private const val INTRO_SAFETY_TIMEOUT_MS = 14_000L
 private val VortexTransitionEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @OptIn(UnstableApi::class)
@@ -58,14 +62,16 @@ private val VortexTransitionEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 fun IntroScreen(
     playIntroSound: Boolean,
     transitionProgress: Animatable<Float, AnimationVector1D>,
+    onFirstFrameRendered: () -> Unit = {},
     onIntroFinished: () -> Unit
 ) {
     val context = LocalContext.current
+    val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
     val latestOnIntroFinished by rememberUpdatedState(onIntroFinished)
     val introFocusRequester = remember { FocusRequester() }
     val initialVolume = remember(playIntroSound) { if (playIntroSound) 1f else 0f }
 
-    var isPlayerReady by remember { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember { mutableStateOf(false) }
     var hasTriggeredTransition by remember { mutableStateOf(false) }
     var hasFinished by remember { mutableStateOf(false) }
     var isPlayerReleased by remember { mutableStateOf(false) }
@@ -78,6 +84,7 @@ fun IntroScreen(
                 .appendPath(R.raw.falcon_intro.toString())
                 .build()
             setMediaItem(MediaItem.fromUri(rawUri))
+            playbackParameters = PlaybackParameters(1.0f, 1.0f)
             repeatMode = Player.REPEAT_MODE_OFF
             volume = initialVolume
             playWhenReady = true
@@ -94,7 +101,7 @@ fun IntroScreen(
     }
 
     fun triggerVortexTransition() {
-        if (!hasTriggeredTransition && !hasFinished) {
+        if (hasRenderedFirstFrame && !hasTriggeredTransition && !hasFinished) {
             hasTriggeredTransition = true
         }
     }
@@ -102,8 +109,8 @@ fun IntroScreen(
     fun finishIntroSafely() {
         if (!hasFinished) {
             hasFinished = true
-            releasePlayerSafely()
             latestOnIntroFinished()
+            releasePlayerSafely()
         }
     }
 
@@ -117,13 +124,32 @@ fun IntroScreen(
 
     // Geri tuşu ile erken atlama / güvenli çıkış (arka plandaki çıkış diyaloğunu tetiklemeden)
     BackHandler(enabled = !hasFinished) {
-        triggerVortexTransition()
+        if (hasRenderedFirstFrame) {
+            triggerVortexTransition()
+        } else {
+            finishIntroSafely()
+        }
     }
 
-    // Hata veya beklenmedik takılmaya karşı güvenlik zaman aşımı (siyah ekranda kalmayı önler)
-    LaunchedEffect(Unit) {
+    // İlk kare çizilmeden önce kapanış sayacını başlatma; soğuk açılışta Fire TV için 14 sn tolerans
+    LaunchedEffect(hasRenderedFirstFrame) {
+        if (!hasRenderedFirstFrame) {
+            delay(INTRO_SAFETY_TIMEOUT_MS)
+            if (!hasRenderedFirstFrame && !hasFinished) {
+                Log.e(
+                    INTRO_LOG_TAG,
+                    "Safety timeout (${INTRO_SAFETY_TIMEOUT_MS}ms) before first frame; opening HomeScreen"
+                )
+                finishIntroSafely()
+            }
+            return@LaunchedEffect
+        }
         delay(INTRO_SAFETY_TIMEOUT_MS)
         if (!hasTriggeredTransition && !hasFinished) {
+            Log.d(
+                INTRO_LOG_TAG,
+                "Safety timeout (${INTRO_SAFETY_TIMEOUT_MS}ms) after first frame; triggering transition"
+            )
             triggerVortexTransition()
         }
         delay(VORTEX_TRANSITION_DURATION_MS + 400L)
@@ -134,25 +160,45 @@ fun IntroScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
-                    Player.STATE_READY -> {
-                        isPlayerReady = true
-                    }
-                    Player.STATE_ENDED -> {
-                        triggerVortexTransition()
-                    }
+            override fun onRenderedFirstFrame() {
+                Log.d(
+                    INTRO_LOG_TAG,
+                    "onRenderedFirstFrame: pos=${exoPlayer.currentPosition}ms, duration=${exoPlayer.duration}ms"
+                )
+                if (!hasRenderedFirstFrame) {
+                    hasRenderedFirstFrame = true
+                    latestOnFirstFrameRendered()
                 }
             }
 
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) {
-                    isPlayerReady = true
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        Log.d(
+                            INTRO_LOG_TAG,
+                            "STATE_READY: pos=${exoPlayer.currentPosition}ms, duration=${exoPlayer.duration}ms, playWhenReady=${exoPlayer.playWhenReady}"
+                        )
+                    }
+                    Player.STATE_ENDED -> {
+                        Log.d(
+                            INTRO_LOG_TAG,
+                            "STATE_ENDED: pos=${exoPlayer.currentPosition}ms, hasRenderedFirstFrame=$hasRenderedFirstFrame, hasTriggeredTransition=$hasTriggeredTransition"
+                        )
+                        // İlk kare çizilmeden veya 1000 ms geçiş zaten sürerken animasyonu kesme
+                        if (hasRenderedFirstFrame && !hasTriggeredTransition) {
+                            triggerVortexTransition()
+                        }
+                    }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                triggerVortexTransition()
+                Log.e(
+                    INTRO_LOG_TAG,
+                    "onPlayerError: code=${error.errorCodeName} (${error.errorCode}), message=${error.message}",
+                    error
+                )
+                finishIntroSafely()
             }
         }
         exoPlayer.addListener(listener)
@@ -163,15 +209,13 @@ fun IntroScreen(
         }
     }
 
-    // Video STATE_READY / oynatılırken gerçek zamanlı currentPosition kontrolü (2850 ms girdap anı)
-    LaunchedEffect(exoPlayer, isPlayerReady) {
-        if (!isPlayerReady) return@LaunchedEffect
+    // İlk kare çizildikten sonra currentPosition değerini ~33 ms aralıklarla kontrol et (5150 ms girdap anı)
+    LaunchedEffect(exoPlayer, hasRenderedFirstFrame) {
+        if (!hasRenderedFirstFrame) return@LaunchedEffect
         while (!hasTriggeredTransition && !hasFinished && !isPlayerReleased) {
             val state = exoPlayer.playbackState
             val positionMs = exoPlayer.currentPosition
-            if (state == Player.STATE_ENDED ||
-                ((exoPlayer.isPlaying || state == Player.STATE_READY) && positionMs >= VORTEX_TRIGGER_POSITION_MS)
-            ) {
+            if (positionMs >= VORTEX_TRIGGER_POSITION_MS || state == Player.STATE_ENDED) {
                 triggerVortexTransition()
                 break
             }
@@ -179,7 +223,7 @@ fun IntroScreen(
         }
     }
 
-    // 2850 ms -> 3650 ms eşzamanlı 800 ms girdap geçişi + ses fade-out
+    // 5150 ms -> 6150 ms eşzamanlı 1000 ms girdap geçişi + ses fade-out
     LaunchedEffect(hasTriggeredTransition) {
         if (!hasTriggeredTransition) return@LaunchedEffect
         transitionProgress.animateTo(
@@ -242,7 +286,7 @@ fun IntroScreen(
                 }
             }
     ) {
-        // Yalnızca video + #000000 zemin; animasyon sırasında sadece graphicsLayer güncellenir
+        // Yalnızca video + #000000 zemin üzerinde ortalı fit görünüm; animasyon sırasında sadece graphicsLayer güncellenir
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -253,7 +297,8 @@ fun IntroScreen(
                     scaleY = scale
                     alpha = 1.0f - progress
                 }
-                .background(Color.Black)
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
         ) {
             AndroidView(
                 factory = { ctx ->
@@ -264,7 +309,7 @@ fun IntroScreen(
                         )
                         player = exoPlayer
                         useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         setShutterBackgroundColor(AndroidColor.BLACK)
                         setBackgroundColor(AndroidColor.BLACK)
                         isFocusable = false

@@ -207,12 +207,18 @@ fun FalconTvApp(
     var showSplashOverlay by rememberSaveable {
         mutableStateOf(viewModel.appSettings.value.showSplashAnimation)
     }
+    var hasIntroRenderedFirstFrame by remember {
+        mutableStateOf(!showSplashOverlay)
+    }
     val introTransitionProgress = remember {
         Animatable(if (showSplashOverlay) 0f else 1f)
     }
     LaunchedEffect(showSplashOverlay) {
-        if (!showSplashOverlay && introTransitionProgress.value != 1f) {
-            introTransitionProgress.snapTo(1f)
+        if (!showSplashOverlay) {
+            hasIntroRenderedFirstFrame = true
+            if (introTransitionProgress.value != 1f) {
+                introTransitionProgress.snapTo(1f)
+            }
         }
     }
     var hasNotificationPermission by remember {
@@ -575,7 +581,7 @@ fun FalconTvApp(
                 .graphicsLayer {
                     if (showSplashOverlay) {
                         val progress = introTransitionProgress.value
-                        val homeScale = 0.78f + (0.22f * progress)
+                        val homeScale = 0.80f + (0.20f * progress)
                         scaleX = homeScale
                         scaleY = homeScale
                         alpha = progress
@@ -608,32 +614,34 @@ fun FalconTvApp(
                     }
                 )
         ) {
-            HomeScreen(
-                catalogState = catalogState,
-                activeProvider = activeProvider,
-                searchQuery = searchQuery,
-                favoriteItems = favoriteItems,
-                continueWatchingItems = continueWatchingItems,
-                isLoadingDetail = isLoadingDetail,
-                isExtractingStream = (selectedContentDetail == null) && (isExtractingStream || sniffingPageUrl != null),
-                streamExtractError = if (selectedContentDetail == null) streamExtractError else null,
-                onOpenProviderManager = { viewModel.showProviderManager(true) },
-                onOpenSourceDialog = { viewModel.showSourceDialog(true) },
-                onRefresh = { viewModel.fetchCatalogForActiveProvider() },
-                onSearchQueryChanged = { query -> viewModel.searchActiveProvider(query) },
-                onContentItemSelected = { item ->
-                    if (searchQuery.trim().length >= 2) {
-                        viewModel.commitSearchToHistory(searchQuery)
-                    }
-                    viewModel.openContentDetail(item)
-                },
-                onToggleFavorite = { item -> viewModel.toggleFavorite(item) },
-                onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
-                onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
-                onClearError = { viewModel.clearStreamError() },
-                isSplashVisible = showSplashOverlay,
-                viewModel = viewModel
-            )
+            if (!showSplashOverlay || hasIntroRenderedFirstFrame) {
+                HomeScreen(
+                    catalogState = catalogState,
+                    activeProvider = activeProvider,
+                    searchQuery = searchQuery,
+                    favoriteItems = favoriteItems,
+                    continueWatchingItems = continueWatchingItems,
+                    isLoadingDetail = isLoadingDetail,
+                    isExtractingStream = (selectedContentDetail == null) && (isExtractingStream || sniffingPageUrl != null),
+                    streamExtractError = if (selectedContentDetail == null) streamExtractError else null,
+                    onOpenProviderManager = { viewModel.showProviderManager(true) },
+                    onOpenSourceDialog = { viewModel.showSourceDialog(true) },
+                    onRefresh = { viewModel.fetchCatalogForActiveProvider() },
+                    onSearchQueryChanged = { query -> viewModel.searchActiveProvider(query) },
+                    onContentItemSelected = { item ->
+                        if (searchQuery.trim().length >= 2) {
+                            viewModel.commitSearchToHistory(searchQuery)
+                        }
+                        viewModel.openContentDetail(item)
+                    },
+                    onToggleFavorite = { item -> viewModel.toggleFavorite(item) },
+                    onResumeWatchProgress = { progress -> viewModel.resumeWatchProgress(progress) },
+                    onRemoveContinueWatching = { progress -> viewModel.removeContinueWatchingItem(progress) },
+                    onClearError = { viewModel.clearStreamError() },
+                    isSplashVisible = showSplashOverlay,
+                    viewModel = viewModel
+                )
+            }
         }
     }
 
@@ -1038,6 +1046,7 @@ fun FalconTvApp(
                         IntroScreen(
                             playIntroSound = appSettings.playIntroSound ?: isTvDevice,
                             transitionProgress = introTransitionProgress,
+                            onFirstFrameRendered = { hasIntroRenderedFirstFrame = true },
                             onIntroFinished = { showSplashOverlay = false }
                         )
                     }
