@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,8 +98,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -107,6 +111,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.falcontv.BuildConfig
 import com.example.falcontv.data.model.AccountAuthMethod
 import com.example.falcontv.data.model.AccountHelper
@@ -1845,12 +1851,41 @@ fun AppSettingsSheet(
     onDismiss: () -> Unit
 ) {
     val strings = LocalFalconStrings.current
+    val context = LocalContext.current
+    val isTvDevice = remember(context) { isTelevisionDevice(context) }
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(focusSection) {
-        if (focusSection == "ai_healing" || focusSection == "omdb_api_key" || focusSection == "update") {
-            delay(90)
-            scrollState.animateScrollTo(scrollState.maxValue)
+    var geminiSectionY by remember { mutableIntStateOf(0) }
+    var omdbSectionY by remember { mutableIntStateOf(0) }
+    var updateSectionY by remember { mutableIntStateOf(0) }
+    val geminiEditButtonFocusRequester = remember { FocusRequester() }
+    val omdbEditButtonFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(focusSection, isTvDevice) {
+        when (focusSection) {
+            "ai_healing" -> {
+                delay(90L)
+                val targetY = if (geminiSectionY > 0) (geminiSectionY - 24).coerceAtLeast(0) else scrollState.maxValue
+                scrollState.animateScrollTo(targetY)
+                if (isTvDevice) {
+                    delay(60L)
+                    geminiEditButtonFocusRequester.safeRequestFocus()
+                }
+            }
+            "omdb_api_key" -> {
+                delay(90L)
+                val targetY = if (omdbSectionY > 0) (omdbSectionY - 24).coerceAtLeast(0) else scrollState.maxValue
+                scrollState.animateScrollTo(targetY)
+                if (isTvDevice) {
+                    delay(60L)
+                    omdbEditButtonFocusRequester.safeRequestFocus()
+                }
+            }
+            "update" -> {
+                delay(90L)
+                val targetY = if (updateSectionY > 0) (updateSectionY - 24).coerceAtLeast(0) else scrollState.maxValue
+                scrollState.animateScrollTo(targetY)
+            }
         }
     }
 
@@ -2029,8 +2064,6 @@ fun AppSettingsSheet(
             }
 
             // d2. Açılış Sesi (Açık / Kapalı)
-            val contextForTv = androidx.compose.ui.platform.LocalContext.current
-            val isTvDevice = remember(contextForTv) { isTelevisionDevice(contextForTv) }
             val playIntroSound = settings.playIntroSound ?: isTvDevice
             SettingSectionCard(
                 icon = Icons.Default.Audiotrack,
@@ -2057,23 +2090,21 @@ fun AppSettingsSheet(
             }
 
             // e. AI Kaynak Onarma (Gemini)
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val aiScope = rememberCoroutineScope()
+            val geminiScope = rememberCoroutineScope()
             val aiSettingsRepo = remember { com.example.falcontv.data.repository.AiSettingsRepository(context) }
-            val aiEditToggleFocusRequester = remember { FocusRequester() }
-            val aiKeyFieldFocusRequester = remember { FocusRequester() }
-            val aiSaveFocusRequester = remember { FocusRequester() }
             var savedAiKey by remember { mutableStateOf(aiSettingsRepo.getApiKey().orEmpty()) }
-            var aiKeyInput by remember { mutableStateOf("") }
-            var showAiEditor by remember { mutableStateOf(false) }
-            var aiSavedMessage by remember { mutableStateOf<String?>(null) }
+            var showGeminiKeyDialog by remember { mutableStateOf(false) }
+            var geminiSavedMessage by remember { mutableStateOf<String?>(null) }
             val hasSavedAiKey = savedAiKey.isNotBlank()
 
             SettingSectionCard(
                 icon = Icons.Default.SmartToy,
                 title = "AI Kaynak Onarma (Gemini)",
                 subtitle = "Bozulan site kurallarını yapay zeka ile düzeltin",
-                highlighted = focusSection == "ai_healing"
+                highlighted = focusSection == "ai_healing",
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    geminiSectionY = coords.positionInParent().y.roundToInt()
+                }
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -2081,164 +2112,71 @@ fun AppSettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!showAiEditor) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (hasSavedAiKey) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.VpnKey,
-                                    contentDescription = null,
-                                    tint = if (hasSavedAiKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (hasSavedAiKey) "API Anahtarı Kayıtlı" else "API Anahtarı Kayıtlı Değil",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    if (hasSavedAiKey) {
-                                        Text(
-                                            text = com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedAiKey),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        aiKeyInput = ""
-                                        aiSavedMessage = null
-                                        showAiEditor = true
-                                        aiScope.launch {
-                                            delay(90L)
-                                            aiKeyFieldFocusRequester.safeRequestFocus()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .focusRequester(aiEditToggleFocusRequester)
-                                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = if (hasSavedAiKey) "Düzenle" else "Anahtar Ekle",
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        TvFriendlyOutlinedTextField(
-                            value = aiKeyInput,
-                            onValueChange = {
-                                aiKeyInput = it
-                                aiSavedMessage = null
-                            },
-                            labelText = if (hasSavedAiKey) "Yeni Gemini API Key" else "Gemini API Key",
-                            placeholderText = "AIzaSy...",
-                            keyboardOptions = KeyboardOptions(
-                                autoCorrectEnabled = false,
-                                imeAction = ImeAction.Done
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            containerFocusRequester = aiKeyFieldFocusRequester,
-                            onNextOrDone = {
-                                aiScope.launch {
-                                    delay(60L)
-                                    aiSaveFocusRequester.safeRequestFocus()
-                                }
-                            }
-                        )
-                        if (hasSavedAiKey) {
-                            Text(
-                                text = "Mevcut anahtar (${com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedAiKey)}) korunur; boş bırakıp kapatırsanız silinmez.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasSavedAiKey) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(
+                                imageVector = Icons.Default.VpnKey,
+                                contentDescription = null,
+                                tint = if (hasSavedAiKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (hasSavedAiKey) "API Anahtarı Kayıtlı" else "API Anahtarı Kayıtlı Değil",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (hasSavedAiKey) {
+                                    Text(
+                                        text = com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedAiKey),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             OutlinedButton(
                                 onClick = {
-                                    aiKeyInput = ""
-                                    showAiEditor = false
-                                    aiSavedMessage = if (hasSavedAiKey) "Mevcut API anahtarı korundu." else null
-                                    aiScope.launch {
-                                        delay(90L)
-                                        aiEditToggleFocusRequester.safeRequestFocus()
-                                    }
+                                    geminiSavedMessage = null
+                                    showGeminiKeyDialog = true
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .weight(0.45f)
-                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                    .focusRequester(geminiEditButtonFocusRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             ) {
-                                Text("İptal", fontWeight = FontWeight.SemiBold)
-                            }
-                            Button(
-                                onClick = {
-                                    val trimmed = aiKeyInput.trim()
-                                    if (trimmed.isNotBlank()) {
-                                        if (aiSettingsRepo.saveApiKey(trimmed)) {
-                                            savedAiKey = trimmed
-                                            aiSavedMessage = "API Anahtarı güvenli şekilde kaydedildi."
-                                        }
-                                        aiKeyInput = ""
-                                        showAiEditor = false
-                                        aiScope.launch {
-                                            delay(90L)
-                                            aiEditToggleFocusRequester.safeRequestFocus()
-                                        }
-                                    } else if (hasSavedAiKey) {
-                                        // Boş bırakıldığında kayıtlı mevcut anahtar KESİNLİKLE silinmez
-                                        aiKeyInput = ""
-                                        showAiEditor = false
-                                        aiSavedMessage = "Boş bırakıldığı için mevcut API anahtarı korundu."
-                                        aiScope.launch {
-                                            delay(90L)
-                                            aiEditToggleFocusRequester.safeRequestFocus()
-                                        }
-                                    } else {
-                                        aiSavedMessage = "Lütfen geçerli bir Gemini API anahtarı girin."
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(0.55f)
-                                    .focusRequester(aiSaveFocusRequester)
-                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
-                            ) {
-                                Text(strings.save, fontWeight = FontWeight.Bold)
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (hasSavedAiKey) "Düzenle" else "Anahtar Ekle",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
-                    aiSavedMessage?.let { msg ->
+                    geminiSavedMessage?.let { msg ->
                         Text(
                             text = msg,
                             style = MaterialTheme.typography.bodySmall,
@@ -2248,22 +2186,46 @@ fun AppSettingsSheet(
                 }
             }
 
+            if (showGeminiKeyDialog) {
+                GeminiApiKeyDialog(
+                    savedGeminiApiKey = savedAiKey,
+                    saveButtonLabel = strings.save,
+                    onSave = { trimmedKey ->
+                        if (aiSettingsRepo.saveApiKey(trimmedKey)) {
+                            savedAiKey = trimmedKey
+                            geminiSavedMessage = "API Anahtarı güvenli şekilde kaydedildi."
+                        }
+                        showGeminiKeyDialog = false
+                        geminiScope.launch {
+                            delay(90L)
+                            geminiEditButtonFocusRequester.safeRequestFocus()
+                        }
+                    },
+                    onKeepExisting = {
+                        geminiSavedMessage = "Boş bırakıldığı için mevcut API anahtarı korundu."
+                        showGeminiKeyDialog = false
+                        geminiScope.launch {
+                            delay(90L)
+                            geminiEditButtonFocusRequester.safeRequestFocus()
+                        }
+                    },
+                    onDismiss = {
+                        showGeminiKeyDialog = false
+                        geminiSavedMessage = if (hasSavedAiKey) "Mevcut API anahtarı korundu." else geminiSavedMessage
+                        geminiScope.launch {
+                            delay(90L)
+                            geminiEditButtonFocusRequester.safeRequestFocus()
+                        }
+                    }
+                )
+            }
+
             // e2. OMDb API Anahtarı (IMDb puanı için)
             val omdbScope = rememberCoroutineScope()
-            val omdbKeyFieldFocusRequester = remember { FocusRequester() }
-            val omdbSaveFocusRequester = remember { FocusRequester() }
-            var omdbKeyInput by remember { mutableStateOf("") }
-            var omdbKeyVisible by remember { mutableStateOf(false) }
+            var showOmdbKeyDialog by remember { mutableStateOf(false) }
             var omdbFeedbackMessage by remember { mutableStateOf<String?>(null) }
             val hasSavedOmdbKey = savedOmdbApiKey.isNotBlank()
             val hasBuildConfigOmdbKey = BuildConfig.OMDB_API_KEY.isNotBlank()
-
-            LaunchedEffect(focusSection, isTvDevice) {
-                if (focusSection == "omdb_api_key" && isTvDevice) {
-                    delay(140L)
-                    omdbKeyFieldFocusRequester.safeRequestFocus()
-                }
-            }
 
             SettingSectionCard(
                 icon = Icons.Default.VpnKey,
@@ -2273,7 +2235,10 @@ fun AppSettingsSheet(
                 } else {
                     "IMDb puanlarını çekmek için kişisel OMDb API anahtarı"
                 },
-                highlighted = focusSection == "omdb_api_key"
+                highlighted = focusSection == "omdb_api_key",
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    omdbSectionY = coords.positionInParent().y.roundToInt()
+                }
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Surface(
@@ -2319,144 +2284,29 @@ fun AppSettingsSheet(
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    TvFriendlyOutlinedTextField(
-                        value = omdbKeyInput,
-                        onValueChange = {
-                            omdbKeyInput = it
-                            omdbFeedbackMessage = null
-                        },
-                        labelText = if (hasSavedOmdbKey) {
-                            "Yeni OMDb API Anahtarı"
-                        } else {
-                            "OMDb API Anahtarı"
-                        },
-                        placeholderText = "Örn: a1b2c3d4",
-                        isPassword = true,
-                        passwordVisible = omdbKeyVisible,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Done
-                        ),
-                        trailingIcon = if (!isTvDevice) {
-                            {
-                                IconButton(
-                                    onClick = { omdbKeyVisible = !omdbKeyVisible },
-                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = if (omdbKeyVisible) {
-                                            Icons.Default.VisibilityOff
-                                        } else {
-                                            Icons.Default.Visibility
-                                        },
-                                        contentDescription = if (omdbKeyVisible) "Anahtarı gizle" else "Anahtarı göster"
-                                    )
-                                }
-                            }
-                        } else null,
-                        shape = RoundedCornerShape(12.dp),
-                        containerFocusRequester = omdbKeyFieldFocusRequester,
-                        onNextOrDone = {
-                            omdbScope.launch {
-                                delay(60L)
-                                omdbSaveFocusRequester.safeRequestFocus()
-                            }
-                        }
-                    )
-
-                    if (hasSavedOmdbKey) {
-                        Text(
-                            text = "Yeni değer yazmadan Kaydet'e basarsanız mevcut anahtar ezilmez. Varsayılan yedeğe dönmek için Temizle butonunu kullanın.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (isTvDevice) {
-                        OutlinedButton(
-                            onClick = { omdbKeyVisible = !omdbKeyVisible },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
-                        ) {
-                            Icon(
-                                imageVector = if (omdbKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (omdbKeyVisible) "Anahtarı Gizle" else "Anahtarı Göster",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (hasSavedOmdbKey) {
                             OutlinedButton(
                                 onClick = {
-                                    onClearOmdbApiKey()
-                                    omdbKeyInput = ""
-                                    omdbKeyVisible = false
-                                    omdbFeedbackMessage = if (hasBuildConfigOmdbKey) {
-                                        "Kayıtlı anahtar temizlendi; varsayılan (BuildConfig) anahtara dönüldü."
-                                    } else {
-                                        "Kayıtlı OMDb API anahtarı temizlendi."
-                                    }
+                                    omdbFeedbackMessage = null
+                                    showOmdbKeyDialog = true
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .weight(0.42f)
-                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                                    .focusRequester(omdbEditButtonFocusRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Delete,
+                                    imageVector = Icons.Default.Edit,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
-                                Text("Temizle", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(
+                                    text = if (hasSavedOmdbKey) "Düzenle" else "OMDb Anahtarı Gir",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
                             }
-                        }
-                        Button(
-                            onClick = {
-                                val trimmed = omdbKeyInput.trim()
-                                when {
-                                    trimmed.isNotBlank() -> {
-                                        if (onSaveOmdbApiKey(trimmed)) {
-                                            omdbKeyInput = ""
-                                            omdbKeyVisible = false
-                                            omdbFeedbackMessage = "OMDb API anahtarı kaydedildi ve IMDb puan önbelleği yenilendi."
-                                        }
-                                    }
-                                    hasSavedOmdbKey -> {
-                                        omdbFeedbackMessage = "Yeni değer girilmedi; mevcut kayıtlı anahtar korundu."
-                                    }
-                                    else -> {
-                                        omdbFeedbackMessage = if (hasBuildConfigOmdbKey) {
-                                            "Anahtar girilmedi; varsayılan (BuildConfig) anahtar kullanılıyor."
-                                        } else {
-                                            "Lütfen geçerli bir OMDb API anahtarı girin."
-                                        }
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(if (hasSavedOmdbKey) 0.58f else 1f)
-                                .focusRequester(omdbSaveFocusRequester)
-                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
-                        ) {
-                            Text(strings.save, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
 
@@ -2470,6 +2320,52 @@ fun AppSettingsSheet(
                 }
             }
 
+            if (showOmdbKeyDialog) {
+                OmdbApiKeyDialog(
+                    savedOmdbApiKey = savedOmdbApiKey,
+                    hasBuildConfigOmdbKey = hasBuildConfigOmdbKey,
+                    saveButtonLabel = strings.save,
+                    onSave = { trimmedKey ->
+                        if (onSaveOmdbApiKey(trimmedKey)) {
+                            omdbFeedbackMessage = "OMDb API anahtarı kaydedildi ve IMDb puan önbelleği yenilendi."
+                            showOmdbKeyDialog = false
+                            omdbScope.launch {
+                                delay(90L)
+                                omdbEditButtonFocusRequester.safeRequestFocus()
+                            }
+                        }
+                    },
+                    onKeepExisting = {
+                        omdbFeedbackMessage = "Yeni değer girilmedi; mevcut kayıtlı anahtar korundu."
+                        showOmdbKeyDialog = false
+                        omdbScope.launch {
+                            delay(90L)
+                            omdbEditButtonFocusRequester.safeRequestFocus()
+                        }
+                    },
+                    onClear = {
+                        onClearOmdbApiKey()
+                        omdbFeedbackMessage = if (hasBuildConfigOmdbKey) {
+                            "Kayıtlı anahtar temizlendi; varsayılan (BuildConfig) anahtara dönüldü."
+                        } else {
+                            "Kayıtlı OMDb API anahtarı temizlendi."
+                        }
+                        showOmdbKeyDialog = false
+                        omdbScope.launch {
+                            delay(90L)
+                            omdbEditButtonFocusRequester.safeRequestFocus()
+                        }
+                    },
+                    onDismiss = {
+                        showOmdbKeyDialog = false
+                        omdbScope.launch {
+                            delay(90L)
+                            omdbEditButtonFocusRequester.safeRequestFocus()
+                        }
+                    }
+                )
+            }
+
             // f. Uygulama Güncellemesi (Uygulama İçi OTA Güncelleme)
             var feedUrlInput by remember(settings.updateFeedUrl) {
                 mutableStateOf(settings.updateFeedUrl.ifBlank { AppUpdateHelper.DEFAULT_UPDATE_FEED_URL })
@@ -2481,7 +2377,10 @@ fun AppSettingsSheet(
                 icon = Icons.Default.SystemUpdate,
                 title = strings.appUpdate,
                 subtitle = "Mevcut sürüm: v${BuildConfig.VERSION_NAME} (Kod: ${BuildConfig.VERSION_CODE})",
-                highlighted = focusSection == "update"
+                highlighted = focusSection == "update",
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    updateSectionY = coords.positionInParent().y.roundToInt()
+                }
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -2972,18 +2871,397 @@ private fun SheetHeaderRow(
 }
 
 @Composable
+private fun GeminiApiKeyDialog(
+    savedGeminiApiKey: String,
+    saveButtonLabel: String,
+    onSave: (String) -> Unit,
+    onKeepExisting: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val isTvDevice = remember(context) { isTelevisionDevice(context) }
+    val dialogScope = rememberCoroutineScope()
+    val geminiDialogInputFocusRequester = remember { FocusRequester() }
+    val geminiDialogSaveFocusRequester = remember { FocusRequester() }
+    var geminiKeyInput by remember { mutableStateOf("") }
+    var geminiDialogError by remember { mutableStateOf<String?>(null) }
+    val hasSavedGeminiKey = savedGeminiApiKey.isNotBlank()
+
+    LaunchedEffect(isTvDevice) {
+        if (isTvDevice) {
+            delay(90L)
+            geminiDialogInputFocusRequester.safeRequestFocus()
+        }
+    }
+
+    val safeDismiss = {
+        hideSoftKeyboardForcefully(context, view)
+        onDismiss()
+    }
+
+    Dialog(
+        onDismissRequest = safeDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        ForceHideImeOnPauseEffect()
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth(if (isTvDevice) 0.72f else 0.92f)
+                .widthIn(min = 320.dp, max = 560.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SmartToy,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "AI Kaynak Onarma (Gemini)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                TvFriendlyOutlinedTextField(
+                    value = geminiKeyInput,
+                    onValueChange = {
+                        geminiKeyInput = it
+                        geminiDialogError = null
+                    },
+                    labelText = if (hasSavedGeminiKey) "Yeni Gemini API Key" else "Gemini API Key",
+                    placeholderText = "AIzaSy...",
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    containerFocusRequester = geminiDialogInputFocusRequester,
+                    onNextOrDone = {
+                        dialogScope.launch {
+                            delay(60L)
+                            geminiDialogSaveFocusRequester.safeRequestFocus()
+                        }
+                    }
+                )
+
+                if (hasSavedGeminiKey) {
+                    Text(
+                        text = "Mevcut anahtar (${com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedGeminiApiKey)}) korunur; boş bırakıp kapatırsanız silinmez.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                geminiDialogError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = safeDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(0.45f)
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    ) {
+                        Text("İptal", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = {
+                            val trimmed = geminiKeyInput.trim()
+                            when {
+                                trimmed.isNotBlank() -> {
+                                    hideSoftKeyboardForcefully(context, view)
+                                    onSave(trimmed)
+                                }
+                                hasSavedGeminiKey -> {
+                                    hideSoftKeyboardForcefully(context, view)
+                                    onKeepExisting()
+                                }
+                                else -> {
+                                    geminiDialogError = "Lütfen geçerli bir Gemini API anahtarı girin."
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(0.55f)
+                            .focusRequester(geminiDialogSaveFocusRequester)
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    ) {
+                        Text(saveButtonLabel, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OmdbApiKeyDialog(
+    savedOmdbApiKey: String,
+    hasBuildConfigOmdbKey: Boolean,
+    saveButtonLabel: String,
+    onSave: (String) -> Unit,
+    onKeepExisting: () -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val isTvDevice = remember(context) { isTelevisionDevice(context) }
+    val dialogScope = rememberCoroutineScope()
+    val omdbDialogInputFocusRequester = remember { FocusRequester() }
+    val omdbDialogSaveFocusRequester = remember { FocusRequester() }
+    var omdbKeyInput by remember { mutableStateOf("") }
+    var omdbKeyVisible by remember { mutableStateOf(false) }
+    var omdbDialogError by remember { mutableStateOf<String?>(null) }
+    val hasSavedOmdbKey = savedOmdbApiKey.isNotBlank()
+
+    LaunchedEffect(isTvDevice) {
+        if (isTvDevice) {
+            delay(90L)
+            omdbDialogInputFocusRequester.safeRequestFocus()
+        }
+    }
+
+    val safeDismiss = {
+        hideSoftKeyboardForcefully(context, view)
+        onDismiss()
+    }
+
+    Dialog(
+        onDismissRequest = safeDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        ForceHideImeOnPauseEffect()
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth(if (isTvDevice) 0.72f else 0.92f)
+                .widthIn(min = 320.dp, max = 560.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VpnKey,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "OMDb API Anahtarı (IMDb puanı için)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                TvFriendlyOutlinedTextField(
+                    value = omdbKeyInput,
+                    onValueChange = {
+                        omdbKeyInput = it
+                        omdbDialogError = null
+                    },
+                    labelText = if (hasSavedOmdbKey) "Yeni OMDb API Anahtarı" else "OMDb API Anahtarı",
+                    placeholderText = "Örn: a1b2c3d4",
+                    isPassword = true,
+                    passwordVisible = omdbKeyVisible,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done
+                    ),
+                    trailingIcon = if (!isTvDevice) {
+                        {
+                            IconButton(
+                                onClick = { omdbKeyVisible = !omdbKeyVisible },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (omdbKeyVisible) {
+                                        Icons.Default.VisibilityOff
+                                    } else {
+                                        Icons.Default.Visibility
+                                    },
+                                    contentDescription = if (omdbKeyVisible) "Anahtarı gizle" else "Anahtarı göster"
+                                )
+                            }
+                        }
+                    } else null,
+                    shape = RoundedCornerShape(12.dp),
+                    containerFocusRequester = omdbDialogInputFocusRequester,
+                    onNextOrDone = {
+                        dialogScope.launch {
+                            delay(60L)
+                            omdbDialogSaveFocusRequester.safeRequestFocus()
+                        }
+                    }
+                )
+
+                if (hasSavedOmdbKey) {
+                    Text(
+                        text = "Mevcut anahtar (${com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedOmdbApiKey)}) korunur; varsayılan yedeğe dönmek için Temizle butonunu kullanın.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (isTvDevice) {
+                    OutlinedButton(
+                        onClick = { omdbKeyVisible = !omdbKeyVisible },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                    ) {
+                        Icon(
+                            imageVector = if (omdbKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (omdbKeyVisible) "Anahtarı Gizle" else "Anahtarı Göster",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                omdbDialogError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = safeDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(if (hasSavedOmdbKey) 0.30f else 0.45f)
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    ) {
+                        Text("İptal", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    if (hasSavedOmdbKey) {
+                        OutlinedButton(
+                            onClick = {
+                                hideSoftKeyboardForcefully(context, view)
+                                onClear()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(0.35f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Temizle", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val trimmed = omdbKeyInput.trim()
+                            when {
+                                trimmed.isNotBlank() -> {
+                                    hideSoftKeyboardForcefully(context, view)
+                                    onSave(trimmed)
+                                }
+                                hasSavedOmdbKey -> {
+                                    hideSoftKeyboardForcefully(context, view)
+                                    onKeepExisting()
+                                }
+                                else -> {
+                                    omdbDialogError = if (hasBuildConfigOmdbKey) {
+                                        "Anahtar girilmedi; varsayılan (BuildConfig) anahtar kullanılıyor."
+                                    } else {
+                                        "Lütfen geçerli bir OMDb API anahtarı girin."
+                                    }
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(if (hasSavedOmdbKey) 0.35f else 0.55f)
+                            .focusRequester(omdbDialogSaveFocusRequester)
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    ) {
+                        Text(saveButtonLabel, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingSectionCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
     highlighted: Boolean,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = if (highlighted) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

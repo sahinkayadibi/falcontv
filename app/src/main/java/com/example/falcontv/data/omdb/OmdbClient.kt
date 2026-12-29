@@ -1,5 +1,6 @@
 package com.example.falcontv.data.omdb
 
+import android.util.Log
 import com.example.falcontv.BuildConfig
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
@@ -12,6 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class OmdbResponse(
+    @SerializedName("Response") val response: String? = null,
+    @SerializedName("Error") val error: String? = null,
     @SerializedName("imdbRating") val imdbRating: String? = null
 )
 
@@ -37,6 +40,15 @@ class OmdbClient(
         return defaultApiKey.trim().ifBlank { BuildConfig.OMDB_API_KEY.trim() }
     }
 
+    private fun sanitizeForLog(raw: String?, apiKey: String): String {
+        if (raw.isNullOrBlank()) return ""
+        var sanitized = raw.replace(API_KEY_PARAM_REGEX, "$1***")
+        if (apiKey.isNotBlank()) {
+            sanitized = sanitized.replace(apiKey, "***")
+        }
+        return sanitized
+    }
+
     fun clearCache() {
         synchronized(cacheKeyLock) {
             imdbRatingCache.clear()
@@ -45,47 +57,77 @@ class OmdbClient(
     }
 
     suspend fun getImdbRating(imdbId: String): String? = withContext(Dispatchers.IO) {
+        val cleanImdbId = imdbId.trim()
         val effectiveApiKey = resolveApiKey()
-        if (effectiveApiKey.isBlank() || imdbId.isBlank()) return@withContext null
 
         synchronized(cacheKeyLock) {
             if (lastUsedApiKey != null && lastUsedApiKey != effectiveApiKey) {
                 imdbRatingCache.clear()
             }
-            lastUsedApiKey = effectiveApiKey
+            lastUsedApiKey = effectiveApiKey.ifBlank { null }
         }
 
-        imdbRatingCache[imdbId]?.let { return@withContext it }
+        if (effectiveApiKey.isBlank() || cleanImdbId.isBlank()) return@withContext null
+
+        imdbRatingCache[cleanImdbId]?.let { return@withContext it }
 
         try {
             val url = HttpUrl.Builder()
                 .scheme("https")
                 .host("www.omdbapi.com")
-                .addQueryParameter("i", imdbId)
+                .addQueryParameter("i", cleanImdbId)
                 .addQueryParameter("apikey", effectiveApiKey)
                 .build()
             val request = Request.Builder().url(url).build()
             client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string()
-                    if (body != null) {
-                        val parsed = gson.fromJson(body, OmdbResponse::class.java)
-                        val rating = parsed?.imdbRating?.trim()
-                        if (!rating.isNullOrBlank() && rating != "N/A") {
-                            synchronized(cacheKeyLock) {
-                                if (lastUsedApiKey == effectiveApiKey) {
-                                    imdbRatingCache[imdbId] = rating
-                                }
+                val statusCode = response.code
+                val body = response.body?.string()
+                val parsed = if (!body.isNullOrBlank()) {
+                    runCatching { gson.fromJson(body, OmdbResponse::class.java) }.getOrNull()
+                } else {
+                    null
+                }
+
+                if (statusCode != 200) {
+                    Log.e(TAG, "HTTP status=$statusCode")
+                }
+
+                if (parsed?.response.equals("False", ignoreCase = true)) {
+                    val errorMsg = sanitizeForLog(parsed?.error, effectiveApiKey)
+                        .ifBlank { "Unknown OMDb error" }
+                    Log.e(TAG, "OMDb Response=False, Error=$errorMsg")
+                    return@withContext null
+                }
+
+                if (statusCode == 200) {
+                    val rating = parsed?.imdbRating?.trim()
+                    if (!rating.isNullOrBlank() && rating != "N/A") {
+                        synchronized(cacheKeyLock) {
+                            if (lastUsedApiKey == effectiveApiKey) {
+                                imdbRatingCache[cleanImdbId] = rating
                             }
-                            return@withContext rating
                         }
+                        return@withContext rating
                     }
                 }
             }
         } catch (e: Exception) {
-            // Sessizce null dön
+            val sanitizedMessage = sanitizeForLog(e.message, effectiveApiKey)
+            Log.e(
+                TAG,
+                if (sanitizedMessage.isNotBlank()) {
+                    "${e::class.java.simpleName}: $sanitizedMessage"
+                } else {
+                    e::class.java.simpleName
+                }
+            )
         }
 
         return@withContext null
+    }
+
+    companion object {
+        private const val TAG = "OmdbClient"
+        private val API_KEY_PARAM_REGEX = Regex("(?i)(apikey=)[^&\\s]+")
     }
 }

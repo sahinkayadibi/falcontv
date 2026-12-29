@@ -163,6 +163,11 @@ object SyncMerger {
             remote = remote
         )
 
+        val (mergedOmdbApiKey, mergedOmdbApiKeyUpdatedAt) = mergeOmdbApiKey(
+            local = local,
+            remote = remote
+        )
+
         val candidateActiveRepo = if (remoteIsNewer) {
             remoteActiveRepo.ifBlank { localActiveRepo }
         } else {
@@ -205,8 +210,47 @@ object SyncMerger {
             m3uExclusions = mergedM3uExclusions,
             appSettings = mergedAppSettings,
             playbackSettings = mergedPlaybackSettings,
-            playbackSettingsUpdatedAt = mergedPlaybackUpdatedAt
+            playbackSettingsUpdatedAt = mergedPlaybackUpdatedAt,
+            omdbApiKey = mergedOmdbApiKey,
+            omdbApiKeyUpdatedAt = mergedOmdbApiKeyUpdatedAt
         )
+    }
+
+    private fun mergeOmdbApiKey(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Pair<String, Long> {
+        val localKey = local.omdbApiKey.orEmpty().trim()
+        val remoteKey = remote.omdbApiKey.orEmpty().trim()
+        val localTs = local.omdbApiKeyUpdatedAt
+        val remoteTs = remote.omdbApiKeyUpdatedAt
+
+        if (localTs > 0L || remoteTs > 0L) {
+            return when {
+                remoteTs > localTs -> remoteKey to remoteTs
+                localTs > remoteTs -> localKey to localTs
+                remoteKey.isNotBlank() && localKey.isBlank() -> remoteKey to remoteTs
+                localKey.isNotBlank() && remoteKey.isBlank() -> localKey to localTs
+                remote.updatedAt > local.updatedAt -> remoteKey to remoteTs
+                else -> localKey to localTs
+            }
+        }
+
+        // Migration protection: both timestamps are 0L (legacy snapshot or untouched install)
+        return when {
+            remoteKey.isNotBlank() && localKey.isBlank() -> {
+                remoteKey to (remote.updatedAt.takeIf { it > 0L } ?: 1L)
+            }
+            localKey.isNotBlank() && remoteKey.isBlank() -> {
+                localKey to (local.updatedAt.takeIf { it > 0L } ?: 1L)
+            }
+            remote.updatedAt > local.updatedAt -> {
+                remoteKey to 0L
+            }
+            else -> {
+                localKey to 0L
+            }
+        }
     }
 
     private fun mergePlaybackSettings(

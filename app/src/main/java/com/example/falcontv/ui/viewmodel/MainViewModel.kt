@@ -696,7 +696,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAppSettings() {
         _appSettings.value = repository.getAppSettings()
-        _omdbApiKey.value = repository.getOmdbApiKey()
+        val previousOmdbKey = _omdbApiKey.value
+        val updatedOmdbKey = repository.getOmdbApiKey()
+        _omdbApiKey.value = updatedOmdbKey
+        if (updatedOmdbKey != previousOmdbKey) {
+            omdbClient.clearCache()
+        }
     }
 
     fun syncRemoteConfigInBackground() {
@@ -1497,6 +1502,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.saveOmdbApiKey(trimmed)
         _omdbApiKey.value = trimmed
         omdbClient.clearCache()
+        val account = _userAccount.value
+        if (account.isSignedIn && account.syncChannelId.isNotBlank()) {
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
         return true
     }
 
@@ -1504,6 +1513,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.clearOmdbApiKey()
         _omdbApiKey.value = ""
         omdbClient.clearCache()
+        val account = _userAccount.value
+        if (account.isSignedIn && account.syncChannelId.isNotBlank()) {
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
     }
 
     fun setAppOrientationMode(mode: AppOrientationMode) {

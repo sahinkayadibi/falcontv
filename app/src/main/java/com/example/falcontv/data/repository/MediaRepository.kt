@@ -78,6 +78,7 @@ private const val PAIRED_DEVICES_KEY = "paired_devices_list_v1"
 private const val PAIRED_DEVICES_DELETED_TS_KEY = "paired_devices_deleted_ts_v1"
 private const val CONTENT_1080P_SOURCE_MEMORY_KEY = "content_1080p_source_memory_v1"
 private const val OMDB_API_KEY_PREF = "omdb_api_key"
+private const val OMDB_API_KEY_UPDATED_AT_PREF = "omdb_api_key_updated_at_v1"
 
 private data class CfCredentials(
     val cookie: String,
@@ -1068,6 +1069,8 @@ class MediaRepository(
         val updatedAt = prefs.getLong("sync_local_updated_at_v1", 0L)
         val syncableRepos = getSavedRepositories().filter { SyncMerger.isSyncableSavedRepoUrl(it.url) }
         val activeUrl = getSavedJsonUrl().takeIf { SyncMerger.isSyncableSavedRepoUrl(it) }.orEmpty()
+        val account = getUserAccount()
+        val isSignedInAccount = account.isSignedIn && account.syncChannelId.isNotBlank()
         SyncSnapshot(
             schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
             deviceId = localId,
@@ -1096,7 +1099,9 @@ class MediaRepository(
             m3uExclusions = getM3uExclusionsMapInternal(),
             appSettings = getAppSettings(),
             playbackSettings = getPlaybackSettings(),
-            playbackSettingsUpdatedAt = getPlaybackSettingsUpdatedAt()
+            playbackSettingsUpdatedAt = getPlaybackSettingsUpdatedAt(),
+            omdbApiKey = if (isSignedInAccount) getOmdbApiKey() else "",
+            omdbApiKeyUpdatedAt = if (isSignedInAccount) getOmdbApiKeyUpdatedAt() else 0L
         )
     }
 
@@ -1211,6 +1216,17 @@ class MediaRepository(
             val resolvedTs = merged.playbackSettingsUpdatedAt.takeIf { it > 0L }
                 ?: getPlaybackSettingsUpdatedAt()
             persistPlaybackSettings(normalizedPlayback, resolvedTs, markSyncUpdated = false)
+        }
+
+        val incomingOmdbKey = merged.omdbApiKey.orEmpty().trim()
+        val incomingOmdbTs = merged.omdbApiKeyUpdatedAt
+        if (incomingOmdbTs > 0L || incomingOmdbKey.isNotBlank()) {
+            val resolvedOmdbTs = incomingOmdbTs.takeIf { it > 0L } ?: getOmdbApiKeyUpdatedAt()
+            persistOmdbApiKey(
+                apiKey = incomingOmdbKey,
+                updatedAt = resolvedOmdbTs,
+                markSyncUpdated = false
+            )
         }
 
         // Ensure local/inline M3U playlists synced from another device immediately populate cached channels
@@ -1849,17 +1865,40 @@ class MediaRepository(
         return prefs.getString(OMDB_API_KEY_PREF, null)?.trim().orEmpty()
     }
 
+    fun getOmdbApiKeyUpdatedAt(): Long {
+        return prefs.getLong(OMDB_API_KEY_UPDATED_AT_PREF, 0L)
+    }
+
     fun saveOmdbApiKey(apiKey: String) {
-        val trimmed = apiKey.trim()
-        if (trimmed.isBlank()) {
-            prefs.edit().remove(OMDB_API_KEY_PREF).apply()
-        } else {
-            prefs.edit().putString(OMDB_API_KEY_PREF, trimmed).apply()
-        }
+        val now = System.currentTimeMillis()
+        persistOmdbApiKey(apiKey = apiKey, updatedAt = now, markSyncUpdated = true)
     }
 
     fun clearOmdbApiKey() {
-        prefs.edit().remove(OMDB_API_KEY_PREF).apply()
+        val now = System.currentTimeMillis()
+        persistOmdbApiKey(apiKey = "", updatedAt = now, markSyncUpdated = true)
+    }
+
+    private fun persistOmdbApiKey(
+        apiKey: String,
+        updatedAt: Long,
+        markSyncUpdated: Boolean
+    ) {
+        val trimmed = apiKey.trim()
+        val editor = prefs.edit()
+        if (trimmed.isBlank()) {
+            editor.remove(OMDB_API_KEY_PREF)
+        } else {
+            editor.putString(OMDB_API_KEY_PREF, trimmed)
+        }
+        if (updatedAt > 0L) {
+            editor.putLong(OMDB_API_KEY_UPDATED_AT_PREF, updatedAt)
+        }
+        if (markSyncUpdated && updatedAt > 0L) {
+            val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+            editor.putLong("sync_local_updated_at_v1", maxOf(prevSync, updatedAt))
+        }
+        editor.apply()
     }
 
     // --- NEW EPISODE TRACKING & NOTIFICATIONS ---

@@ -169,6 +169,7 @@ class AccountSyncManager(
         val pairChannel = SyncCrypto.derivePairingCodeChannelId(code)
         val pairKey = SyncCrypto.derivePairingCodeKey(code)
         val baseSnapshot = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
+            .copy(omdbApiKey = "", omdbApiKeyUpdatedAt = 0L)
         val pairingSnapshot = if (account.isSignedIn && account.syncChannelId.isNotBlank()) {
             baseSnapshot.copy(
                 sharedAccountEmail = account.email,
@@ -486,6 +487,8 @@ class AccountSyncManager(
         val playbackChanged = merged.playbackSettings != null &&
             (merged.playbackSettings.normalized() != remote.playbackSettings?.normalized() ||
                 merged.playbackSettingsUpdatedAt > remote.playbackSettingsUpdatedAt)
+        val omdbApiKeyChanged = merged.omdbApiKey.orEmpty().trim() != remote.omdbApiKey.orEmpty().trim() ||
+            merged.omdbApiKeyUpdatedAt > remote.omdbApiKeyUpdatedAt
         val devicesChanged = merged.pairedDevices.size != remote.pairedDevices.size ||
             merged.pairedDevices.map { it.id } != remote.pairedDevices.map { it.id }
         return merged.favorites.size > remote.favorites.size ||
@@ -495,6 +498,7 @@ class AccountSyncManager(
             merged.savedRepositories.size > remote.savedRepositories.size ||
             merged.customSiteProviders.size > remote.customSiteProviders.size ||
             playbackChanged ||
+            omdbApiKeyChanged ||
             devicesChanged
     }
 
@@ -770,10 +774,22 @@ class AccountSyncManager(
         refreshRegisteredChannels()
         onDataMerged()
 
-        // Ensure the canonical account channel in Cloud immediately receives the merged snapshot too
+        // Merge from and push to the canonical account channel in Cloud so account-scoped settings (e.g. omdbApiKey) sync cleanly
         if (updatedAccount.syncChannelId != channelId) {
             SyncCrypto.decodeKeyBase64(updatedAccount.syncSecretKeyBase64)?.let { canonicalKey ->
                 val resolvedCloud = cloudClient.resolveEffectiveCloudBaseUrl(updatedAccount.cloudSyncUrl)
+                cloudClient.pull(resolvedCloud, updatedAccount.syncChannelId).getOrNull()?.let { remoteEnv ->
+                    decryptEnvelope(remoteEnv, canonicalKey)?.let { remoteCanonicalSnap ->
+                        val localBeforeCanonical = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
+                        val canonicalMerged = SyncMerger.merge(
+                            local = localBeforeCanonical,
+                            remote = remoteCanonicalSnap,
+                            localDeviceId = repository.getOrCreateLocalDeviceId()
+                        )
+                        repository.applyMergedSyncSnapshot(canonicalMerged)
+                        onDataMerged()
+                    }
+                }
                 val mergedSnap = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
                 val pushed = encryptSnapshot(mergedSnap, updatedAccount.syncChannelId, canonicalKey)
                 cloudClient.push(resolvedCloud, updatedAccount.syncChannelId, pushed).onSuccess {
