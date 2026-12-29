@@ -2508,6 +2508,24 @@ fun VideoPlayerScreen(
         errorMessage == null &&
         !isSwitchingSource
 
+    var isScrubbingActive by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
+    var wasPlayingBeforeScrub by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isScrubbingActive) {
+        if (isScrubbingActive) {
+            var lastSeekMs: Long? = null
+            while (true) {
+                delay(450L)
+                val target = scrubPositionMs
+                if (target != null && target != lastSeekMs) {
+                    lastSeekMs = target
+                    activeExoPlayer?.seekTo(target)
+                }
+            }
+        }
+    }
+
     var seekDeltaAccumulator by remember { mutableStateOf(0L) }
     LaunchedEffect(seekDeltaAccumulator) {
         if (seekDeltaAccumulator != 0L) {
@@ -2551,8 +2569,26 @@ fun VideoPlayerScreen(
             .focusRequester(rootPlayerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (keyEvent.type != KeyEventType.KeyDown && keyEvent.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
                 if (activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
+
+                if (keyEvent.type == KeyEventType.KeyUp) {
+                    if (isScrubbingActive && (keyEvent.key == Key.DirectionLeft || keyEvent.key == Key.DirectionRight)) {
+                        activeExoPlayer?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT)
+                        val target = scrubPositionMs
+                        if (target != null) {
+                            currentPositionMs = target
+                            activeExoPlayer?.seekTo(target)
+                        }
+                        isScrubbingActive = false
+                        scrubPositionMs = null
+                        if (wasPlayingBeforeScrub) {
+                            activeExoPlayer?.play()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
 
                 // Reset auto-hide and screensaver idle timer on any user key interaction
                 controlsInteractionNonce++
@@ -2706,13 +2742,32 @@ fun VideoPlayerScreen(
                         }
                     }
                     Key.DirectionLeft -> {
-                        if (!areControlsVisible && errorMessage == null) {
+                        if (isScrubbingActive) {
+                            val p = activeExoPlayer
+                            if (p != null) {
+                                val dur = p.duration.coerceAtLeast(0L)
+                                val basePos = scrubPositionMs ?: p.currentPosition
+                                val rawTarget = (basePos - 10_000L).coerceAtLeast(0L)
+                                scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+                            }
+                            controlsInteractionNonce++
+                            true
+                        } else if (!areControlsVisible && errorMessage == null) {
                             if (showLiveChannelDrawer) {
                                 requestLiveChannelListFocusOnOpen = true
                                 areControlsVisible = true
                                 controlsInteractionNonce++
                             } else {
-                                seekByDeltaMs(-10_000L)
+                                isScrubbingActive = true
+                                wasPlayingBeforeScrub = activeExoPlayer?.isPlaying == true
+                                activeExoPlayer?.pause()
+                                activeExoPlayer?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                                val p = activeExoPlayer
+                                if (p != null) {
+                                    val dur = p.duration.coerceAtLeast(0L)
+                                    val rawTarget = (p.currentPosition - 10_000L).coerceAtLeast(0L)
+                                    scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+                                }
                                 requestSeekBarFocusOnOpen = true
                                 areControlsVisible = true
                                 controlsInteractionNonce++
@@ -2723,12 +2778,31 @@ fun VideoPlayerScreen(
                         }
                     }
                     Key.DirectionRight -> {
-                        if (!areControlsVisible && errorMessage == null) {
+                        if (isScrubbingActive) {
+                            val p = activeExoPlayer
+                            if (p != null) {
+                                val dur = p.duration.coerceAtLeast(0L)
+                                val basePos = scrubPositionMs ?: p.currentPosition
+                                val rawTarget = (basePos + 10_000L).coerceAtLeast(0L)
+                                scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+                            }
+                            controlsInteractionNonce++
+                            true
+                        } else if (!areControlsVisible && errorMessage == null) {
                             if (isLiveTv) {
                                 areControlsVisible = true
                                 controlsInteractionNonce++
                             } else {
-                                seekByDeltaMs(10_000L)
+                                isScrubbingActive = true
+                                wasPlayingBeforeScrub = activeExoPlayer?.isPlaying == true
+                                activeExoPlayer?.pause()
+                                activeExoPlayer?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                                val p = activeExoPlayer
+                                if (p != null) {
+                                    val dur = p.duration.coerceAtLeast(0L)
+                                    val rawTarget = (p.currentPosition + 10_000L).coerceAtLeast(0L)
+                                    scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+                                }
                                 requestSeekBarFocusOnOpen = true
                                 areControlsVisible = true
                                 controlsInteractionNonce++
@@ -3339,7 +3413,6 @@ fun VideoPlayerScreen(
                         .tvSafeOverscanPadding(isTv = isTv, horizontal = 22.dp, vertical = 12.dp)
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
                     val displayedPositionMs = scrubPositionMs ?: currentPositionMs
 
                     if (!isLiveTv) {
