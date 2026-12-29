@@ -365,12 +365,14 @@ data class TmdbMovieDetail(
     @SerializedName("backdrop_path") val backdropPath: String?,
     @SerializedName("release_date") val releaseDate: String?,
     @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("vote_count") val voteCount: Int? = 0,
     @SerializedName("runtime") val runtime: Int?,
     @SerializedName("genres") val genres: List<TmdbGenre>?,
     @SerializedName("credits") val credits: TmdbCredits?,
     @SerializedName("videos") val videos: TmdbVideos? = null,
     @SerializedName("images") val images: TmdbImages? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("external_ids") val externalIds: TmdbExternalIdsResponse? = null,
     @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null,
     @SerializedName("release_dates") val releaseDates: TmdbReleaseDatesResponse? = null,
     @SerializedName("belongs_to_collection") val belongsToCollection: TmdbBelongsToCollection? = null,
@@ -413,6 +415,7 @@ data class TmdbTvDetail(
     @SerializedName("backdrop_path") val backdropPath: String?,
     @SerializedName("first_air_date") val firstAirDate: String?,
     @SerializedName("vote_average") val voteAverage: Double,
+    @SerializedName("vote_count") val voteCount: Int? = 0,
     @SerializedName("number_of_seasons") val numberOfSeasons: Int?,
     @SerializedName("number_of_episodes") val numberOfEpisodes: Int?,
     @SerializedName("genres") val genres: List<TmdbGenre>?,
@@ -421,6 +424,7 @@ data class TmdbTvDetail(
     @SerializedName("images") val images: TmdbImages? = null,
     @SerializedName("seasons") val seasons: List<TmdbTvSeasonSummary>? = null,
     @SerializedName("original_language") val originalLanguage: String? = null,
+    @SerializedName("external_ids") val externalIds: TmdbExternalIdsResponse? = null,
     @SerializedName("last_episode_to_air") val lastEpisodeToAir: TmdbLastEpisodeToAir? = null,
     @SerializedName("networks") val networks: List<TmdbNetwork>? = null,
     @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null,
@@ -660,3 +664,7 @@ data class TmdbPersonDetailResponse(
     val fullProfileUrl: String
         get() = if (profilePath.isNullOrBlank()) "" else "https://image.tmdb.org/t/p/w500$profilePath"
 }
+
+data class TmdbExternalIdsResponse(
+    @SerializedName("imdb_id") val imdbId: String? = null
+)

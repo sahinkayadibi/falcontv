@@ -2319,7 +2319,7 @@ fun VideoPlayerScreen(
     }
 
     // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list, scrubbing, or episode drawer open)
-    val isScrubbingActive = isContinuousScrubbing || scrubPositionMs != null
+    var isScrubbingActive = isContinuousScrubbing || scrubPositionMs != null
     LaunchedEffect(
         areControlsVisible,
         isPlaying,
@@ -2827,8 +2827,6 @@ fun VideoPlayerScreen(
         !isEpisodeDrawerOpen &&
         !isXRayPanelOpen
 
-    var isScrubbingActive by remember { mutableStateOf(false) }
-    var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
     var wasPlayingBeforeScrub by remember { mutableStateOf(false) }
 
     LaunchedEffect(isScrubbingActive) {

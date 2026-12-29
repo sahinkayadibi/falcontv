@@ -60,6 +60,7 @@ import com.example.falcontv.data.model.resolvePlatformLogoModel
 import com.example.falcontv.data.notification.NewEpisodeChecker
 import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
 import com.example.falcontv.data.notification.NewEpisodeWorkScheduler
+import com.example.falcontv.data.omdb.OmdbClient
 import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.recommendation.HomeCategoryLoader
 import com.example.falcontv.data.recommendation.RecommendationEngine
@@ -176,6 +177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = MediaRepository(application)
     private val tmdbClient = TmdbClient("b449f32abc0c4d9b7178470eb59fd20e")
+    private val omdbClient = OmdbClient(BuildConfig.OMDB_API_KEY)
     private val externalSubtitleClient = ExternalSubtitleClient()
     private val newEpisodeChecker by lazy { NewEpisodeChecker(application, repository, tmdbClient) }
     private val baselineCheckedSeriesIds = ConcurrentHashMap.newKeySet<String>()
@@ -4633,6 +4635,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var backdropUrl = contentItem.posterUrl
                 var year = contentItem.year.ifBlank { "2024" }
                 var rating = "8.2"
+                var tmdbVoteAverage: Double? = null
+                var tmdbVoteCount: Int? = null
+                var realImdbRating: String? = null
                 var duration = "2s 15dk"
                 var genres = listOf("Aksiyon", "Dram", "Sinema")
                 var castList = emptyList<CastMember>()
@@ -4668,8 +4673,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val orderedSeasons = tv.seasons.orEmpty()
                                 .filter { it.seasonNumber > 0 }
                                 .sortedBy { it.seasonNumber }
-                            tvEpisodes = coroutineScope {
-                                orderedSeasons.map { season ->
+                            val (resolvedEpisodes, fetchedImdbRating) = coroutineScope {
+                                val imdbDeferred = async {
+                                    fetchOmdbImdbRating(tv.externalIds?.imdbId)
+                                }
+                                val episodesList = orderedSeasons.map { season ->
                                     async {
                                         tmdbClient.getTvSeasonDetails(tmdbId, season.seasonNumber)
                                             .getOrNull()
@@ -4690,12 +4698,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             }
                                     }
                                 }.awaitAll().flatten()
+                                episodesList to imdbDeferred.await()
                             }
+                            tvEpisodes = resolvedEpisodes
+                            realImdbRating = fetchedImdbRating
                             overview = tv.overview ?: ""
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
                             if (tv.fullBackdropUrl.isNotBlank()) backdropUrl = tv.fullBackdropUrl
                             if (tv.releaseYear.isNotBlank()) year = tv.releaseYear
                             rating = String.format(Locale.US, "%.1f", tv.voteAverage)
+                            tmdbVoteAverage = tv.voteAverage
+                            tmdbVoteCount = tv.voteCount
                             if (!tv.genres.isNullOrEmpty()) genres = tv.genres.map { it.name }
                             ageRating = tv.computedAgeRating
                             smartSigns = tv.getComputedSmartSigns()
@@ -4730,6 +4743,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             if (m.releaseYear.isNotBlank()) year = m.releaseYear
                             rating = String.format(Locale.US, "%.1f", m.voteAverage)
+                            tmdbVoteAverage = m.voteAverage
+                            tmdbVoteCount = m.voteCount
                             duration = m.formattedDuration
                             if (!m.genres.isNullOrEmpty()) genres = m.genres.map { it.name }
                             ageRating = m.computedAgeRating
@@ -4737,7 +4752,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             castList = m.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
-                            val (key, resolvedCollection) = coroutineScope {
+                            val (key, resolvedCollection, fetchedImdbRating) = coroutineScope {
                                 val trailerDeferred = async {
                                     m.youtubeTrailerKey ?: tmdbClient.getMovieVideos(tmdbId).getOrNull()
                                         ?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
@@ -4745,9 +4760,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val collectionDeferred = async {
                                     fetchMovieCollection(m)
                                 }
-                                trailerDeferred.await() to collectionDeferred.await()
+                                val imdbDeferred = async {
+                                    fetchOmdbImdbRating(m.externalIds?.imdbId)
+                                }
+                                Triple(trailerDeferred.await(), collectionDeferred.await(), imdbDeferred.await())
                             }
                             movieCollection = resolvedCollection
+                            realImdbRating = fetchedImdbRating
                             if (key != null) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                             } else {
@@ -4814,7 +4833,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isSeries = isTv,
                     episodes = episodes,
                     cast = castList,
-                    imdbRating = rating,
+                    imdbRating = realImdbRating,
+                    tmdbVoteAverage = tmdbVoteAverage,
+                    tmdbVoteCount = tmdbVoteCount,
                     tmdbRating = "%${((rating.toDoubleOrNull() ?: 8.0) * 10).toInt()}",
                     ageRating = ageRating,
                     providerName = finalProviderName,
@@ -4902,9 +4923,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (isTv) {
                             tmdbClient.getTvDetails(tmdbId).onSuccess { tv ->
                                 var tUrl = finalDetail.trailerUrl
-                                var key = tv.youtubeTrailerKey
-                                if (key == null) {
-                                    key = tmdbClient.getTvVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                val (key, fetchedImdbRating) = coroutineScope {
+                                    val trailerDeferred = async {
+                                        tv.youtubeTrailerKey ?: tmdbClient.getTvVideos(tmdbId).getOrNull()
+                                            ?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                    }
+                                    val imdbDeferred = async {
+                                        fetchOmdbImdbRating(tv.externalIds?.imdbId)
+                                    }
+                                    trailerDeferred.await() to imdbDeferred.await()
                                 }
                                 if (key != null) {
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
@@ -4920,7 +4947,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     title = tv.name.ifBlank { finalDetail.title },
                                     backdropUrl = if (tv.fullBackdropUrl.isNotBlank()) tv.fullBackdropUrl else finalDetail.backdropUrl,
                                     description = if (finalDetail.description.length < 20 && !tv.overview.isNullOrBlank()) tv.overview else finalDetail.description,
-                                    imdbRating = String.format(Locale.US, "%.1f", tv.voteAverage),
+                                    imdbRating = fetchedImdbRating ?: finalDetail.imdbRating,
+                                    tmdbVoteAverage = tv.voteAverage,
+                                    tmdbVoteCount = tv.voteCount,
                                     tmdbRating = "%${(tv.voteAverage * 10).toInt()}",
                                     genres = if (!tv.genres.isNullOrEmpty()) tv.genres.map { it.name } else finalDetail.genres,
                                     cast = if (!tv.credits?.cast.isNullOrEmpty()) {
@@ -4947,9 +4976,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             tmdbClient.getMovieDetails(tmdbId).onSuccess { m ->
                                 var tUrl = finalDetail.trailerUrl
-                                var key = m.youtubeTrailerKey
-                                if (key == null) {
-                                    key = tmdbClient.getMovieVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                val (key, movieCollection, fetchedImdbRating) = coroutineScope {
+                                    val trailerDeferred = async {
+                                        m.youtubeTrailerKey ?: tmdbClient.getMovieVideos(tmdbId).getOrNull()
+                                            ?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                    }
+                                    val collectionDeferred = async {
+                                        fetchMovieCollection(m)
+                                    }
+                                    val imdbDeferred = async {
+                                        fetchOmdbImdbRating(m.externalIds?.imdbId)
+                                    }
+                                    Triple(trailerDeferred.await(), collectionDeferred.await(), imdbDeferred.await())
                                 }
                                 if (key != null) {
                                     tUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
@@ -4961,12 +4999,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (resolvedPlatform != null) {
                                     recordPlatformLogoCache(isTv = false, tmdbId = tmdbId, info = resolvedPlatform)
                                 }
-                                val movieCollection = fetchMovieCollection(m)
                                 finalDetail = finalDetail.copy(
                                     title = m.title.ifBlank { finalDetail.title },
                                     backdropUrl = if (m.fullBackdropUrl.isNotBlank()) m.fullBackdropUrl else finalDetail.backdropUrl,
                                     description = if (finalDetail.description.length < 20 && !m.overview.isNullOrBlank()) m.overview else finalDetail.description,
-                                    imdbRating = String.format(Locale.US, "%.1f", m.voteAverage),
+                                    imdbRating = fetchedImdbRating ?: finalDetail.imdbRating,
+                                    tmdbVoteAverage = m.voteAverage,
+                                    tmdbVoteCount = m.voteCount,
                                     tmdbRating = "%${(m.voteAverage * 10).toInt()}",
                                     duration = m.formattedDuration,
                                     genres = if (!m.genres.isNullOrEmpty()) m.genres.map { it.name } else finalDetail.genres,
@@ -5068,6 +5107,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private suspend fun fetchOmdbImdbRating(imdbId: String?): String? {
+        val cleanId = imdbId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return omdbClient.getImdbRating(cleanId)
     }
 
     private suspend fun fetchMovieCollection(movie: TmdbMovieDetail): ContentCollection? {

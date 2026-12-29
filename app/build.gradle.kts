@@ -9,7 +9,7 @@ plugins {
 // YENI SURUM YAYINLAMAK ICIN SADECE BU SATIRI DEGISTIRIP PUSH EDIN.
 // versionCode otomatik hesaplanir ve GitHub Actions imzali Release APK yayinlar.
 // =========================================================================
-val appVersionName = "9.34"
+val appVersionName = "9.35"
 
 fun computeVersionCode(versionName: String): Int {
     val parts = versionName
@@ -34,6 +34,14 @@ val keystoreProperties = Properties().apply {
         propsFile.inputStream().use { load(it) }
     }
 }
+
+val localProperties = Properties().apply {
+    val localFile = rootProject.file("local.properties")
+    if (localFile.isFile) {
+        localFile.inputStream().use { load(it) }
+    }
+}
+val omdbApiKey = localProperties.getProperty("OMDB_API_KEY") ?: ""
 
 fun signingProp(envName: String, propName: String): String? =
     System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
@@ -64,6 +72,8 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
+
+        buildConfigField("String", "OMDB_API_KEY", "\"$omdbApiKey\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -51,7 +51,7 @@ class TmdbClient(private val apiKey: String) {
     }
 
     suspend fun getMovieDetails(movieId: Int): Result<TmdbMovieDetail> = withContext(Dispatchers.IO) {
-        fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers,release_dates&include_video_language=tr,en,null&include_image_language=tr,en,null")
+        fetchData<TmdbMovieDetail>("$baseUrl/movie/$movieId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers,release_dates,external_ids&include_video_language=tr,en,null&include_image_language=tr,en,null")
     }
 
     suspend fun getCollectionDetails(collectionId: Int): Result<TmdbCollectionDetail> = withContext(Dispatchers.IO) {
@@ -79,7 +79,7 @@ class TmdbClient(private val apiKey: String) {
     }
 
     suspend fun getTvDetails(tvId: Int): Result<TmdbTvDetail> = withContext(Dispatchers.IO) {
-        fetchData<TmdbTvDetail>("$baseUrl/tv/$tvId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers,content_ratings&include_video_language=tr,en,null&include_image_language=tr,en,null")
+        fetchData<TmdbTvDetail>("$baseUrl/tv/$tvId?api_key=$apiKey&language=$defaultLanguage&append_to_response=credits,videos,images,watch/providers,content_ratings,external_ids&include_video_language=tr,en,null&include_image_language=tr,en,null")
     }
 
     suspend fun getMovieVideos(movieId: Int): Result<TmdbVideos> = withContext(Dispatchers.IO) {
@@ -335,10 +335,6 @@ class TmdbClient(private val apiKey: String) {
         } ?: candidates.firstOrNull() ?: return@withContext null
         getExternalImdbId(best.id, isTv = best.mediaType == "tv")
     }
-
-    private data class TmdbExternalIdsResponse(
-        @com.google.gson.annotations.SerializedName("imdb_id") val imdbId: String? = null
-    )
 
     suspend fun getActorFilmography(
         personId: Int,

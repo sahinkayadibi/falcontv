@@ -3279,7 +3279,7 @@ private fun buildDetailTechnicalBadges(
     }
 
     // IMDb puanı
-    val cleanImdb = detail.imdbRating.trim()
+    val cleanImdb = detail.imdbRating?.trim() ?: ""
     val imdbScore = cleanImdb.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
     if (cleanImdb.isNotBlank() && imdbScore > 0.0) {
         badges += DetailTechBadge(
