@@ -188,7 +188,6 @@ fun ContentDetailScreen(
     val listState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
-    val episodesFocusRequester = remember { FocusRequester() }
 
     val youtubeId = remember(detail.trailerUrl) {
         extractYouTubeId(detail.trailerUrl)
@@ -406,6 +405,17 @@ fun ContentDetailScreen(
                 .find(ep.episodeCode)?.groupValues?.getOrNull(1)?.toIntOrNull()
         } ?: episodesBySeason.keys.firstOrNull() ?: 1
         mutableIntStateOf(initialSeason)
+    }
+    val filteredEpisodes = remember(episodesBySeason, detail.episodes, selectedSeason, episodeSearchQuery) {
+        val baseEpisodes = episodesBySeason[selectedSeason] ?: detail.episodes
+        if (episodeSearchQuery.isBlank()) {
+            baseEpisodes
+        } else {
+            baseEpisodes.filter { ep ->
+                ep.title.contains(episodeSearchQuery, ignoreCase = true) ||
+                    ep.episodeCode.contains(episodeSearchQuery, ignoreCase = true)
+            }
+        }
     }
 
     // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
@@ -1605,7 +1615,7 @@ fun ContentDetailScreen(
 
             // 5. BÖLÜMLER SEKSİYONU (SADECE DİZİLER İÇİN)
             if (isSeries && activeTab == "Bölümler") {
-                item {
+                item(key = "episodes_header_section") {
                     Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1631,11 +1641,7 @@ fun ContentDetailScreen(
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 contentPadding = PaddingValues(vertical = 2.dp),
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusProperties {
-                                        down = episodesFocusRequester
-                                    }
+                                modifier = Modifier.focusGroup()
                             ) {
                                 itemsIndexed(seasonList) { index, season ->
                                     val isSelected = season == selectedSeason
@@ -1693,18 +1699,11 @@ fun ContentDetailScreen(
                     }
                 }
 
-                val filteredEpisodes = (episodesBySeason[selectedSeason] ?: detail.episodes).filter { ep ->
-                    ep.title.contains(episodeSearchQuery, ignoreCase = true) ||
-                        ep.episodeCode.contains(episodeSearchQuery, ignoreCase = true)
-                }
-
                 if (filteredEpisodes.isNotEmpty()) {
-                    items(
+                    itemsIndexed(
                         items = filteredEpisodes,
-                        key = { ep -> "ep_${selectedSeason}_${ep.episodeCode}_${ep.url}" }
-                    ) { ep ->
-                        val epCoroutineScope = rememberCoroutineScope()
-                        val epKey = "ep_${selectedSeason}_${ep.episodeCode}_${ep.url}"
+                        key = { index, ep -> "ep_${selectedSeason}_${index}_${ep.episodeCode}_${ep.url}" }
+                    ) { _, ep ->
                         val epProgress = watchProgressByEpisodeKey[
                             WatchProgressHelper.normalizeEpisodeKey(ep.url)
                         ]
@@ -1718,27 +1717,37 @@ fun ContentDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 5.dp)
-                                .then(if (filteredEpisodes.firstOrNull() == ep) Modifier.focusRequester(episodesFocusRequester) else Modifier)
-                                .onFocusChanged { state ->
-                                    if (state.isFocused && isTv) {
-                                        val visibleItem = listState.layoutInfo.visibleItemsInfo
-                                            .firstOrNull { it.key == epKey }
-                                        if (visibleItem != null) {
-                                            epCoroutineScope.launch {
-                                                listState.animateScrollToItem(
-                                                    index = visibleItem.index,
-                                                    scrollOffset = -180
-                                                )
+                                .then(
+                                    if (isTv) {
+                                        Modifier.onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown &&
+                                                (keyEvent.key == Key.DirectionLeft || keyEvent.key == Key.DirectionRight)
+                                            ) {
+                                                true
+                                            } else {
+                                                false
                                             }
                                         }
+                                    } else {
+                                        Modifier
                                     }
-                                }
+                                )
                                 .tvFocusHighlight(
                                     shape = RoundedCornerShape(14.dp),
                                     borderColor = Color(0xFF8B5CF6),
                                     scaleOnFocus = 1.02f
                                 )
-                                .clickable(enabled = ep.url.isNotBlank()) { onPlayEpisode(ep) },
+                                .clickable {
+                                    if (ep.url.isNotBlank()) {
+                                        onPlayEpisode(ep)
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Bu bölüm için oynatılabilir kaynak bulunamadı.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
                             color = ambientCardColor,
                             border = BorderStroke(
                                 width = 1.dp,
@@ -1968,7 +1977,7 @@ fun ContentDetailScreen(
                     }
                 }
 
-                item {
+                item(key = "episode_rating_map_$selectedSeason") {
                     val currentSeasonEpisodes = episodesBySeason[selectedSeason] ?: emptyList()
                     EpisodeRatingMap(
                         episodes = currentSeasonEpisodes,
