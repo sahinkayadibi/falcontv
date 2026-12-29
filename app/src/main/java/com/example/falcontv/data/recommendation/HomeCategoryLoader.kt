@@ -106,6 +106,47 @@ class HomeCategoryLoader(
         val useRelaxedVote = category in relaxedVoteThresholdCategories
         val voteCountGte = if (useRelaxedVote) null else category.minVoteCount.takeIf { it > 0 }
 
+        val withGenres = mutableListOf<Int>()
+        val withoutGenres = mutableListOf<Int>()
+        var requireAllGenres = false
+        
+        when (category) {
+            HomeCategoryType.KIDS_ANIMATION_MOVIES -> {
+                withGenres.addAll(listOf(16, 10751))
+                requireAllGenres = true
+                withoutGenres.addAll(listOf(27, 53, 80, 10752))
+            }
+            HomeCategoryType.KIDS_ANIMATION_SERIES -> {
+                withGenres.addAll(listOf(16, 10762))
+                requireAllGenres = true
+                withoutGenres.addAll(listOf(80, 10768, 9648))
+            }
+            HomeCategoryType.FAMILY_ADVENTURE_MOVIES -> {
+                withGenres.addAll(listOf(10751, 12))
+                withoutGenres.addAll(listOf(16, 27))
+            }
+            HomeCategoryType.SCIFI_THRILLER_MOVIES -> {
+                withGenres.addAll(listOf(878))
+                withoutGenres.addAll(listOf(16, 10751))
+            }
+            HomeCategoryType.CRIME_MYSTERY_SERIES -> {
+                withGenres.addAll(listOf(80, 9648))
+                withoutGenres.addAll(listOf(16, 10762))
+            }
+            HomeCategoryType.COMEDY_MOVIES -> {
+                withGenres.addAll(listOf(35))
+                withoutGenres.addAll(listOf(16, 10751, 27))
+            }
+            HomeCategoryType.HORROR_MOVIES -> {
+                withGenres.addAll(listOf(27))
+                withoutGenres.addAll(listOf(16, 10751))
+            }
+            HomeCategoryType.DOCUMENTARY_MOVIES -> {
+                withGenres.addAll(listOf(99))
+            }
+            else -> {}
+        }
+
         val collected = ArrayList<ContentItem>(24)
         val seenIds = HashSet<String>(existingIds.size + 32).apply { addAll(existingIds) }
         val maxPagesToScan = if (category.isForeign) HOME_FOREIGN_MAX_BACKFILL_PAGES else 1
@@ -121,6 +162,9 @@ class HomeCategoryLoader(
             if (category.isSeries) {
                 val res = networkSemaphore.withPermit {
                     tmdbClient.discoverTvShowsPage(
+                        genreIds = withGenres,
+                        requireAllGenres = requireAllGenres,
+                        withoutGenres = withoutGenres,
                         watchRegion = watchRegion,
                         withWatchMonetizationTypes = monetization,
                         withOriginalLanguage = origLang,
@@ -143,6 +187,9 @@ class HomeCategoryLoader(
                 if (currentPage == 1 && category.isDomestic && voteCountGte != null && rawResults.size < 8) {
                     val relaxedRes = networkSemaphore.withPermit {
                         tmdbClient.discoverTvShowsPage(
+                            genreIds = withGenres,
+                            requireAllGenres = requireAllGenres,
+                            withoutGenres = withoutGenres,
                             watchRegion = watchRegion,
                             withWatchMonetizationTypes = monetization,
                             withOriginalLanguage = origLang,
@@ -173,6 +220,9 @@ class HomeCategoryLoader(
             } else {
                 val res = networkSemaphore.withPermit {
                     tmdbClient.discoverMoviesPage(
+                        genreIds = withGenres,
+                        requireAllGenres = requireAllGenres,
+                        withoutGenres = withoutGenres,
                         watchRegion = watchRegion,
                         withWatchMonetizationTypes = monetization,
                         withOriginalLanguage = origLang,
@@ -194,6 +244,9 @@ class HomeCategoryLoader(
                 if (currentPage == 1 && category.isDomestic && voteCountGte != null && rawResults.size < 8) {
                     val relaxedRes = networkSemaphore.withPermit {
                         tmdbClient.discoverMoviesPage(
+                            genreIds = withGenres,
+                            requireAllGenres = requireAllGenres,
+                            withoutGenres = withoutGenres,
                             watchRegion = watchRegion,
                             withWatchMonetizationTypes = monetization,
                             withOriginalLanguage = origLang,

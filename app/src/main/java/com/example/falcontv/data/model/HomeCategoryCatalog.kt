@@ -32,6 +32,16 @@ enum class HomeCategoryType(
         isPlatformPopular = true,
         minVoteCount = 3
     ),
+    KIDS_ANIMATION_MOVIES(
+        id = "kids_animation_movies",
+        title = "Çocuklar İçin Animasyon Filmleri",
+        isSeries = false
+    ),
+    KIDS_ANIMATION_SERIES(
+        id = "kids_animation_series",
+        title = "Çizgi Filmler & Çocuk Dizileri",
+        isSeries = true
+    ),
     FOR_YOU_SERIES(
         id = "for_you_series",
         title = "Bana Özel Diziler",
@@ -51,42 +61,10 @@ enum class HomeCategoryType(
         isDomestic = true,
         minVoteCount = 5
     ),
-    PLATFORM_TR_SERIES(
-        id = "platform_tr_series",
-        title = "Platformlarda Popüler Yerli Diziler",
-        isSeries = true,
-        isDomestic = true,
-        isPlatformPopular = true,
-        minVoteCount = 3
-    ),
-    POPULAR_FOREIGN_SERIES(
-        id = "popular_foreign_series",
-        title = "Popüler Yabancı Diziler",
-        isSeries = true,
-        isForeign = true,
-        minVoteCount = 50
-    ),
-    PLATFORM_FOREIGN_SERIES(
-        id = "platform_foreign_series",
-        title = "Platformlarda Popüler Yabancı Diziler",
-        isSeries = true,
-        isForeign = true,
-        isPlatformPopular = true,
-        minVoteCount = 30
-    ),
     NEW_TR_SERIES(
         id = "new_tr_series",
         title = "Yeni Yerli Diziler",
         isSeries = true,
-        isDomestic = true,
-        isNewRelease = true,
-        minVoteCount = 2,
-        newReleaseWindowMonths = 10
-    ),
-    NEW_TR_MOVIES(
-        id = "new_tr_movies",
-        title = "Yeni Yerli Filmler",
-        isSeries = false,
         isDomestic = true,
         isNewRelease = true,
         minVoteCount = 2,
@@ -99,13 +77,12 @@ enum class HomeCategoryType(
         isDomestic = true,
         minVoteCount = 10
     ),
-    PLATFORM_TR_MOVIES(
-        id = "platform_tr_movies",
-        title = "Platformlarda Popüler Yerli Filmler",
-        isSeries = false,
-        isDomestic = true,
-        isPlatformPopular = true,
-        minVoteCount = 5
+    POPULAR_FOREIGN_SERIES(
+        id = "popular_foreign_series",
+        title = "Popüler Yabancı Diziler",
+        isSeries = true,
+        isForeign = true,
+        minVoteCount = 50
     ),
     NEW_FOREIGN_SERIES(
         id = "new_foreign_series",
@@ -125,20 +102,35 @@ enum class HomeCategoryType(
         minVoteCount = 25,
         newReleaseWindowMonths = 9
     ),
-    POPULAR_FOREIGN_MOVIES(
-        id = "popular_foreign_movies",
-        title = "Popüler Yabancı Filmler",
-        isSeries = false,
-        isForeign = true,
-        minVoteCount = 100
+    FAMILY_ADVENTURE_MOVIES(
+        id = "family_adventure_movies",
+        title = "Aile & Macera Filmleri",
+        isSeries = false
     ),
-    PLATFORM_FOREIGN_MOVIES(
-        id = "platform_foreign_movies",
-        title = "Platformlarda Popüler Yabancı Filmler",
-        isSeries = false,
-        isForeign = true,
-        isPlatformPopular = true,
-        minVoteCount = 50
+    SCIFI_THRILLER_MOVIES(
+        id = "scifi_thriller_movies",
+        title = "Bilim-Kurgu & Gerilim",
+        isSeries = false
+    ),
+    CRIME_MYSTERY_SERIES(
+        id = "crime_mystery_series",
+        title = "Suç, Polisiye & Gizem Dizileri",
+        isSeries = true
+    ),
+    COMEDY_MOVIES(
+        id = "comedy_movies",
+        title = "Komedi Filmleri",
+        isSeries = false
+    ),
+    HORROR_MOVIES(
+        id = "horror_movies",
+        title = "Korku Filmleri",
+        isSeries = false
+    ),
+    DOCUMENTARY_MOVIES(
+        id = "documentary_movies",
+        title = "Belgeseller",
+        isSeries = false
     );
 
     companion object {

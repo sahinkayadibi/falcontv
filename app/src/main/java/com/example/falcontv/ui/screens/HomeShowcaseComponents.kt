@@ -1784,7 +1784,9 @@ fun HomeShowcaseFeed(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    val orderedCategories = remember { HomeCategoryType.ORDERED_LIST.filter { it != HomeCategoryType.TOP_10_TR } }
+    val orderedCategories = remember(homeCategoryRows) { 
+        HomeCategoryType.ORDERED_LIST.filter { it != HomeCategoryType.TOP_10_TR && homeCategoryRows.containsKey(it) } 
+    }
     val showContinueWatchingSection = !isTv || continueWatchingItems.isNotEmpty()
     val hasActiveProviderSection = activeProvider != null && providerCatalogItems.isNotEmpty()
 

@@ -1304,10 +1304,57 @@ fun HomeScreen(
                             )
                         } else {
                             val providerItems = (visibleCatalogState as? CatalogUiState.Success)?.items.orEmpty()
+                            
+                            val dedupedHomeCategoryRows = remember(visibleHomeCategoryRows) {
+                                val seenIds = mutableSetOf<String>()
+                                val result = mutableMapOf<HomeCategoryType, HomeCategoryRowState>()
+
+                                fun homeDedupKey(item: com.example.falcontv.data.model.ContentItem): String {
+                                    return if (item.id.isNotBlank()) item.id
+                                    else if (item.detailUrl.isNotBlank()) item.detailUrl
+                                    else "${item.title.lowercase().trim()}_${item.year}"
+                                }
+
+                                val priorityCats = listOf(HomeCategoryType.KIDS_ANIMATION_MOVIES, HomeCategoryType.KIDS_ANIMATION_SERIES)
+                                priorityCats.forEach { cat ->
+                                    visibleHomeCategoryRows[cat]?.let { rowState ->
+                                        val filteredItems = rowState.items.filter { item ->
+                                            seenIds.add(homeDedupKey(item))
+                                        }
+                                        if (filteredItems.isNotEmpty() || rowState.isLoadingInitial || rowState.errorMessage != null) {
+                                            result[cat] = rowState.copy(items = filteredItems)
+                                        }
+                                    }
+                                }
+                                
+                                HomeCategoryType.ORDERED_LIST.forEach { cat ->
+                                    if (cat !in priorityCats) {
+                                        visibleHomeCategoryRows[cat]?.let { rowState ->
+                                            val filteredItems = rowState.items.filter { item ->
+                                                seenIds.add(homeDedupKey(item))
+                                            }
+                                            if (filteredItems.isNotEmpty() || rowState.isLoadingInitial || rowState.errorMessage != null) {
+                                                result[cat] = rowState.copy(items = filteredItems)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HomeCategoryType.ORDERED_LIST.forEach { cat ->
+                                    val rawSize = visibleHomeCategoryRows[cat]?.items?.size ?: 0
+                                    val filteredSize = result[cat]?.items?.size ?: 0
+                                    if (rawSize != filteredSize || filteredSize > 0) {
+                                        android.util.Log.d("HomeDedup", "Satır=${cat.name} önce=$rawSize sonra=$filteredSize")
+                                    }
+                                }
+                                
+                                result
+                            }
+                            
                             HomeShowcaseFeed(
                                 heroItems = finalTop10HeroItems,
                                 continueWatchingItems = visibleContinueWatchingItems,
-                                homeCategoryRows = visibleHomeCategoryRows,
+                                homeCategoryRows = dedupedHomeCategoryRows,
                                 liveTvChannels = liveTvChannels,
                                 orderedPlatforms = orderedPlatforms,
                                 selectedHomePlatform = homeSelectedPlatform,

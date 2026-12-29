@@ -114,6 +114,8 @@ class TmdbClient(private val apiKey: String) {
     suspend fun discoverMoviesPage(
         genreId: Int? = null,
         genreIds: List<Int> = emptyList(),
+        requireAllGenres: Boolean = false,
+        withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         watchProviderIds: List<Int> = emptyList(),
         watchRegion: String? = null,
@@ -132,14 +134,21 @@ class TmdbClient(private val apiKey: String) {
             if (genreId != null && genreId > 0) add(genreId)
             genreIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
+        val validWithoutGenres = withoutGenres.filter { it > 0 }.distinct()
         val validProviders = buildList {
             if (watchProviderId != null && watchProviderId > 0) add(watchProviderId)
             watchProviderIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
         val validCast = withCast.filter { it > 0 }.distinct()
         val url = buildString {
-            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
-            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
+            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page&include_adult=false")
+            if (validGenres.isNotEmpty()) {
+                val sep = if (requireAllGenres) "," else "|"
+                append("&with_genres=${validGenres.joinToString(sep)}")
+            }
+            if (validWithoutGenres.isNotEmpty()) {
+                append("&without_genres=${validWithoutGenres.joinToString(",")}")
+            }
             if (validProviders.isNotEmpty()) {
                 append("&with_watch_providers=${validProviders.joinToString("|")}")
             }
@@ -177,6 +186,8 @@ class TmdbClient(private val apiKey: String) {
     suspend fun discoverTvShowsPage(
         genreId: Int? = null,
         genreIds: List<Int> = emptyList(),
+        requireAllGenres: Boolean = false,
+        withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         watchProviderIds: List<Int> = emptyList(),
         networkId: Int? = null,
@@ -196,6 +207,7 @@ class TmdbClient(private val apiKey: String) {
             if (genreId != null && genreId > 0) add(genreId)
             genreIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
+        val validWithoutGenres = withoutGenres.filter { it > 0 }.distinct()
         val validProviders = buildList {
             if (watchProviderId != null && watchProviderId > 0) add(watchProviderId)
             watchProviderIds.filter { it > 0 }.forEach { add(it) }
@@ -205,8 +217,14 @@ class TmdbClient(private val apiKey: String) {
             networkIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
         val url = buildString {
-            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page")
-            if (validGenres.isNotEmpty()) append("&with_genres=${validGenres.joinToString("|")}")
+            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page&include_adult=false")
+            if (validGenres.isNotEmpty()) {
+                val sep = if (requireAllGenres) "," else "|"
+                append("&with_genres=${validGenres.joinToString(sep)}")
+            }
+            if (validWithoutGenres.isNotEmpty()) {
+                append("&without_genres=${validWithoutGenres.joinToString(",")}")
+            }
             if (validProviders.isNotEmpty()) {
                 append("&with_watch_providers=${validProviders.joinToString("|")}")
             }
@@ -244,6 +262,8 @@ class TmdbClient(private val apiKey: String) {
     suspend fun discoverMovies(
         genreId: Int? = null,
         genreIds: List<Int> = emptyList(),
+        requireAllGenres: Boolean = false,
+        withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         watchRegion: String = "TR",
         page: Int = 1,
@@ -251,6 +271,8 @@ class TmdbClient(private val apiKey: String) {
     ): Result<List<TmdbMovie>> = discoverMoviesPage(
         genreId = genreId,
         genreIds = genreIds,
+        requireAllGenres = requireAllGenres,
+        withoutGenres = withoutGenres,
         watchProviderId = watchProviderId,
         watchRegion = if (watchProviderId != null && watchProviderId > 0) watchRegion else null,
         page = page,
@@ -260,6 +282,8 @@ class TmdbClient(private val apiKey: String) {
     suspend fun discoverTvShows(
         genreId: Int? = null,
         genreIds: List<Int> = emptyList(),
+        requireAllGenres: Boolean = false,
+        withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         networkId: Int? = null,
         watchRegion: String = "TR",
@@ -268,6 +292,8 @@ class TmdbClient(private val apiKey: String) {
     ): Result<List<TmdbTvShow>> = discoverTvShowsPage(
         genreId = genreId,
         genreIds = genreIds,
+        requireAllGenres = requireAllGenres,
+        withoutGenres = withoutGenres,
         watchProviderId = watchProviderId,
         networkId = networkId,
         watchRegion = if (watchProviderId != null && watchProviderId > 0) watchRegion else null,
