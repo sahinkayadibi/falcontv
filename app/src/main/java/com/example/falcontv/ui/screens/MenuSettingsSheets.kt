@@ -2091,7 +2091,7 @@ fun AppSettingsSheet(
 
             // e. AI Kaynak Onarma (Gemini)
             val geminiScope = rememberCoroutineScope()
-            val aiSettingsRepo = remember { com.example.falcontv.data.repository.AiSettingsRepository(context) }
+            val aiSettingsRepo = remember(context.applicationContext) { com.example.falcontv.data.repository.AiSettingsRepository(context.applicationContext) }
             var savedAiKey by remember { mutableStateOf(aiSettingsRepo.getApiKey().orEmpty()) }
             var showGeminiKeyDialog by remember { mutableStateOf(false) }
             var geminiSavedMessage by remember { mutableStateOf<String?>(null) }

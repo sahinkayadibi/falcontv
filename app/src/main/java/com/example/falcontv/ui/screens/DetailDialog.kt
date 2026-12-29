@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -89,6 +90,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -194,7 +196,14 @@ fun ContentDetailScreen(
     val activeTabFocusRequester = remember { FocusRequester() }
     val franchiseFocusRequester = remember { FocusRequester() }
     val productionDetailsFocusRequester = remember { FocusRequester() }
+    val episodesRowFocusRequester = remember { FocusRequester() }
+    val ratingMapSeasonFocusRequester = remember { FocusRequester() }
+    val ratingMapFirstRowFocusRequester = remember { FocusRequester() }
+    val ratingMapLastRowFocusRequester = remember { FocusRequester() }
+    val ratingMapPreviewPlayFocusRequester = remember { FocusRequester() }
+    val castFirstItemFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
+    val castRowState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
 
@@ -433,6 +442,272 @@ fun ContentDetailScreen(
         mutableStateOf<Episode?>(null)
     }
 
+    val currentSeasonEpisodes = remember(episodesBySeason, selectedSeason) {
+        episodesBySeason[selectedSeason] ?: emptyList()
+    }
+    val currentSeasonRatedEpisodes = remember(currentSeasonEpisodes) {
+        currentSeasonEpisodes.filter { it.voteAverage > 0.0 }
+    }
+    val ratingMapChunkedEpisodes = remember(currentSeasonEpisodes, currentSeasonRatedEpisodes) {
+        if (currentSeasonRatedEpisodes.isNotEmpty()) currentSeasonEpisodes.chunked(10) else emptyList()
+    }
+    val ratingMapFirstRatedRowIndex = remember(ratingMapChunkedEpisodes) {
+        ratingMapChunkedEpisodes.indexOfFirst { row -> row.any { it.voteAverage > 0.0 } }
+    }
+    val ratingMapLastRatedRowIndex = remember(ratingMapChunkedEpisodes) {
+        ratingMapChunkedEpisodes.indexOfLast { row -> row.any { it.voteAverage > 0.0 } }
+    }
+    val lazyColumnItemKeys = remember(
+        isHorizontalLayout,
+        isSeries,
+        activeTab,
+        isTv,
+        selectedSeason,
+        filteredEpisodes.size,
+        hasAnyRatedEpisode,
+        ratingMapChunkedEpisodes.size,
+        currentSeasonRatedEpisodes.isNotEmpty(),
+        selectedRatingPreviewEpisode != null,
+        displayCollection?.id
+    ) {
+        buildList {
+            if (isHorizontalLayout) {
+                add("__hero_horizontal")
+                add("section_tab_bar")
+            } else {
+                add("__hero_vertical")
+                add("__actions_vertical")
+                add("__overview_vertical")
+                add("section_tab_bar")
+            }
+            if (isSeries && activeTab == "Bölümler") {
+                add("episodes_header_section")
+                if (filteredEpisodes.isNotEmpty()) {
+                    if (isTv) {
+                        add("episodes_horizontal_row_$selectedSeason")
+                    } else {
+                        repeat(filteredEpisodes.size) { idx -> add("__mobile_ep_$idx") }
+                    }
+                }
+                if (hasAnyRatedEpisode) {
+                    add("episode_rating_map_header")
+                    repeat(ratingMapChunkedEpisodes.size) { rowIdx ->
+                        add("episode_rating_map_row_$rowIdx")
+                    }
+                    if (currentSeasonRatedEpisodes.isNotEmpty() && selectedRatingPreviewEpisode != null) {
+                        add("episode_rating_map_preview")
+                    }
+                    add("episode_rating_map_footer")
+                }
+            }
+            if (activeTab == "Oyuncular" || (isSeries && activeTab == "Bölümler")) {
+                add("cast_section")
+            }
+            if (activeTab == "Fragmanlar" || (isSeries && activeTab == "Bölümler")) {
+                add("trailer_section")
+            }
+            if (displayCollection != null && activeTab == "Detaylar") {
+                add("franchise_collection_${displayCollection.id}")
+            }
+            if (activeTab == "Benzerler" || (isSeries && activeTab == "Bölümler")) {
+                add("similar_content_section")
+            }
+            if (activeTab == "Detaylar") {
+                add("production_details_section")
+            }
+        }
+    }
+    val resolveLazyItemIndex: (String) -> Int? = { targetKey ->
+        listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.key == targetKey }
+            ?.index
+            ?: lazyColumnItemKeys.indexOf(targetKey).takeIf { it >= 0 }
+    }
+    val scrollAndRequestFocus: (String, FocusRequester, Int) -> Boolean = { targetKey, requester, topOffsetDp ->
+        val topPaddingPx = with(density) { topOffsetDp.dp.toPx() }.toInt()
+        val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == targetKey }
+        if (visibleItem != null && runCatching { requester.safeRequestFocus() }.getOrDefault(false)) {
+            val viewportEnd = listState.layoutInfo.viewportEndOffset
+            if (visibleItem.offset < 0 || visibleItem.offset + visibleItem.size > viewportEnd) {
+                coroutineScope.launch {
+                    runCatching {
+                        listState.animateScrollToItem(
+                            index = visibleItem.index,
+                            scrollOffset = -topPaddingPx
+                        )
+                    }
+                }
+            }
+            true
+        } else {
+            val resolvedIndex = resolveLazyItemIndex(targetKey)
+            if (resolvedIndex != null) {
+                coroutineScope.launch {
+                    val totalItems = listState.layoutInfo.totalItemsCount
+                    val safeIndex = if (totalItems > 0) {
+                        resolvedIndex.coerceIn(0, totalItems - 1)
+                    } else {
+                        resolvedIndex
+                    }
+                    runCatching {
+                        listState.animateScrollToItem(
+                            index = safeIndex,
+                            scrollOffset = -topPaddingPx
+                        )
+                    }
+                    repeat(6) {
+                        withFrameNanos { }
+                        if (runCatching { requester.safeRequestFocus() }.getOrDefault(false)) {
+                            return@launch
+                        }
+                        delay(24L)
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        }
+    }
+    val moveUpToEpisodesRow: () -> Boolean = {
+        if (filteredEpisodes.isNotEmpty()) {
+            scrollAndRequestFocus(
+                "episodes_horizontal_row_$selectedSeason",
+                episodesRowFocusRequester,
+                24
+            )
+        } else {
+            false
+        }
+    }
+    val moveDownToCastSection: () -> Boolean = {
+        if (displayCast.isEmpty()) {
+            false
+        } else {
+            val topPaddingPx = with(density) { 24.dp.toPx() }.toInt()
+            val visibleCast = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "cast_section" }
+            if (visibleCast != null &&
+                castRowState.firstVisibleItemIndex == 0 &&
+                runCatching { castFirstItemFocusRequester.safeRequestFocus() }.getOrDefault(false)
+            ) {
+                val viewportEnd = listState.layoutInfo.viewportEndOffset
+                if (visibleCast.offset < 0 || visibleCast.offset + visibleCast.size > viewportEnd) {
+                    coroutineScope.launch {
+                        runCatching {
+                            listState.animateScrollToItem(
+                                index = visibleCast.index,
+                                scrollOffset = -topPaddingPx
+                            )
+                        }
+                    }
+                }
+                true
+            } else {
+                val resolvedIndex = resolveLazyItemIndex("cast_section")
+                if (resolvedIndex != null) {
+                    coroutineScope.launch {
+                        val totalItems = listState.layoutInfo.totalItemsCount
+                        val safeIndex = if (totalItems > 0) {
+                            resolvedIndex.coerceIn(0, totalItems - 1)
+                        } else {
+                            resolvedIndex
+                        }
+                        runCatching {
+                            listState.animateScrollToItem(
+                                index = safeIndex,
+                                scrollOffset = -topPaddingPx
+                            )
+                        }
+                        if (castRowState.firstVisibleItemIndex != 0) {
+                            runCatching { castRowState.scrollToItem(0) }
+                        }
+                        repeat(6) {
+                            withFrameNanos { }
+                            if (runCatching { castFirstItemFocusRequester.safeRequestFocus() }.getOrDefault(false)) {
+                                return@launch
+                            }
+                            delay(24L)
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+    val moveDownFromEpisodesRow: () -> Boolean = {
+        if (hasAnyRatedEpisode) {
+            val targetKey = if (episodesBySeason.size > 1) {
+                "episode_rating_map_header"
+            } else if (ratingMapFirstRatedRowIndex >= 0) {
+                "episode_rating_map_row_$ratingMapFirstRatedRowIndex"
+            } else {
+                "episode_rating_map_header"
+            }
+            scrollAndRequestFocus(targetKey, ratingMapSeasonFocusRequester, 24)
+        } else {
+            moveDownToCastSection()
+        }
+    }
+    val moveUpToRatingMapSeasonChips: () -> Boolean = {
+        if (episodesBySeason.size > 1) {
+            scrollAndRequestFocus("episode_rating_map_header", ratingMapSeasonFocusRequester, 24)
+        } else {
+            moveUpToEpisodesRow()
+        }
+    }
+    val moveDownFromRatingMapSeasonChips: () -> Boolean = {
+        if (ratingMapFirstRatedRowIndex >= 0) {
+            scrollAndRequestFocus(
+                "episode_rating_map_row_$ratingMapFirstRatedRowIndex",
+                ratingMapFirstRowFocusRequester,
+                24
+            )
+        } else {
+            moveDownToCastSection()
+        }
+    }
+    val moveDownToRatingMapPreviewPlay: () -> Boolean = {
+        if (currentSeasonRatedEpisodes.isNotEmpty() && selectedRatingPreviewEpisode != null) {
+            scrollAndRequestFocus("episode_rating_map_preview", ratingMapPreviewPlayFocusRequester, 24)
+        } else {
+            moveDownToCastSection()
+        }
+    }
+    val moveUpFromRatingMapPreviewPlay: () -> Boolean = {
+        if (ratingMapLastRatedRowIndex >= 0) {
+            scrollAndRequestFocus(
+                "episode_rating_map_row_$ratingMapLastRatedRowIndex",
+                ratingMapLastRowFocusRequester,
+                24
+            )
+        } else {
+            moveUpToRatingMapSeasonChips()
+        }
+    }
+    val moveUpFromCastSection: () -> Boolean = {
+        if (hasAnyRatedEpisode) {
+            when {
+                currentSeasonRatedEpisodes.isNotEmpty() && selectedRatingPreviewEpisode != null -> {
+                    scrollAndRequestFocus("episode_rating_map_preview", ratingMapPreviewPlayFocusRequester, 24)
+                }
+                ratingMapLastRatedRowIndex >= 0 -> {
+                    scrollAndRequestFocus(
+                        "episode_rating_map_row_$ratingMapLastRatedRowIndex",
+                        ratingMapLastRowFocusRequester,
+                        24
+                    )
+                }
+                else -> {
+                    scrollAndRequestFocus("episode_rating_map_header", ratingMapSeasonFocusRequester, 24)
+                }
+            }
+        } else {
+            moveUpToEpisodesRow()
+        }
+    }
+
     // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
 
     LaunchedEffect(Unit, detail.title, detail.episodes.size, resumeCandidate?.first?.url, isTv) {
@@ -522,6 +797,10 @@ fun ContentDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .focusGroup()
+            .onPreviewKeyEvent {
+                Log.d("FocusTrace", "root key=${it.key} type=${it.type} isTv=$isTv tab=$activeTab")
+                false
+            }
             .background(screenBackgroundBrush)
     ) {
         // 2. İçerik (Infuse / Plex tarzı üst-sağ net arka plan + sola ve alta koyu sinematik erime)
@@ -1552,6 +1831,12 @@ fun ContentDetailScreen(
                     if (isTv) {
                         item(key = "episodes_horizontal_row_$selectedSeason") {
                             val tvEpisodesRowState = rememberLazyListState()
+                            val firstVisibleEpisodeIndex by remember(filteredEpisodes.size) {
+                                derivedStateOf {
+                                    tvEpisodesRowState.firstVisibleItemIndex
+                                        .coerceIn(0, (filteredEpisodes.size - 1).coerceAtLeast(0))
+                                }
+                            }
                             LaunchedEffect(selectedSeason, episodeSearchQuery) {
                                 runCatching { tvEpisodesRowState.scrollToItem(0) }
                             }
@@ -1585,6 +1870,12 @@ fun ContentDetailScreen(
                                         isLast = index == filteredEpisodes.lastIndex,
                                         ambientCardColor = ambientCardColor,
                                         ambientBorderColor = ambientBorderColor,
+                                        focusRequester = if (index == firstVisibleEpisodeIndex) {
+                                            episodesRowFocusRequester
+                                        } else {
+                                            null
+                                        },
+                                        onMoveDown = moveDownFromEpisodesRow,
                                         onClick = {
                                             if (ep.url.isNotBlank()) {
                                                 onPlayEpisode(ep)
@@ -1865,7 +2156,6 @@ fun ContentDetailScreen(
                 }
 
                 if (hasAnyRatedEpisode) {
-                    val currentSeasonEpisodes = episodesBySeason[selectedSeason] ?: emptyList()
                     episodeRatingMapItems(
                         episodes = currentSeasonEpisodes,
                         selectedSeason = selectedSeason,
@@ -1879,7 +2169,17 @@ fun ContentDetailScreen(
                         isTv = isTv,
                         accentColor = themeAccentColor,
                         cardColor = ambientCardColor,
-                        cardBorderColor = ambientBorderColor
+                        cardBorderColor = ambientBorderColor,
+                        seasonFocusRequester = ratingMapSeasonFocusRequester,
+                        firstRowFocusRequester = ratingMapFirstRowFocusRequester,
+                        lastRowFocusRequester = ratingMapLastRowFocusRequester,
+                        previewPlayFocusRequester = ratingMapPreviewPlayFocusRequester,
+                        onMoveUpToEpisodes = moveUpToEpisodesRow,
+                        onMoveUpToSeasonChips = moveUpToRatingMapSeasonChips,
+                        onMoveDownFromSeasonChips = moveDownFromRatingMapSeasonChips,
+                        onMoveDownToPreviewPlay = moveDownToRatingMapPreviewPlay,
+                        onMoveUpFromPreviewPlay = moveUpFromRatingMapPreviewPlay,
+                        onMoveDownToCast = moveDownToCastSection
                     )
                 }
             }
@@ -1897,6 +2197,7 @@ fun ContentDetailScreen(
                         )
 
                         LazyRow(
+                            state = castRowState,
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.focusGroup()
@@ -1908,11 +2209,47 @@ fun ContentDetailScreen(
                                 val isFirst = index == 0
                                 val isLast = index == displayCast.lastIndex
                                 val cardShape = RoundedCornerShape(14.dp)
+                                var isCastCardFocused by remember { mutableStateOf(false) }
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .width(96.dp)
                                         .clip(cardShape)
+                                        .then(
+                                            if (isFirst) Modifier.focusRequester(castFirstItemFocusRequester)
+                                            else Modifier
+                                        )
+                                        .then(
+                                            if (isTv && isSeries && activeTab == "Bölümler") {
+                                                Modifier.onPreviewKeyEvent { keyEvent ->
+                                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                                        keyEvent.key == Key.DirectionUp
+                                                    ) {
+                                                        moveUpFromCastSection()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .then(
+                                            if (isFirst) {
+                                                Modifier.onFocusChanged { state ->
+                                                    val focusedNow = state.isFocused
+                                                    if (focusedNow != isCastCardFocused) {
+                                                        isCastCardFocused = focusedNow
+                                                        Log.d(
+                                                            "FocusTrace",
+                                                            "focus cast_first actor=${actor.name} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .focusProperties {
                                             if (isFirst) left = FocusRequester.Cancel
                                             if (isLast) right = FocusRequester.Cancel
@@ -2961,7 +3298,17 @@ private fun LazyListScope.episodeRatingMapItems(
     isTv: Boolean,
     accentColor: Color,
     cardColor: Color = Color(0xFF14141E).copy(alpha = 0.85f),
-    cardBorderColor: Color = Color.White.copy(alpha = 0.08f)
+    cardBorderColor: Color = Color.White.copy(alpha = 0.08f),
+    seasonFocusRequester: FocusRequester? = null,
+    firstRowFocusRequester: FocusRequester? = null,
+    lastRowFocusRequester: FocusRequester? = null,
+    previewPlayFocusRequester: FocusRequester? = null,
+    onMoveUpToEpisodes: (() -> Boolean)? = null,
+    onMoveUpToSeasonChips: (() -> Boolean)? = null,
+    onMoveDownFromSeasonChips: (() -> Boolean)? = null,
+    onMoveDownToPreviewPlay: (() -> Boolean)? = null,
+    onMoveUpFromPreviewPlay: (() -> Boolean)? = null,
+    onMoveDownToCast: (() -> Boolean)? = null
 ) {
     val ratedEpisodes = episodes.filter { it.voteAverage > 0.0 }
     val seasonAvg = if (ratedEpisodes.isNotEmpty()) {
@@ -2972,6 +3319,8 @@ private fun LazyListScope.episodeRatingMapItems(
     val bestEpisode = ratedEpisodes.maxByOrNull { it.voteAverage }
     val worstEpisode = ratedEpisodes.minByOrNull { it.voteAverage }
     val chunkedEpisodes = if (ratedEpisodes.isNotEmpty()) episodes.chunked(10) else emptyList()
+    val firstRatedRowIndex = chunkedEpisodes.indexOfFirst { row -> row.any { it.voteAverage > 0.0 } }
+    val lastRatedRowIndex = chunkedEpisodes.indexOfLast { row -> row.any { it.voteAverage > 0.0 } }
 
     // 1. Başlık ve Sezon Sekmeleri (Sabit key ile sezon değişiminde odak korunur)
     item(key = "episode_rating_map_header") {
@@ -3029,13 +3378,23 @@ private fun LazyListScope.episodeRatingMapItems(
             Spacer(modifier = Modifier.height(10.dp))
 
             if (allSeasons.size > 1) {
+                val selectedSeasonIdx = allSeasons.indexOf(selectedSeason).takeIf { it >= 0 } ?: 0
+                val seasonRowState = rememberLazyListState(initialFirstVisibleItemIndex = selectedSeasonIdx)
+                LaunchedEffect(selectedSeason, allSeasons) {
+                    if (selectedSeasonIdx in allSeasons.indices) {
+                        val isVisible = seasonRowState.layoutInfo.visibleItemsInfo.any { it.index == selectedSeasonIdx }
+                        if (!isVisible) {
+                            runCatching { seasonRowState.scrollToItem(selectedSeasonIdx) }
+                        }
+                    }
+                }
                 LazyRow(
+                    state = seasonRowState,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 6.dp)
-                        .focusGroup()
                 ) {
                     itemsIndexed(
                         items = allSeasons,
@@ -3070,11 +3429,42 @@ private fun LazyListScope.episodeRatingMapItems(
                                     scaleX = focusScale
                                     scaleY = focusScale
                                 }
-                                .focusProperties {
-                                    if (isFirst) left = FocusRequester.Cancel
-                                    if (isLast) right = FocusRequester.Cancel
+                                .then(
+                                    if (index == selectedSeasonIdx && seasonFocusRequester != null) {
+                                        Modifier.focusRequester(seasonFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .then(
+                                    if (isTv) {
+                                        Modifier.onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionLeft -> isFirst
+                                                    Key.DirectionRight -> isLast
+                                                    Key.DirectionUp -> onMoveUpToEpisodes?.invoke() ?: false
+                                                    Key.DirectionDown -> onMoveDownFromSeasonChips?.invoke() ?: false
+                                                    else -> false
+                                                }
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .onFocusChanged { state ->
+                                    val focusedNow = state.isFocused
+                                    if (focusedNow != isFocused) {
+                                        isFocused = focusedNow
+                                        Log.d(
+                                            "FocusTrace",
+                                            "focus rating_map_season season=$season hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                                        )
+                                    }
                                 }
-                                .onFocusChanged { isFocused = it.hasFocus }
                                 .clip(chipShape)
                                 .clickable { onSeasonSelected(season) }
                         ) {
@@ -3105,13 +3495,21 @@ private fun LazyListScope.episodeRatingMapItems(
     itemsIndexed(
         items = chunkedEpisodes,
         key = { rowIndex, _ -> "episode_rating_map_row_$rowIndex" }
-    ) { _, rowEpisodes ->
+    ) { rowIndex, rowEpisodes ->
         val firstFocusableIdx = remember(rowEpisodes, isTv) {
             if (isTv) rowEpisodes.indexOfFirst { it.voteAverage > 0.0 } else 0
         }
         val lastFocusableIdx = remember(rowEpisodes, isTv) {
             if (isTv) rowEpisodes.indexOfLast { it.voteAverage > 0.0 } else rowEpisodes.lastIndex
         }
+        val lastRowTargetIdx = remember(rowEpisodes, selectedPreviewEpisode, firstFocusableIdx) {
+            val selectedIdx = selectedPreviewEpisode?.let { previewEp ->
+                rowEpisodes.indexOfFirst { it == previewEp && it.voteAverage > 0.0 }
+            } ?: -1
+            if (selectedIdx >= 0) selectedIdx else firstFocusableIdx
+        }
+        val isTopRatedRow = rowIndex == 0 || rowIndex == firstRatedRowIndex
+        val isBottomRatedRow = rowIndex == chunkedEpisodes.lastIndex || rowIndex == lastRatedRowIndex
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
@@ -3120,7 +3518,6 @@ private fun LazyListScope.episodeRatingMapItems(
                 .background(cardColor)
                 .ratingMapCardSideBorders(cardBorderColor)
                 .padding(horizontal = 16.dp, vertical = 3.dp)
-                .focusGroup()
         ) {
             rowEpisodes.forEachIndexed { colIndex, ep ->
                 val rating = ep.voteAverage
@@ -3144,6 +3541,12 @@ private fun LazyListScope.episodeRatingMapItems(
                         animationSpec = tween(durationMillis = 140),
                         label = "rating_box_scale"
                     )
+                    val attachSingleSeasonRequester =
+                        allSeasons.size <= 1 && rowIndex == firstRatedRowIndex && colIndex == firstFocusableIdx && seasonFocusRequester != null
+                    val attachFirstRowRequester =
+                        rowIndex == firstRatedRowIndex && colIndex == firstFocusableIdx && firstRowFocusRequester != null
+                    val attachLastRowRequester =
+                        rowIndex == lastRatedRowIndex && colIndex == lastRowTargetIdx && lastRowFocusRequester != null
                     Surface(
                         shape = boxShape,
                         color = boxColor,
@@ -3160,11 +3563,64 @@ private fun LazyListScope.episodeRatingMapItems(
                                 scaleX = focusScale
                                 scaleY = focusScale
                             }
-                            .focusProperties {
-                                if (isTv && colIndex == firstFocusableIdx) left = FocusRequester.Cancel
-                                if (isTv && colIndex == lastFocusableIdx) right = FocusRequester.Cancel
+                            .then(
+                                if (attachSingleSeasonRequester) Modifier.focusRequester(seasonFocusRequester!!) else Modifier
+                            )
+                            .then(
+                                if (attachFirstRowRequester) Modifier.focusRequester(firstRowFocusRequester!!) else Modifier
+                            )
+                            .then(
+                                if (attachLastRowRequester) Modifier.focusRequester(lastRowFocusRequester!!) else Modifier
+                            )
+                            .then(
+                                if (isTv) {
+                                    Modifier.onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type == KeyEventType.KeyDown) {
+                                            when (keyEvent.key) {
+                                                Key.DirectionLeft -> colIndex == firstFocusableIdx
+                                                Key.DirectionRight -> colIndex == lastFocusableIdx
+                                                Key.DirectionUp -> {
+                                                    if (isTopRatedRow) {
+                                                        if (allSeasons.size > 1) {
+                                                            onMoveUpToSeasonChips?.invoke() ?: false
+                                                        } else {
+                                                            onMoveUpToEpisodes?.invoke() ?: false
+                                                        }
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                Key.DirectionDown -> {
+                                                    if (isBottomRatedRow) {
+                                                        if (selectedPreviewEpisode != null) {
+                                                            onMoveDownToPreviewPlay?.invoke() ?: false
+                                                        } else {
+                                                            onMoveDownToCast?.invoke() ?: false
+                                                        }
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .onFocusChanged { state ->
+                                val focusedNow = state.isFocused
+                                if (focusedNow != isFocused) {
+                                    isFocused = focusedNow
+                                    Log.d(
+                                        "FocusTrace",
+                                        "focus rating_box row=$rowIndex col=$colIndex code=${ep.episodeCode} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                                    )
+                                }
                             }
-                            .onFocusChanged { isFocused = it.hasFocus }
                             .clip(boxShape)
                             .clickable { onTogglePreviewEpisode(ep) }
                     ) {
@@ -3256,11 +3712,41 @@ private fun LazyListScope.episodeRatingMapItems(
                                     scaleX = playScale
                                     scaleY = playScale
                                 }
-                                .focusProperties {
-                                    left = FocusRequester.Cancel
-                                    right = FocusRequester.Cancel
+                                .then(
+                                    if (previewPlayFocusRequester != null) {
+                                        Modifier.focusRequester(previewPlayFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .then(
+                                    if (isTv) {
+                                        Modifier.onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionLeft, Key.DirectionRight -> true
+                                                    Key.DirectionUp -> onMoveUpFromPreviewPlay?.invoke() ?: false
+                                                    Key.DirectionDown -> onMoveDownToCast?.invoke() ?: false
+                                                    else -> false
+                                                }
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .onFocusChanged { state ->
+                                    val focusedNow = state.isFocused
+                                    if (focusedNow != isPlayFocused) {
+                                        isPlayFocused = focusedNow
+                                        Log.d(
+                                            "FocusTrace",
+                                            "focus rating_preview_play code=${ep.episodeCode} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                                        )
+                                    }
                                 }
-                                .onFocusChanged { isPlayFocused = it.hasFocus }
                                 .clip(playShape)
                                 .clickable { onPlayEpisode(ep) }
                         ) {
@@ -3634,6 +4120,8 @@ private fun TvHorizontalEpisodeCard(
     isLast: Boolean,
     ambientCardColor: Color,
     ambientBorderColor: Color,
+    focusRequester: FocusRequester? = null,
+    onMoveDown: (() -> Boolean)? = null,
     onClick: () -> Unit
 ) {
     val isCompleted = watchProgress?.isCompleted == true
@@ -3655,12 +4143,18 @@ private fun TvHorizontalEpisodeCard(
                 scaleX = focusScale
                 scaleY = focusScale
             }
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier
+            )
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown &&
-                    ((isFirst && keyEvent.key == Key.DirectionLeft) ||
-                        (isLast && keyEvent.key == Key.DirectionRight))
-                ) {
-                    true
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when {
+                        (isFirst && keyEvent.key == Key.DirectionLeft) ||
+                            (isLast && keyEvent.key == Key.DirectionRight) -> true
+                        keyEvent.key == Key.DirectionDown && onMoveDown != null -> onMoveDown()
+                        else -> false
+                    }
                 } else {
                     false
                 }
@@ -3669,7 +4163,16 @@ private fun TvHorizontalEpisodeCard(
                 if (isFirst) left = FocusRequester.Cancel
                 if (isLast) right = FocusRequester.Cancel
             }
-            .onFocusChanged { isFocused = it.hasFocus }
+            .onFocusChanged { state ->
+                val focusedNow = state.isFocused
+                if (focusedNow != isFocused) {
+                    isFocused = focusedNow
+                    Log.d(
+                        "FocusTrace",
+                        "focus TvHorizontalEpisodeCard code=${episode.episodeCode} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                    )
+                }
+            }
             .clip(cardShape)
             .clickable(onClick = onClick),
         color = if (isFocused) Color.White.copy(alpha = 0.14f) else ambientCardColor,
