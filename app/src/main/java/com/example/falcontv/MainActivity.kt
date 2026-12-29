@@ -172,6 +172,7 @@ fun FalconTvApp(
     val localSyncAddress by viewModel.localSyncAddress.collectAsState()
     val playbackSettings by viewModel.playbackSettings.collectAsState()
     val appSettings by viewModel.appSettings.collectAsState()
+    val omdbApiKey by viewModel.omdbApiKey.collectAsState()
     val accountDialogMode by viewModel.accountDialogMode.collectAsState()
     val playbackSettingsSection by viewModel.playbackSettingsSection.collectAsState()
     val appSettingsSection by viewModel.appSettingsSection.collectAsState()
@@ -822,6 +823,9 @@ fun FalconTvApp(
                 onOrientationModeChange = { viewModel.setAppOrientationMode(it) },
                 onShowSplashAnimationChange = { viewModel.setShowSplashAnimation(it) },
                 onPlayIntroSoundChange = { viewModel.setPlayIntroSound(it) },
+                savedOmdbApiKey = omdbApiKey,
+                onSaveOmdbApiKey = { viewModel.saveOmdbApiKey(it) },
+                onClearOmdbApiKey = { viewModel.clearOmdbApiKey() },
                 onAutoCheckUpdatesChange = { enabled ->
                     viewModel.setAutoCheckUpdates(enabled)
                     if (!isTvDevice &&

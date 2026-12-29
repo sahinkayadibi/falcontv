@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -92,9 +93,12 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
@@ -136,6 +140,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 
 
@@ -423,6 +428,12 @@ fun ContentDetailScreen(
             seasonCount = episodesBySeason.size
         )
     }
+    val resolvedTmdbVoteAverage = remember(detail.tmdbVoteAverage, detail.tmdbRating) {
+        resolveTmdbVoteAverage(detail)
+    }
+    val resolvedImdbRating = remember(detail.imdbRating) {
+        resolveValidImdbRating(detail)
+    }
 
     // 1. Taban Katmanı: Üstte hafif renkli koyu ton, orta/altta saf sinematik koyu arka plan
     Box(
@@ -612,82 +623,101 @@ fun ContentDetailScreen(
                                     }
                                 }
 
-                                Row(
+                                val logo = resolvePlatformLogo(
+                                    providerName = detail.providerName,
+                                    platformLogoUrl = detail.platformLogoUrl,
+                                    isSquareIcon = detail.isPlatformLogoSquare
+                                )
+                                val qualityBadge = technicalBadges.firstOrNull { !it.showStar }
+                                val metaText = listOf(detail.year.trim(), detail.duration.trim())
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                                val allSmartSigns = mutableListOf<com.example.falcontv.data.model.SmartSign>()
+                                com.example.falcontv.data.model.SmartSign.parseAgeRating(detail.ageRating)?.let { allSmartSigns.add(it) }
+                                allSmartSigns.addAll(detail.contentWarnings)
+
+                                LazyRow(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val logo = resolvePlatformLogo(
-                                        providerName = detail.providerName,
-                                        platformLogoUrl = detail.platformLogoUrl,
-                                        isSquareIcon = detail.isPlatformLogoSquare
-                                    )
                                     if (logo != null) {
-                                        when {
-                                            logo.isCompactLogo -> {
-                                                AsyncImage(
-                                                    model = logo.model,
-                                                    contentDescription = detail.providerName.ifBlank { "Platform" },
-                                                    contentScale = ContentScale.Fit,
-                                                    modifier = Modifier
-                                                        .sizeIn(maxWidth = 32.dp, maxHeight = 22.dp)
-                                                )
+                                        item(key = "tv_platform_logo") {
+                                            when {
+                                                logo.isCompactLogo -> {
+                                                    AsyncImage(
+                                                        model = logo.model,
+                                                        contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                        contentScale = ContentScale.Fit,
+                                                        modifier = Modifier
+                                                            .sizeIn(maxWidth = 32.dp, maxHeight = 22.dp)
+                                                    )
+                                                }
+                                                logo.isSquareIcon -> {
+                                                    AsyncImage(
+                                                        model = logo.model,
+                                                        contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                    )
+                                                }
+                                                else -> {
+                                                    AsyncImage(
+                                                        model = logo.model,
+                                                        contentDescription = detail.providerName.ifBlank { "Platform" },
+                                                        contentScale = ContentScale.Fit,
+                                                        modifier = Modifier
+                                                            .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
+                                                    )
+                                                }
                                             }
-                                            logo.isSquareIcon -> {
-                                                AsyncImage(
-                                                    model = logo.model,
-                                                    contentDescription = detail.providerName.ifBlank { "Platform" },
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier
-                                                        .size(20.dp)
-                                                        .clip(RoundedCornerShape(5.dp))
-                                                )
-                                            }
-                                            else -> {
-                                                AsyncImage(
-                                                    model = logo.model,
-                                                    contentDescription = detail.providerName.ifBlank { "Platform" },
-                                                    contentScale = ContentScale.Fit,
-                                                    modifier = Modifier
-                                                        .sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
+                                        }
+                                    }
+                                    if (qualityBadge != null) {
+                                        item(key = "tv_quality_badge") {
+                                            Surface(
+                                                color = qualityBadge.containerColor,
+                                                border = BorderStroke(1.dp, qualityBadge.borderColor),
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = qualityBadge.label,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = qualityBadge.textColor,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                                 )
                                             }
                                         }
                                     }
-                                    val qualityBadge = technicalBadges.firstOrNull { !it.showStar }
-                                    if (qualityBadge != null) {
-                                        Surface(
-                                            color = qualityBadge.containerColor,
-                                            border = BorderStroke(1.dp, qualityBadge.borderColor),
-                                            shape = RoundedCornerShape(4.dp)
-                                        ) {
-                                            Text(
-                                                text = qualityBadge.label,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = qualityBadge.textColor,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    if (resolvedTmdbVoteAverage != null) {
+                                        item(key = "tv_tmdb_score_ring") {
+                                            TmdbScoreRing(
+                                                voteAverage = resolvedTmdbVoteAverage,
+                                                voteCount = detail.tmdbVoteCount
                                             )
                                         }
                                     }
-                                    
-                                    var metaText = "${detail.year} • ${detail.duration}"
-                                    val imdbBadge = technicalBadges.firstOrNull { it.showStar }
-                                    if (imdbBadge != null) {
-                                        metaText += " • ★ ${imdbBadge.label}"
+                                    if (resolvedImdbRating != null) {
+                                        item(key = "tv_imdb_rating_badge") {
+                                            ImdbRatingBadge(rating = resolvedImdbRating)
+                                        }
                                     }
-                                    Text(
-                                        text = metaText,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Color.White.copy(alpha = 0.8f)
-                                    )
-
-                                    val allSmartSigns = mutableListOf<com.example.falcontv.data.model.SmartSign>()
-                                    com.example.falcontv.data.model.SmartSign.parseAgeRating(detail.ageRating)?.let { allSmartSigns.add(it) }
-                                    allSmartSigns.addAll(detail.contentWarnings)
+                                    if (metaText.isNotBlank()) {
+                                        item(key = "tv_meta_text") {
+                                            Text(
+                                                text = metaText,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Color.White.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                    }
                                     if (allSmartSigns.isNotEmpty()) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        SmartSignsRow(signs = allSmartSigns, showLabels = true)
+                                        item(key = "tv_smart_signs") {
+                                            SmartSignsRow(signs = allSmartSigns, showLabels = true)
+                                        }
                                     }
                                 }
 
@@ -1025,6 +1055,19 @@ fun ContentDetailScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+                            if (resolvedTmdbVoteAverage != null) {
+                                item(key = "tmdb_score_ring") {
+                                    TmdbScoreRing(
+                                        voteAverage = resolvedTmdbVoteAverage,
+                                        voteCount = detail.tmdbVoteCount
+                                    )
+                                }
+                            }
+                            if (resolvedImdbRating != null) {
+                                item(key = "imdb_rating_badge") {
+                                    ImdbRatingBadge(rating = resolvedImdbRating)
                                 }
                             }
                             items(technicalBadges, key = { it.label }) { badge ->
@@ -3278,19 +3321,6 @@ private fun buildDetailTechnicalBadges(
         badges += DetailTechBadge(label = "TR Altyazı")
     }
 
-    // IMDb puanı
-    val cleanImdb = detail.imdbRating?.trim() ?: ""
-    val imdbScore = cleanImdb.replace(",", ".").replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
-    if (cleanImdb.isNotBlank() && imdbScore > 0.0) {
-        badges += DetailTechBadge(
-            label = "IMDb $cleanImdb",
-            containerColor = Color(0xFFF5C518).copy(alpha = 0.16f),
-            borderColor = Color(0xFFF5C518).copy(alpha = 0.60f),
-            textColor = Color(0xFFFDE68A),
-            showStar = true
-        )
-    }
-
     // Yıl
     val cleanYear = detail.year.trim()
     if (cleanYear.isNotBlank()) {
@@ -3306,6 +3336,176 @@ private fun buildDetailTechnicalBadges(
     }
 
     return badges
+}
+
+private fun resolveTmdbVoteAverage(detail: ContentDetail): Double? {
+    val direct = detail.tmdbVoteAverage
+    if (direct != null && direct > 0.0) {
+        return direct.coerceIn(0.0, 10.0)
+    }
+    val rawFallback = detail.tmdbRating.trim()
+    if (rawFallback.isBlank() || rawFallback.equals("N/A", ignoreCase = true)) {
+        return null
+    }
+    val numeric = rawFallback
+        .replace(",", ".")
+        .replace(Regex("[^0-9.]"), "")
+        .toDoubleOrNull()
+        ?: return null
+    if (numeric <= 0.0) return null
+    val normalized = if (rawFallback.contains('%') || numeric > 10.0) {
+        numeric / 10.0
+    } else {
+        numeric
+    }
+    return normalized.coerceIn(0.0, 10.0).takeIf { it > 0.0 }
+}
+
+private fun resolveValidImdbRating(detail: ContentDetail): String? {
+    val cleaned = detail.imdbRating?.trim().orEmpty()
+    if (cleaned.isBlank() || cleaned.equals("N/A", ignoreCase = true)) {
+        return null
+    }
+    val numeric = cleaned
+        .replace(",", ".")
+        .replace(Regex("[^0-9.]"), "")
+        .toDoubleOrNull()
+    if (numeric != null && numeric <= 0.0) {
+        return null
+    }
+    return cleaned
+}
+
+private fun formatTmdbVoteCount(count: Int): String = when {
+    count >= 1_000_000 -> String.format(Locale.US, "%.1fM", count / 1_000_000.0)
+    count >= 1_000 -> String.format(Locale.US, "%.1fK", count / 1_000.0)
+    else -> count.toString()
+}
+
+@Composable
+fun TmdbScoreRing(
+    voteAverage: Double,
+    voteCount: Int?,
+    modifier: Modifier = Modifier
+) {
+    val percent = (voteAverage.coerceIn(0.0, 10.0) * 10.0).roundToInt().coerceIn(0, 100)
+    val arcColor = when {
+        percent >= 70 -> Color(0xFF21D07A)
+        percent >= 50 -> Color(0xFFD2D531)
+        else -> Color(0xFFDB2360)
+    }
+    val trackColor = arcColor.copy(alpha = 0.25f)
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(38.dp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokeWidthPx = 3.dp.toPx()
+                val inset = strokeWidthPx / 2f + 1.5.dp.toPx()
+                val arcSize = Size(
+                    width = size.width - inset * 2f,
+                    height = size.height - inset * 2f
+                )
+                drawCircle(color = Color(0xFF081C22))
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                )
+                drawArc(
+                    color = arcColor,
+                    startAngle = -90f,
+                    sweepAngle = (percent / 100f) * 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                )
+            }
+            Text(
+                text = "%$percent",
+                color = Color.White,
+                fontSize = if (percent >= 100) 9.sp else 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.Center) {
+            Text(
+                text = "TMDB",
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.4.sp,
+                maxLines = 1
+            )
+            if (voteCount != null && voteCount > 0) {
+                Text(
+                    text = "${formatTmdbVoteCount(voteCount)} oy",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ImdbRatingBadge(
+    rating: String,
+    modifier: Modifier = Modifier
+) {
+    val cleanRating = rating.trim()
+    if (cleanRating.isBlank() || cleanRating.equals("N/A", ignoreCase = true)) return
+
+    Surface(
+        modifier = modifier,
+        color = Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, Color(0xFFF5C518).copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+        ) {
+            Surface(
+                color = Color(0xFFF5C518),
+                shape = RoundedCornerShape(4.dp)
+            ) {
+                Text(
+                    text = "IMDb",
+                    color = Color.Black,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                )
+            }
+            Text(
+                text = cleanRating,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+    }
 }
 
 private val DetailCinematicDarkBase = Color(0xFF0B0B0F)

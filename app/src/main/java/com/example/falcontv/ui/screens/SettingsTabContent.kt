@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -141,6 +142,7 @@ fun SettingsTabContent(
     pairedDevices: List<PairedDevice>,
     playbackSettings: PlaybackSettings,
     appSettings: AppSettings,
+    savedOmdbApiKey: String = "",
     appUpdateState: AppUpdateState,
     activeProvider: SiteProvider?,
     userM3uPlaylistsCount: Int,
@@ -194,7 +196,8 @@ fun SettingsTabContent(
         favoritesCount,
         downloadsCount,
         hiddenCount,
-        savedGeminiApiKey
+        savedGeminiApiKey,
+        savedOmdbApiKey
     ) {
         val isEmailSignedIn = userAccount.isSignedIn &&
             userAccount.authMethod == AccountAuthMethod.EMAIL &&
@@ -472,6 +475,25 @@ fun SettingsTabContent(
                 },
                 badgeText = if (savedGeminiApiKey.isNotBlank()) "Düzenle" else null,
                 onClick = { onOpenAppSettings("ai_healing") }
+            ),
+            SettingsRowModel(
+                id = "app_omdb_api_key",
+                icon = Icons.Default.VpnKey,
+                title = "OMDb API Anahtarı (IMDb puanı için)",
+                subtitle = when {
+                    savedOmdbApiKey.isNotBlank() ->
+                        "Kayıtlı: ${AiSettingsRepository.maskApiKey(savedOmdbApiKey)}"
+                    BuildConfig.OMDB_API_KEY.isNotBlank() ->
+                        "Varsayılan anahtar kullanılıyor • Kendi anahtarınızı girebilirsiniz"
+                    else ->
+                        "IMDb puanlarını görmek için isteğe bağlı OMDb API anahtarı girin"
+                },
+                badgeText = when {
+                    savedOmdbApiKey.isNotBlank() -> "Düzenle"
+                    BuildConfig.OMDB_API_KEY.isNotBlank() -> "Varsayılan"
+                    else -> null
+                },
+                onClick = { onOpenAppSettings("omdb_api_key") }
             ),
             SettingsRowModel(
                 id = "app_update",

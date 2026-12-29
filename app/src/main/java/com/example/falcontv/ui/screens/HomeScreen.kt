@@ -209,6 +209,7 @@ fun HomeScreen(
     val pairedDevices by viewModel.pairedDevices.collectAsState()
     val playbackSettings by viewModel.playbackSettings.collectAsState()
     val appSettings by viewModel.appSettings.collectAsState()
+    val omdbApiKey by viewModel.omdbApiKey.collectAsState()
     val activeBottomTab by viewModel.activeBottomTab.collectAsState()
     val selectedMovieGenreId by viewModel.selectedMovieGenreId.collectAsState()
     val movieFilterState by viewModel.movieFilterState.collectAsState()
@@ -1229,6 +1230,7 @@ fun HomeScreen(
                             pairedDevices = pairedDevices,
                             playbackSettings = playbackSettings,
                             appSettings = appSettings,
+                            savedOmdbApiKey = omdbApiKey,
                             appUpdateState = appUpdateState,
                             activeProvider = activeProvider,
                             userM3uPlaylistsCount = userM3uPlaylists.size,

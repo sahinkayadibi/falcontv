@@ -1833,6 +1833,9 @@ fun AppSettingsSheet(
     onOrientationModeChange: (AppOrientationMode) -> Unit,
     onShowSplashAnimationChange: (Boolean) -> Unit,
     onPlayIntroSoundChange: (Boolean) -> Unit,
+    savedOmdbApiKey: String = "",
+    onSaveOmdbApiKey: (String) -> Boolean = { false },
+    onClearOmdbApiKey: () -> Unit = {},
     onAutoCheckUpdatesChange: (Boolean) -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},
     onUpdateFeedUrlSave: (String) -> Unit = {},
@@ -1842,12 +1845,20 @@ fun AppSettingsSheet(
     onDismiss: () -> Unit
 ) {
     val strings = LocalFalconStrings.current
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(focusSection) {
+        if (focusSection == "ai_healing" || focusSection == "omdb_api_key" || focusSection == "update") {
+            delay(90)
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
 
     AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -2228,6 +2239,228 @@ fun AppSettingsSheet(
                         }
                     }
                     aiSavedMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                }
+            }
+
+            // e2. OMDb API Anahtarı (IMDb puanı için)
+            val omdbScope = rememberCoroutineScope()
+            val omdbKeyFieldFocusRequester = remember { FocusRequester() }
+            val omdbSaveFocusRequester = remember { FocusRequester() }
+            var omdbKeyInput by remember { mutableStateOf("") }
+            var omdbKeyVisible by remember { mutableStateOf(false) }
+            var omdbFeedbackMessage by remember { mutableStateOf<String?>(null) }
+            val hasSavedOmdbKey = savedOmdbApiKey.isNotBlank()
+            val hasBuildConfigOmdbKey = BuildConfig.OMDB_API_KEY.isNotBlank()
+
+            LaunchedEffect(focusSection, isTvDevice) {
+                if (focusSection == "omdb_api_key" && isTvDevice) {
+                    delay(140L)
+                    omdbKeyFieldFocusRequester.safeRequestFocus()
+                }
+            }
+
+            SettingSectionCard(
+                icon = Icons.Default.VpnKey,
+                title = "OMDb API Anahtarı (IMDb puanı için)",
+                subtitle = if (hasBuildConfigOmdbKey) {
+                    "İsteğe bağlı kişisel anahtar (boşsa varsayılan yedek kullanılır)"
+                } else {
+                    "IMDb puanlarını çekmek için kişisel OMDb API anahtarı"
+                },
+                highlighted = focusSection == "omdb_api_key"
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasSavedOmdbKey) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VpnKey,
+                                contentDescription = null,
+                                tint = if (hasSavedOmdbKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        hasSavedOmdbKey -> "Özel OMDb API Anahtarı Kayıtlı"
+                                        hasBuildConfigOmdbKey -> "Varsayılan (BuildConfig) Anahtar Aktif"
+                                        else -> "Kayıtlı Anahtar Yok"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (hasSavedOmdbKey) {
+                                    Text(
+                                        text = com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedOmdbApiKey),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    TvFriendlyOutlinedTextField(
+                        value = omdbKeyInput,
+                        onValueChange = {
+                            omdbKeyInput = it
+                            omdbFeedbackMessage = null
+                        },
+                        labelText = if (hasSavedOmdbKey) {
+                            "Yeni OMDb API Anahtarı"
+                        } else {
+                            "OMDb API Anahtarı"
+                        },
+                        placeholderText = "Örn: a1b2c3d4",
+                        isPassword = true,
+                        passwordVisible = omdbKeyVisible,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done
+                        ),
+                        trailingIcon = if (!isTvDevice) {
+                            {
+                                IconButton(
+                                    onClick = { omdbKeyVisible = !omdbKeyVisible },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = if (omdbKeyVisible) {
+                                            Icons.Default.VisibilityOff
+                                        } else {
+                                            Icons.Default.Visibility
+                                        },
+                                        contentDescription = if (omdbKeyVisible) "Anahtarı gizle" else "Anahtarı göster"
+                                    )
+                                }
+                            }
+                        } else null,
+                        shape = RoundedCornerShape(12.dp),
+                        containerFocusRequester = omdbKeyFieldFocusRequester,
+                        onNextOrDone = {
+                            omdbScope.launch {
+                                delay(60L)
+                                omdbSaveFocusRequester.safeRequestFocus()
+                            }
+                        }
+                    )
+
+                    if (hasSavedOmdbKey) {
+                        Text(
+                            text = "Yeni değer yazmadan Kaydet'e basarsanız mevcut anahtar ezilmez. Varsayılan yedeğe dönmek için Temizle butonunu kullanın.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (isTvDevice) {
+                        OutlinedButton(
+                            onClick = { omdbKeyVisible = !omdbKeyVisible },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                        ) {
+                            Icon(
+                                imageVector = if (omdbKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (omdbKeyVisible) "Anahtarı Gizle" else "Anahtarı Göster",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (hasSavedOmdbKey) {
+                            OutlinedButton(
+                                onClick = {
+                                    onClearOmdbApiKey()
+                                    omdbKeyInput = ""
+                                    omdbKeyVisible = false
+                                    omdbFeedbackMessage = if (hasBuildConfigOmdbKey) {
+                                        "Kayıtlı anahtar temizlendi; varsayılan (BuildConfig) anahtara dönüldü."
+                                    } else {
+                                        "Kayıtlı OMDb API anahtarı temizlendi."
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(0.42f)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Temizle", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                val trimmed = omdbKeyInput.trim()
+                                when {
+                                    trimmed.isNotBlank() -> {
+                                        if (onSaveOmdbApiKey(trimmed)) {
+                                            omdbKeyInput = ""
+                                            omdbKeyVisible = false
+                                            omdbFeedbackMessage = "OMDb API anahtarı kaydedildi ve IMDb puan önbelleği yenilendi."
+                                        }
+                                    }
+                                    hasSavedOmdbKey -> {
+                                        omdbFeedbackMessage = "Yeni değer girilmedi; mevcut kayıtlı anahtar korundu."
+                                    }
+                                    else -> {
+                                        omdbFeedbackMessage = if (hasBuildConfigOmdbKey) {
+                                            "Anahtar girilmedi; varsayılan (BuildConfig) anahtar kullanılıyor."
+                                        } else {
+                                            "Lütfen geçerli bir OMDb API anahtarı girin."
+                                        }
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(if (hasSavedOmdbKey) 0.58f else 1f)
+                                .focusRequester(omdbSaveFocusRequester)
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                        ) {
+                            Text(strings.save, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+
+                    omdbFeedbackMessage?.let { msg ->
                         Text(
                             text = msg,
                             style = MaterialTheme.typography.bodySmall,

@@ -77,6 +77,7 @@ private const val RETIRED_LOCAL_DEVICE_IDS_KEY = "retired_local_device_ids_v1"
 private const val PAIRED_DEVICES_KEY = "paired_devices_list_v1"
 private const val PAIRED_DEVICES_DELETED_TS_KEY = "paired_devices_deleted_ts_v1"
 private const val CONTENT_1080P_SOURCE_MEMORY_KEY = "content_1080p_source_memory_v1"
+private const val OMDB_API_KEY_PREF = "omdb_api_key"
 
 private data class CfCredentials(
     val cookie: String,
@@ -1842,6 +1843,23 @@ class MediaRepository(
 
     fun saveAppSettings(settings: AppSettings) {
         prefs.edit().putString("app_settings_v1", gson.toJson(settings)).apply()
+    }
+
+    fun getOmdbApiKey(): String {
+        return prefs.getString(OMDB_API_KEY_PREF, null)?.trim().orEmpty()
+    }
+
+    fun saveOmdbApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) {
+            prefs.edit().remove(OMDB_API_KEY_PREF).apply()
+        } else {
+            prefs.edit().putString(OMDB_API_KEY_PREF, trimmed).apply()
+        }
+    }
+
+    fun clearOmdbApiKey() {
+        prefs.edit().remove(OMDB_API_KEY_PREF).apply()
     }
 
     // --- NEW EPISODE TRACKING & NOTIFICATIONS ---

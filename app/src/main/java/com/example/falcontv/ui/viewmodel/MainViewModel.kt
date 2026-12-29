@@ -177,7 +177,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = MediaRepository(application)
     private val tmdbClient = TmdbClient("b449f32abc0c4d9b7178470eb59fd20e")
-    private val omdbClient = OmdbClient(BuildConfig.OMDB_API_KEY)
+    private val omdbClient = OmdbClient(
+        defaultApiKey = BuildConfig.OMDB_API_KEY,
+        userApiKeyProvider = { repository.getOmdbApiKey() }
+    )
     private val externalSubtitleClient = ExternalSubtitleClient()
     private val newEpisodeChecker by lazy { NewEpisodeChecker(application, repository, tmdbClient) }
     private val baselineCheckedSeriesIds = ConcurrentHashMap.newKeySet<String>()
@@ -212,6 +215,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _appSettings = MutableStateFlow(AppSettings())
     val appSettings: StateFlow<AppSettings> = _appSettings.asStateFlow()
+
+    private val _omdbApiKey = MutableStateFlow("")
+    val omdbApiKey: StateFlow<String> = _omdbApiKey.asStateFlow()
 
     private val _pairedDevices = MutableStateFlow<List<PairedDevice>>(emptyList())
     val pairedDevices: StateFlow<List<PairedDevice>> = _pairedDevices.asStateFlow()
@@ -690,6 +696,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAppSettings() {
         _appSettings.value = repository.getAppSettings()
+        _omdbApiKey.value = repository.getOmdbApiKey()
     }
 
     fun syncRemoteConfigInBackground() {
@@ -1482,6 +1489,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _appSettings.value.copy(playIntroSound = enabled)
         repository.saveAppSettings(updated)
         _appSettings.value = updated
+    }
+
+    fun saveOmdbApiKey(apiKey: String): Boolean {
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) return false
+        repository.saveOmdbApiKey(trimmed)
+        _omdbApiKey.value = trimmed
+        omdbClient.clearCache()
+        return true
+    }
+
+    fun clearOmdbApiKey() {
+        repository.clearOmdbApiKey()
+        _omdbApiKey.value = ""
+        omdbClient.clearCache()
     }
 
     fun setAppOrientationMode(mode: AppOrientationMode) {
