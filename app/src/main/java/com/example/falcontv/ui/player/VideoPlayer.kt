@@ -45,6 +45,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -2562,19 +2563,29 @@ fun VideoPlayerScreen(
 
     var consumeNextBackKeyUpForXRay by remember { mutableStateOf(false) }
 
-    fun closeXRayPanelAndResume() {
+    fun openXRayPanel() {
+        if (isLiveTv || errorMessage != null || activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen) return
+        ambientStage = PauseAmbientStage.NONE
+        expandedActorId = -1
+        expandedActorDetail = null
+        isXRayPanelOpen = true
+        controlsInteractionNonce++
+    }
+
+    fun closeXRayPanel() {
         expandedActorId = -1
         expandedActorDetail = null
         isXRayPanelOpen = false
-        areControlsVisible = false
+        if (!isTv) {
+            areControlsVisible = false
+        }
         ambientStage = PauseAmbientStage.NONE
         controlsInteractionNonce++
-        activeExoPlayer?.let { player ->
-            if (!player.isPlaying) {
-                player.play()
-            }
+        if (areControlsVisible && !isFillLoadingVisible && errorMessage == null) {
+            playPauseFocusRequester.safeRequestFocus()
+        } else {
+            runCatching { playerRootFocusRequester.requestFocus() }
         }
-        runCatching { playerRootFocusRequester.requestFocus() }
     }
 
     // Layered Back Button flow:
@@ -2588,7 +2599,7 @@ fun VideoPlayerScreen(
                 controlsInteractionNonce++
             }
             isXRayPanelOpen -> {
-                closeXRayPanelAndResume()
+                closeXRayPanel()
             }
             activeModal != PlayerSettingsModal.NONE -> {
                 activeModal = PlayerSettingsModal.NONE
@@ -3154,6 +3165,10 @@ fun VideoPlayerScreen(
                     keyEvent.key == Key.DirectionRight
                 val isDpadLeft = nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT ||
                     keyEvent.key == Key.DirectionLeft
+                val isDpadUp = nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_UP ||
+                    keyEvent.key == Key.DirectionUp
+                val isDpadDown = nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN ||
+                    keyEvent.key == Key.DirectionDown
                 val isDpadHorizontal = isDpadRight || isDpadLeft
                 val dpadKeyCode = when {
                     isDpadRight -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
@@ -3162,7 +3177,8 @@ fun VideoPlayerScreen(
                 }
                 val isBackKey = keyEvent.key == Key.Back ||
                     keyEvent.key == Key.Escape ||
-                    nativeKeyCode == android.view.KeyEvent.KEYCODE_BACK
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_BACK ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_ESCAPE
 
                 // KeyUp handling for X-Ray Back consumption, D-Pad scrubbing, and MediaFastForward
                 if (isKeyUp) {
@@ -3218,7 +3234,7 @@ fun VideoPlayerScreen(
                 if (isEpisodeDrawerOpen || isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) {
                     if (isXRayPanelOpen && isBackKey) {
                         consumeNextBackKeyUpForXRay = true
-                        closeXRayPanelAndResume()
+                        closeXRayPanel()
                         return@onPreviewKeyEvent true
                     }
                     if (isEpisodeDrawerOpen && isBackKey) {
@@ -3382,6 +3398,57 @@ fun VideoPlayerScreen(
                     }
                 }
 
+                if (isDpadUp || isDpadDown) {
+                    if (!areControlsVisible && errorMessage == null) {
+                        if (showLiveChannelDrawer) {
+                            val baseIndex = activeLiveChannelIndex.coerceAtLeast(0)
+                            quickChannelHighlightIndex = if (liveTvChannels.size > 1) {
+                                if (isDpadUp) {
+                                    (baseIndex - 1 + liveTvChannels.size) % liveTvChannels.size
+                                } else {
+                                    (baseIndex + 1) % liveTvChannels.size
+                                }
+                            } else {
+                                0
+                            }
+                            isQuickChannelStripVisible = true
+                            quickChannelStripNonce++
+                        } else if (isAutoNextCardVisible && !isAutoNextCardFocused) {
+                            autoNextWatchNowFocusRequester.safeRequestFocus()
+                        } else if (isSkipPillVisible && !isSkipPillFocused) {
+                            skipPillFocusRequester.safeRequestFocus()
+                        } else if (isDpadUp &&
+                            visibleUpgradePrompt != null &&
+                            !isUpgradePromptFocused
+                        ) {
+                            // Kullanıcı açıkça D-Pad Yukarı basarsa köşe onay çubuğuna ulaşabilir
+                            // (çubuk ekrana çıktığında odağı asla zorla çekmez).
+                            upgradePromptFocusRequester.safeRequestFocus()
+                        } else if (isDpadUp &&
+                            !isLiveTv &&
+                            !isXRayPanelOpen &&
+                            !isEpisodeDrawerOpen
+                        ) {
+                            openXRayPanel()
+                        } else {
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                        }
+                        return@onPreviewKeyEvent true
+                    } else if (areControlsVisible &&
+                        isDpadUp &&
+                        !isLiveTv &&
+                        errorMessage == null &&
+                        !isXRayPanelOpen &&
+                        !isEpisodeDrawerOpen
+                    ) {
+                        openXRayPanel()
+                        return@onPreviewKeyEvent true
+                    } else {
+                        return@onPreviewKeyEvent false
+                    }
+                }
+
                 when (keyEvent.key) {
                     Key.MediaPlayPause, Key.Spacebar -> {
                         togglePlayPauseFromRemote()
@@ -3499,46 +3566,6 @@ fun VideoPlayerScreen(
                                 controlsInteractionNonce++
                                 true
                             }
-                        } else {
-                            false
-                        }
-                    }
-                    Key.DirectionUp, Key.DirectionDown -> {
-                        if (!areControlsVisible && errorMessage == null) {
-                            if (showLiveChannelDrawer) {
-                                val baseIndex = activeLiveChannelIndex.coerceAtLeast(0)
-                                quickChannelHighlightIndex = if (liveTvChannels.size > 1) {
-                                    if (keyEvent.key == Key.DirectionUp) {
-                                        (baseIndex - 1 + liveTvChannels.size) % liveTvChannels.size
-                                    } else {
-                                        (baseIndex + 1) % liveTvChannels.size
-                                    }
-                                } else {
-                                    0
-                                }
-                                isQuickChannelStripVisible = true
-                                quickChannelStripNonce++
-                            } else if (isAutoNextCardVisible && !isAutoNextCardFocused) {
-                                autoNextWatchNowFocusRequester.safeRequestFocus()
-                            } else if (isSkipPillVisible && !isSkipPillFocused) {
-                                skipPillFocusRequester.safeRequestFocus()
-                            } else if (keyEvent.key == Key.DirectionUp &&
-                                visibleUpgradePrompt != null &&
-                                !isUpgradePromptFocused
-                            ) {
-                                // Kullanıcı açıkça D-Pad Yukarı basarsa köşe onay çubuğuna ulaşabilir
-                                // (çubuk ekrana çıktığında odağı asla zorla çekmez).
-                                upgradePromptFocusRequester.safeRequestFocus()
-                            } else {
-                                areControlsVisible = true
-                                controlsInteractionNonce++
-                            }
-                            true
-                        } else if (areControlsVisible && keyEvent.key == Key.DirectionUp && !isLiveTv && !isXRayPanelOpen && !isEpisodeDrawerOpen) {
-                            isXRayPanelOpen = true
-                            expandedActorId = -1
-                            activeExoPlayer?.pause()
-                            true
                         } else {
                             false
                         }
@@ -4804,10 +4831,11 @@ fun VideoPlayerScreen(
                         modifier = Modifier
                             .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
                             .clickable {
-                                controlsInteractionNonce++
-                                isXRayPanelOpen = true
-                                expandedActorId = -1
-                                activeExoPlayer?.pause()
+                                if (isXRayPanelOpen) {
+                                    closeXRayPanel()
+                                } else {
+                                    openXRayPanel()
+                                }
                             }
                     ) {
                         Row(
@@ -6100,7 +6128,7 @@ fun VideoPlayerScreen(
             isOpen = isXRayPanelOpen,
             isTv = isTv,
             isLandscape = isLandscape,
-            onClose = { closeXRayPanelAndResume() },
+            onClose = { closeXRayPanel() },
             castList = xrayCastList,
             isLoading = isXrayLoading,
             expandedActorId = expandedActorId,
@@ -8462,6 +8490,7 @@ private fun XRayCastPanel(
 ) {
     if (!isOpen) return
 
+    val latestOnClose by rememberUpdatedState(onClose)
     val xrayListState = rememberLazyListState()
     val itemFocusRequesters = remember(castList) {
         castList.associate { it.id to FocusRequester() }
@@ -8515,22 +8544,18 @@ private fun XRayCastPanel(
                     )
                 )
             )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClose
-            )
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { latestOnClose() })
+            }
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
                 .then(panelWidthModifier)
                 .align(Alignment.CenterStart)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                ),
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = {})
+                },
             color = Color.Transparent,
             shape = androidx.compose.ui.graphics.RectangleShape
         ) {
