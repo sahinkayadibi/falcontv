@@ -124,6 +124,44 @@ class PlayerPlaybackHelperTest {
     }
 
     @Test
+    fun `auto next countdown triggers only in the last 12 seconds`() {
+        val total = 2_600_000L
+        // More than 12 seconds left (e.g. 15s) -> should be false
+        assertFalse(
+            PlayerPlaybackHelper.shouldShowAutoNextCountdown(
+                isSeries = true,
+                hasNextEpisode = true,
+                hasReachedReady = true,
+                isDismissedForEpisode = false,
+                currentPositionMs = total - 15_000L,
+                totalDurationMs = total
+            )
+        )
+        // Exactly 12 seconds left -> should be true
+        assertTrue(
+            PlayerPlaybackHelper.shouldShowAutoNextCountdown(
+                isSeries = true,
+                hasNextEpisode = true,
+                hasReachedReady = true,
+                isDismissedForEpisode = false,
+                currentPositionMs = total - 12_000L,
+                totalDurationMs = total
+            )
+        )
+        // 5 seconds left -> should be true
+        assertTrue(
+            PlayerPlaybackHelper.shouldShowAutoNextCountdown(
+                isSeries = true,
+                hasNextEpisode = true,
+                hasReachedReady = true,
+                isDismissedForEpisode = false,
+                currentPositionMs = total - 5_000L,
+                totalDurationMs = total
+            )
+        )
+    }
+
+    @Test
     fun `findAdjacentEpisodes resolves previous and next in ascending and descending lists`() {
         val ep1 = Episode(title = "Bölüm 1", url = "tmdb://tv/62650?season=1&episode=1", episodeCode = "S1 B1")
         val ep2 = Episode(title = "Bölüm 2", url = "tmdb://tv/62650?season=1&episode=2", episodeCode = "S1 B2")

@@ -12,12 +12,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
@@ -1792,9 +1792,9 @@ fun HomeShowcaseFeed(
     val idxHero = if (isTv) -1 else 0
     val idxContinue = if (showContinueWatchingSection) (if (isTv) 0 else 1) else -1
     val categoriesStartIndex = if (showContinueWatchingSection) (if (isTv) 1 else 2) else (if (isTv) 0 else 1)
-    val idxLiveTv = categoriesStartIndex + orderedCategories.size
-    val idxPlatforms = idxLiveTv + 1
-    val idxProvider = if (hasActiveProviderSection) idxPlatforms + 1 else -1
+    val idxPlatforms = categoriesStartIndex + orderedCategories.size
+    val idxLiveTv = idxPlatforms + 1
+    val idxProvider = if (hasActiveProviderSection) idxLiveTv + 1 else -1
 
     val heroPlayFocusRequester = contentEntryFocusRequester
     val continueFocusRequester = remember { FocusRequester() }
@@ -1920,8 +1920,8 @@ fun HomeShowcaseFeed(
         val visibleIndex = feedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == sectionKey }?.index
         val targetIndex = visibleIndex ?: when {
             sectionKey == "home_continue_watching" -> idxContinue
-            sectionKey == "home_live_tv" -> idxLiveTv
             sectionKey == "home_platforms" -> idxPlatforms
+            sectionKey == "home_live_tv" -> idxLiveTv
             sectionKey == "home_active_provider_showcase" -> idxProvider
             (sectionKey as? String)?.startsWith("home_cat_") == true -> {
                 val catName = (sectionKey as String).removePrefix("home_cat_")
@@ -2278,9 +2278,9 @@ fun HomeShowcaseFeed(
                         focusCategoryRow(catIndex + 1, directionIsDown = true)
                     } else {
                         scrollAndFocusSection(
-                            idxLiveTv,
-                            liveTvFirstFocusRequester,
-                            liveTvSeeAllFocusRequester,
+                            idxPlatforms,
+                            platformsChipFocusRequester,
+                            platformsSeeAllFocusRequester,
                             directionIsDown = true
                         )
                     }
@@ -2513,130 +2513,25 @@ fun HomeShowcaseFeed(
             }
         }
 
-        // 17. Başlıca TV Kanalları (Canlı TV ile aynı sırada öncelikle favori kanallar)
-        item(key = "home_live_tv") {
-            val orderedLiveChannels = remember(liveTvChannels, favoriteKeySet) {
-                DiscoveryCatalogs.orderLiveTvChannelsFavoritesFirst(
-                    channels = liveTvChannels,
-                    favoriteKeySet = favoriteKeySet
-                )
-            }
-            val favoriteLiveCount = remember(orderedLiveChannels, favoriteKeySet) {
-                orderedLiveChannels.count {
-                    DiscoveryCatalogs.liveTvFavoriteKey(it.streamUrl) in favoriteKeySet
-                }
-            }
-            val showcaseLiveChannels = remember(orderedLiveChannels, favoriteLiveCount) {
-                val maxVisible = maxOf(18, favoriteLiveCount).coerceAtMost(48)
-                orderedLiveChannels.take(maxVisible)
-            }
-            val liveTvRowState = rememberLazyListState()
-            val topChannelId = showcaseLiveChannels.firstOrNull()?.id
-            LaunchedEffect(topChannelId, favoriteLiveCount) {
-                if (showcaseLiveChannels.isNotEmpty() &&
-                    (liveTvRowState.firstVisibleItemIndex > 0 || liveTvRowState.firstVisibleItemScrollOffset > 0)
-                ) {
-                    liveTvRowState.scrollToItem(0)
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { state ->
-                        if (isTv && state.hasFocus) {
-                            isHeroFocused = false
-                            focusedSectionKey = "home_live_tv"
-                            snapSectionToTop(idxLiveTv, "home_live_tv")
-                        }
-                    }
-            ) {
-                HomeSectionHeader(
-                    title = "Başlıca TV Kanalları",
-                    trailingLabel = if (favoriteLiveCount > 0) "$favoriteLiveCount favori" else null,
-                    onSeeAll = onOpenLiveTvTab,
-                    seeAllFocusRequester = liveTvSeeAllFocusRequester,
-                    onMoveUp = {
-                        focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                    },
-                    onMoveDown = {
-                        if (showcaseLiveChannels.isNotEmpty()) {
-                            liveTvFirstFocusRequester.safeRequestFocus()
-                            true
-                        } else {
-                            scrollAndFocusSection(idxPlatforms, platformsChipFocusRequester, platformsSeeAllFocusRequester)
-                        }
-                    }
-                )
-                @OptIn(ExperimentalFoundationApi::class)
-                CompositionLocalProvider(
-                    LocalBringIntoViewSpec provides parentBringIntoViewSpec
-                ) {
-                    LazyRow(
-                        state = liveTvRowState,
-                        contentPadding = PaddingValues(
-                            horizontal = 16.dp,
-                            vertical = if (isTv) 4.dp else 12.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (isTv && ev.type == KeyEventType.KeyDown) {
-                                when (ev.key) {
-                                    Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                                    Key.DirectionDown -> scrollAndFocusSection(
-                                        idxPlatforms,
-                                        platformsChipFocusRequester,
-                                        platformsSeeAllFocusRequester
-                                    )
-                                    else -> false
-                                }
-                            } else {
-                                false
-                            }
-                        }
-                    ) {
-                        itemsIndexed(
-                            showcaseLiveChannels,
-                            key = { idx, ch -> "htv_${idx}_${ch.id}" }
-                        ) { idx, channel ->
-                            val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
-                            HomeLiveTvMiniCard(
-                                channel = channel,
-                                isFavorite = isFav,
-                                onClick = { onPlayLiveTvChannel(channel) },
-                                modifier = Modifier
-                                    .stackedDeckScrollEffect(liveTvRowState, idx)
-                                    .then(
-                                        if (idx == 0) {
-                                            Modifier
-                                                .focusRequester(liveTvFirstFocusRequester)
-                                                .then(
-                                                    if (onMoveLeftToSideRail != null) {
-                                                        Modifier.onPreviewKeyEvent { ev ->
-                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                onMoveLeftToSideRail()
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                )
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 10.dp))
-            }
-        }
-
-        // 18. Platform İçerikleri
+        // 17. Platform İçerikleri
         item(key = "home_platforms") {
+            val selectedPlatformId = selectedHomePlatform?.id
+            val firstPlatformItemKey = homePlatformItems.firstOrNull()?.let { "${it.id}_${it.detailUrl}" }
+            val firstPlatformItemFocusRequester = platformsPosterFocusRequester
+            var pendingFocusToFirstContent by remember { mutableStateOf(false) }
+
+            LaunchedEffect(selectedPlatformId, firstPlatformItemKey, isHomePlatformLoading) {
+                if (pendingFocusToFirstContent && !isHomePlatformLoading) {
+                    if (homePlatformItems.isNotEmpty()) {
+                        delay(80L)
+                        runCatching {
+                            firstPlatformItemFocusRequester.requestFocus()
+                        }
+                    }
+                    pendingFocusToFirstContent = false
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2653,7 +2548,7 @@ fun HomeShowcaseFeed(
                     onSeeAll = onOpenPlatformsTab,
                     seeAllFocusRequester = platformsSeeAllFocusRequester,
                     onMoveUp = {
-                        scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester, directionIsDown = false)
+                        focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
                     },
                     onMoveDown = {
                         platformsChipFocusRequester.safeRequestFocus()
@@ -2673,22 +2568,21 @@ fun HomeShowcaseFeed(
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             if (isTv && ev.type == KeyEventType.KeyDown) {
                                 when (ev.key) {
-                                    Key.DirectionUp -> scrollAndFocusSection(
-                                        idxLiveTv,
-                                        liveTvFirstFocusRequester,
-                                        liveTvSeeAllFocusRequester,
-                                        directionIsDown = false
-                                    )
+                                    Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
                                     Key.DirectionDown -> {
                                         when {
                                             !isHomePlatformLoading && homePlatformItems.isNotEmpty() -> {
                                                 platformsPosterFocusRequester.safeRequestFocus()
                                                 true
                                             }
-                                            hasActiveProviderSection -> {
-                                                scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
+                                            else -> {
+                                                scrollAndFocusSection(
+                                                    idxLiveTv,
+                                                    liveTvFirstFocusRequester,
+                                                    liveTvSeeAllFocusRequester,
+                                                    directionIsDown = true
+                                                )
                                             }
-                                            else -> onMoveDownToBottomBar?.invoke() ?: false
                                         }
                                     }
                                     else -> false
@@ -2704,7 +2598,12 @@ fun HomeShowcaseFeed(
                             HomePlatformLogoChip(
                                 platform = platform,
                                 isSelected = isSelected,
-                                onClick = { onSelectHomePlatform(platform) },
+                                onClick = {
+                                    if (isTv) {
+                                        pendingFocusToFirstContent = true
+                                    }
+                                    onSelectHomePlatform(platform)
+                                },
                                 modifier = Modifier
                                     .onPreviewKeyEvent { ev ->
                                         if (isTv && ev.type == KeyEventType.KeyDown) {
@@ -2766,11 +2665,12 @@ fun HomeShowcaseFeed(
                                             true
                                         }
                                         Key.DirectionDown -> {
-                                            if (hasActiveProviderSection) {
-                                                scrollAndFocusSection(idxProvider, providerFirstFocusRequester)
-                                            } else {
-                                                onMoveDownToBottomBar?.invoke() ?: false
-                                            }
+                                            scrollAndFocusSection(
+                                                idxLiveTv,
+                                                liveTvFirstFocusRequester,
+                                                liveTvSeeAllFocusRequester,
+                                                directionIsDown = true
+                                            )
                                         }
                                         else -> false
                                     }
@@ -2828,6 +2728,152 @@ fun HomeShowcaseFeed(
             }
         }
 
+        // 18. Başlıca TV Kanalları (Canlı TV ile aynı sırada öncelikle favori kanallar)
+        item(key = "home_live_tv") {
+            val orderedLiveChannels = remember(liveTvChannels, favoriteKeySet) {
+                DiscoveryCatalogs.orderLiveTvChannelsFavoritesFirst(
+                    channels = liveTvChannels,
+                    favoriteKeySet = favoriteKeySet
+                )
+            }
+            val favoriteLiveCount = remember(orderedLiveChannels, favoriteKeySet) {
+                orderedLiveChannels.count {
+                    DiscoveryCatalogs.liveTvFavoriteKey(it.streamUrl) in favoriteKeySet
+                }
+            }
+            val showcaseLiveChannels = remember(orderedLiveChannels, favoriteLiveCount) {
+                val maxVisible = maxOf(18, favoriteLiveCount).coerceAtMost(48)
+                orderedLiveChannels.take(maxVisible)
+            }
+            val liveTvRowState = rememberLazyListState()
+            val topChannelId = showcaseLiveChannels.firstOrNull()?.id
+            LaunchedEffect(topChannelId, favoriteLiveCount) {
+                if (showcaseLiveChannels.isNotEmpty() &&
+                    (liveTvRowState.firstVisibleItemIndex > 0 || liveTvRowState.firstVisibleItemScrollOffset > 0)
+                ) {
+                    liveTvRowState.scrollToItem(0)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { state ->
+                        if (isTv && state.hasFocus) {
+                            isHeroFocused = false
+                            focusedSectionKey = "home_live_tv"
+                            snapSectionToTop(idxLiveTv, "home_live_tv")
+                        }
+                    }
+            ) {
+                HomeSectionHeader(
+                    title = "Başlıca TV Kanalları",
+                    trailingLabel = if (favoriteLiveCount > 0) "$favoriteLiveCount favori" else null,
+                    onSeeAll = onOpenLiveTvTab,
+                    seeAllFocusRequester = liveTvSeeAllFocusRequester,
+                    onMoveUp = {
+                        scrollAndFocusSection(
+                            idxPlatforms,
+                            if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                platformsPosterFocusRequester
+                            } else {
+                                platformsChipFocusRequester
+                            },
+                            platformsChipFocusRequester,
+                            directionIsDown = false
+                        )
+                    },
+                    onMoveDown = {
+                        if (showcaseLiveChannels.isNotEmpty()) {
+                            liveTvFirstFocusRequester.safeRequestFocus()
+                            true
+                        } else {
+                            if (hasActiveProviderSection) {
+                                scrollAndFocusSection(idxProvider, providerFirstFocusRequester, directionIsDown = true)
+                            } else {
+                                onMoveDownToBottomBar?.invoke() ?: false
+                            }
+                        }
+                    }
+                )
+                @OptIn(ExperimentalFoundationApi::class)
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides parentBringIntoViewSpec
+                ) {
+                    LazyRow(
+                        state = liveTvRowState,
+                        contentPadding = PaddingValues(
+                            horizontal = 16.dp,
+                            vertical = if (isTv) 4.dp else 12.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (isTv && ev.type == KeyEventType.KeyDown) {
+                                when (ev.key) {
+                                    Key.DirectionUp -> scrollAndFocusSection(
+                                        idxPlatforms,
+                                        if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
+                                            platformsPosterFocusRequester
+                                        } else {
+                                            platformsChipFocusRequester
+                                        },
+                                        platformsChipFocusRequester,
+                                        directionIsDown = false
+                                    )
+                                    Key.DirectionDown -> {
+                                        if (hasActiveProviderSection) {
+                                            scrollAndFocusSection(idxProvider, providerFirstFocusRequester, directionIsDown = true)
+                                        } else {
+                                            onMoveDownToBottomBar?.invoke() ?: false
+                                        }
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    ) {
+                        itemsIndexed(
+                            showcaseLiveChannels,
+                            key = { idx, ch -> "htv_${idx}_${ch.id}" }
+                        ) { idx, channel ->
+                            val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
+                            HomeLiveTvMiniCard(
+                                channel = channel,
+                                isFavorite = isFav,
+                                onClick = { onPlayLiveTvChannel(channel) },
+                                modifier = Modifier
+                                    .stackedDeckScrollEffect(liveTvRowState, idx)
+                                    .then(
+                                        if (idx == 0) {
+                                            Modifier
+                                                .focusRequester(liveTvFirstFocusRequester)
+                                                .then(
+                                                    if (onMoveLeftToSideRail != null) {
+                                                        Modifier.onPreviewKeyEvent { ev ->
+                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                                onMoveLeftToSideRail()
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 10.dp))
+            }
+        }
+
         // 19. Aktif Site Kaynağı Vitrini (varsa)
         if (hasActiveProviderSection && activeProvider != null) {
             item(key = "home_active_provider_showcase") {
@@ -2845,7 +2891,18 @@ fun HomeShowcaseFeed(
                     HomeSectionHeader(
                         title = "Kaynak: ${activeProvider.name}",
                         trailingLabel = "Değiştir",
-                        onSeeAll = onOpenProviderManager
+                        onSeeAll = onOpenProviderManager,
+                        onMoveUp = {
+                            scrollAndFocusSection(
+                                idxLiveTv,
+                                liveTvFirstFocusRequester,
+                                liveTvSeeAllFocusRequester,
+                                directionIsDown = false
+                            )
+                        },
+                        onMoveDown = {
+                            providerFirstFocusRequester.safeRequestFocus()
+                        }
                     )
                     val distinctProviderItems = remember(providerCatalogItems) {
                         providerCatalogItems
@@ -2868,13 +2925,9 @@ fun HomeShowcaseFeed(
                                 if (isTv && ev.type == KeyEventType.KeyDown) {
                                     when (ev.key) {
                                         Key.DirectionUp -> scrollAndFocusSection(
-                                            idxPlatforms,
-                                            if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                                platformsPosterFocusRequester
-                                            } else {
-                                                platformsChipFocusRequester
-                                            },
-                                            platformsChipFocusRequester,
+                                            idxLiveTv,
+                                            liveTvFirstFocusRequester,
+                                            liveTvSeeAllFocusRequester,
                                             directionIsDown = false
                                         )
                                         Key.DirectionDown -> onMoveDownToBottomBar?.invoke() ?: false

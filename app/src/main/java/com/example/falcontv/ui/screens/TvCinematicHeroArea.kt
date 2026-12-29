@@ -657,9 +657,9 @@ fun TvCinematicHeroArea(
                                         val ageSign = com.example.falcontv.data.model.SmartSign.parseAgeRating(fetchedAgeRating)
                                         if (ageSign != null) {
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            SmartSignBadgesRow(
+                                            SmartSignsRow(
                                                 signs = listOf(ageSign),
-                                                compact = true,
+                                                showLabels = false,
                                                 modifier = Modifier.padding(bottom = 6.dp)
                                             )
                                         }

@@ -19,6 +19,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -72,11 +73,16 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -84,13 +90,17 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -1247,71 +1257,435 @@ fun FadedPosterBackground(
 }
 
 /**
- * Clean, lightweight high-contrast Compose badges for Smart Signs (Akıllı İşaretler).
- * Informational only, non-focusable for TV D-Pad safety.
+ * Türkçe RTÜK Akıllı İşaretler açıklama metinleri (contentDescription için).
  */
-@androidx.compose.runtime.Composable
-fun SmartSignBadge(
-    sign: com.example.falcontv.data.model.SmartSign,
-    modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,
-    compact: Boolean = false
-) {
-    val (borderColor, textColor, labelText) = when (sign) {
-        com.example.falcontv.data.model.SmartSign.GENERAL -> Triple(androidx.compose.ui.graphics.Color(0xFF2ECC71), androidx.compose.ui.graphics.Color(0xFF2ECC71), "G")
-        com.example.falcontv.data.model.SmartSign.AGE_6 -> Triple(androidx.compose.ui.graphics.Color(0xFF3498DB), androidx.compose.ui.graphics.Color(0xFF3498DB), "6+")
-        com.example.falcontv.data.model.SmartSign.AGE_7 -> Triple(androidx.compose.ui.graphics.Color(0xFFF39C12), androidx.compose.ui.graphics.Color(0xFFF39C12), "7+")
-        com.example.falcontv.data.model.SmartSign.AGE_10 -> Triple(androidx.compose.ui.graphics.Color(0xFFE67E22), androidx.compose.ui.graphics.Color(0xFFE67E22), "10+")
-        com.example.falcontv.data.model.SmartSign.AGE_13 -> Triple(androidx.compose.ui.graphics.Color(0xFFE74C3C), androidx.compose.ui.graphics.Color(0xFFE74C3C), "13+")
-        com.example.falcontv.data.model.SmartSign.AGE_16 -> Triple(androidx.compose.ui.graphics.Color(0xFFFF4757), androidx.compose.ui.graphics.Color(0xFFFF4757), "16+")
-        com.example.falcontv.data.model.SmartSign.AGE_18 -> Triple(androidx.compose.ui.graphics.Color(0xFFC0392B), androidx.compose.ui.graphics.Color(0xFFC0392B), "18+")
-        com.example.falcontv.data.model.SmartSign.VIOLENCE_FEAR -> Triple(androidx.compose.ui.graphics.Color(0xFFE74C3C), androidx.compose.ui.graphics.Color(0xFFFF6B6B), if (compact) "⚡ Şiddet" else "⚡ Şiddet / Korku")
-        com.example.falcontv.data.model.SmartSign.NEGATIVE_EXAMPLE -> Triple(androidx.compose.ui.graphics.Color(0xFFF39C12), androidx.compose.ui.graphics.Color(0xFFFFC048), if (compact) "⚠️ Olumsuz" else "⚠️ Olumsuz Örnek")
-        com.example.falcontv.data.model.SmartSign.SEXUAL_CONTENT -> Triple(androidx.compose.ui.graphics.Color(0xFF9B59B6), androidx.compose.ui.graphics.Color(0xFFD6A2E8), if (compact) "🔞 Cinsellik" else "🔞 Cinsellik")
-    }
-
-    Box(
-        modifier = modifier
-            .background(
-                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(6.dp)
-            )
-            .border(
-                width = 1.dp,
-                color = borderColor.copy(alpha = 0.85f),
-                shape = RoundedCornerShape(6.dp)
-            )
-            .padding(
-                horizontal = if (compact) 5.dp else 7.dp,
-                vertical = if (compact) 2.dp else 3.dp
-            )
-    ) {
-        androidx.compose.material3.Text(
-            text = labelText,
-            color = textColor,
-            fontSize = if (compact) 10.sp else 11.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            maxLines = 1
-        )
+fun getRtukTurkishDescription(sign: com.example.falcontv.data.model.SmartSign): String {
+    return when (sign) {
+        com.example.falcontv.data.model.SmartSign.GENERAL -> "Genel İzleyici Kitle"
+        com.example.falcontv.data.model.SmartSign.AGE_6 -> "6 Yaş ve Üzeri İçin Uygun"
+        com.example.falcontv.data.model.SmartSign.AGE_7 -> "7 Yaş ve Üzeri İçin Uygun"
+        com.example.falcontv.data.model.SmartSign.AGE_10 -> "10 Yaş ve Üzeri İçin Uygun"
+        com.example.falcontv.data.model.SmartSign.AGE_13 -> "13 Yaş ve Üzeri İçin Uygun"
+        com.example.falcontv.data.model.SmartSign.AGE_16 -> "16 Yaş ve Üzeri İçin Uygun"
+        com.example.falcontv.data.model.SmartSign.AGE_18 -> "18 Yaş ve Üzeri İçin Uygun"
+        com.example.falcontv.data.model.SmartSign.VIOLENCE_FEAR -> "Şiddet / Korku"
+        com.example.falcontv.data.model.SmartSign.NEGATIVE_EXAMPLE -> "Olumsuz Örnek"
+        com.example.falcontv.data.model.SmartSign.SEXUAL_CONTENT -> "Cinsellik / Yetişkin İçerik"
     }
 }
 
-@androidx.compose.runtime.Composable
-fun SmartSignBadgesRow(
+/**
+ * Türkçe RTÜK Akıllı İşaretler etiket özeti.
+ */
+fun getRtukTurkishLabel(sign: com.example.falcontv.data.model.SmartSign): String {
+    return when (sign) {
+        com.example.falcontv.data.model.SmartSign.GENERAL -> "Genel İzleyici"
+        com.example.falcontv.data.model.SmartSign.AGE_6 -> "6+"
+        com.example.falcontv.data.model.SmartSign.AGE_7 -> "7+"
+        com.example.falcontv.data.model.SmartSign.AGE_10 -> "10+"
+        com.example.falcontv.data.model.SmartSign.AGE_13 -> "13+"
+        com.example.falcontv.data.model.SmartSign.AGE_16 -> "16+"
+        com.example.falcontv.data.model.SmartSign.AGE_18 -> "18+"
+        com.example.falcontv.data.model.SmartSign.VIOLENCE_FEAR -> "Şiddet / Korku"
+        com.example.falcontv.data.model.SmartSign.NEGATIVE_EXAMPLE -> "Olumsuz Örnek"
+        com.example.falcontv.data.model.SmartSign.SEXUAL_CONTENT -> "Cinsellik"
+    }
+}
+
+/**
+ * Ortak RTÜK Daire Çerçevesi (RtukSignCircle):
+ * Harici görsel dosyası kullanmadan Jetpack Compose Canvas vektör çizimleriyle
+ * gerçek Türk RTÜK Akıllı İşaretler dairesel sembolleri.
+ *
+ * - Boyut: Detay ekranında 28.dp, TV üst canlı önizlemede (TvCinematicHeroArea) 22.dp.
+ * - Görünüm: Siyah/yarı saydam (Color.Black.copy(alpha = 0.72f)) dairesel dolgu + 1.5.dp beyaz
+ *   (Color.White.copy(alpha = 0.92f)) dış halka (drawCircle(style = Stroke(...))). (18+ için ince kırmızımsı vurgu).
+ */
+@Composable
+fun RtukSignCircle(
+    sign: com.example.falcontv.data.model.SmartSign,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp
+) {
+    val turkishDesc = remember(sign) { getRtukTurkishDescription(sign) }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .semantics(mergeDescendants = true) {
+                contentDescription = turkishDesc
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val density = LocalDensity.current
+        val strokeWidthPx = with(density) { 1.5.dp.toPx() }
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = this.size.width
+            val h = this.size.height
+            val center = Offset(w / 2f, h / 2f)
+            val radius = (minOf(w, h) / 2f) - (strokeWidthPx / 2f)
+
+            // 1. Siyah/yarı saydam dairesel dolgu (Color.Black.copy(alpha = 0.72f))
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.72f),
+                radius = radius,
+                center = center
+            )
+
+            // 2. 1.5.dp dış halka (18+ için kırmızımsı dış halka vurgusu)
+            val ringColor = if (sign == com.example.falcontv.data.model.SmartSign.AGE_18) {
+                Color(0xFFFF3344).copy(alpha = 0.92f)
+            } else {
+                Color.White.copy(alpha = 0.92f)
+            }
+
+            drawCircle(
+                color = ringColor,
+                radius = radius,
+                center = center,
+                style = Stroke(width = strokeWidthPx)
+            )
+
+            // 3. İçerik Vektör Çizimleri (Daire içinde beyaz piktogramlar)
+            val r = radius - strokeWidthPx
+            val cx = center.x
+            val cy = center.y
+
+            when (sign) {
+                com.example.falcontv.data.model.SmartSign.GENERAL -> {
+                    // RTÜK Genel İzleyici piktogramı (yan yana 3 stilize insan/aile figürü, beyaz Canvas çizimi)
+                    // Sol Yetişkin Figürü
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.16f,
+                        center = Offset(cx - r * 0.44f, cy - r * 0.22f)
+                    )
+                    val leftBody = Path().apply {
+                        moveTo(cx - r * 0.44f, cy - r * 0.04f)
+                        cubicTo(
+                            cx - r * 0.44f, cy + r * 0.15f,
+                            cx - r * 0.64f, cy + r * 0.45f,
+                            cx - r * 0.64f, cy + r * 0.52f
+                        )
+                        lineTo(cx - r * 0.24f, cy + r * 0.52f)
+                        cubicTo(
+                            cx - r * 0.24f, cy + r * 0.45f,
+                            cx - r * 0.44f, cy + r * 0.15f,
+                            cx - r * 0.44f, cy - r * 0.04f
+                        )
+                        close()
+                    }
+                    drawPath(leftBody, color = Color.White)
+
+                    // Sağ Yetişkin Figürü
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.16f,
+                        center = Offset(cx + r * 0.44f, cy - r * 0.22f)
+                    )
+                    val rightBody = Path().apply {
+                        moveTo(cx + r * 0.44f, cy - r * 0.04f)
+                        cubicTo(
+                            cx + r * 0.44f, cy + r * 0.15f,
+                            cx + r * 0.24f, cy + r * 0.45f,
+                            cx + r * 0.24f, cy + r * 0.52f
+                        )
+                        lineTo(cx + r * 0.64f, cy + r * 0.52f)
+                        cubicTo(
+                            cx + r * 0.64f, cy + r * 0.45f,
+                            cx + r * 0.44f, cy + r * 0.15f,
+                            cx + r * 0.44f, cy - r * 0.04f
+                        )
+                        close()
+                    }
+                    drawPath(rightBody, color = Color.White)
+
+                    // Orta Çocuk Figürü
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.13f,
+                        center = Offset(cx, cy - r * 0.05f)
+                    )
+                    val childBody = Path().apply {
+                        moveTo(cx, cy + r * 0.10f)
+                        lineTo(cx - r * 0.18f, cy + r * 0.52f)
+                        lineTo(cx + r * 0.18f, cy + r * 0.52f)
+                        close()
+                    }
+                    drawPath(childBody, color = Color.White)
+                }
+
+                com.example.falcontv.data.model.SmartSign.VIOLENCE_FEAR -> {
+                    // Klasik RTÜK Şiddet / Korku sembolü (daire içinde stilize korkmuş/endişeli yüz veya uyarı piktogramı)
+                    val lineStrokeWidth = with(density) { 1.6.dp.toPx() }
+
+                    // Kaşlar (Endişeli açılı)
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(cx - r * 0.38f, cy - r * 0.26f),
+                        end = Offset(cx - r * 0.10f, cy - r * 0.14f),
+                        strokeWidth = lineStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(cx + r * 0.38f, cy - r * 0.26f),
+                        end = Offset(cx + r * 0.10f, cy - r * 0.14f),
+                        strokeWidth = lineStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+
+                    // Gözler (Açık büyük gözler)
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.13f,
+                        center = Offset(cx - r * 0.22f, cy - r * 0.02f)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.13f,
+                        center = Offset(cx + r * 0.22f, cy - r * 0.02f)
+                    )
+
+                    // Ağız (Korkmuş açık ağız)
+                    drawOval(
+                        color = Color.White,
+                        topLeft = Offset(cx - r * 0.15f, cy + r * 0.18f),
+                        size = Size(r * 0.30f, r * 0.30f)
+                    )
+
+                    // Dikenli / Zigzag saç konturu
+                    val hairPath = Path().apply {
+                        moveTo(cx - r * 0.35f, cy - r * 0.35f)
+                        lineTo(cx - r * 0.20f, cy - r * 0.56f)
+                        lineTo(cx - r * 0.08f, cy - r * 0.40f)
+                        lineTo(cx, cy - r * 0.60f)
+                        lineTo(cx + r * 0.08f, cy - r * 0.40f)
+                        lineTo(cx + r * 0.20f, cy - r * 0.56f)
+                        lineTo(cx + r * 0.35f, cy - r * 0.35f)
+                    }
+                    drawPath(hairPath, color = Color.White, style = Stroke(width = lineStrokeWidth, cap = StrokeCap.Round))
+                }
+
+                com.example.falcontv.data.model.SmartSign.NEGATIVE_EXAMPLE -> {
+                    // Klasik RTÜK Olumsuz Örnek sembolü (daire içinde çapraz çizgili/uyarı figürü)
+                    val figureStrokeWidth = with(density) { 1.8.dp.toPx() }
+                    val slashStrokeWidth = with(density) { 2.0.dp.toPx() }
+
+                    // Baş
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.15f,
+                        center = Offset(cx, cy - r * 0.32f)
+                    )
+
+                    // Gövde
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(cx, cy - r * 0.15f),
+                        end = Offset(cx, cy + r * 0.22f),
+                        strokeWidth = figureStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+
+                    // Kollar
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(cx - r * 0.32f, cy - r * 0.02f),
+                        end = Offset(cx + r * 0.32f, cy - r * 0.02f),
+                        strokeWidth = figureStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+
+                    // Bacaklar
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(cx, cy + r * 0.22f),
+                        end = Offset(cx - r * 0.24f, cy + r * 0.52f),
+                        strokeWidth = figureStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(cx, cy + r * 0.22f),
+                        end = Offset(cx + r * 0.24f, cy + r * 0.52f),
+                        strokeWidth = figureStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+
+                    // Çapraz Çizgi (Uyarı Slashi)
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(cx + r * 0.45f, cy - r * 0.45f),
+                        end = Offset(cx - r * 0.45f, cy + r * 0.45f),
+                        strokeWidth = slashStrokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                com.example.falcontv.data.model.SmartSign.SEXUAL_CONTENT -> {
+                    // Klasik RTÜK Cinsellik sembolü (daire içinde stilize çift/silüet piktogramı)
+                    // Sol figür
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.15f,
+                        center = Offset(cx - r * 0.24f, cy - r * 0.25f)
+                    )
+                    val leftTorso = Path().apply {
+                        moveTo(cx - r * 0.24f, cy - r * 0.08f)
+                        cubicTo(
+                            cx - r * 0.24f, cy + r * 0.15f,
+                            cx - r * 0.52f, cy + r * 0.45f,
+                            cx - r * 0.52f, cy + r * 0.52f
+                        )
+                        lineTo(cx - r * 0.04f, cy + r * 0.52f)
+                        cubicTo(
+                            cx - r * 0.04f, cy + r * 0.35f,
+                            cx - r * 0.15f, cy + r * 0.15f,
+                            cx - r * 0.24f, cy - r * 0.08f
+                        )
+                        close()
+                    }
+                    drawPath(leftTorso, color = Color.White)
+
+                    // Sağ figür (Eğilmiş duruş)
+                    drawCircle(
+                        color = Color.White,
+                        radius = r * 0.15f,
+                        center = Offset(cx + r * 0.24f, cy - r * 0.25f)
+                    )
+                    val rightTorso = Path().apply {
+                        moveTo(cx + r * 0.24f, cy - r * 0.08f)
+                        cubicTo(
+                            cx + r * 0.24f, cy + r * 0.15f,
+                            cx + r * 0.15f, cy + r * 0.35f,
+                            cx + r * 0.04f, cy + r * 0.52f
+                        )
+                        lineTo(cx + r * 0.52f, cy + r * 0.52f)
+                        cubicTo(
+                            cx + r * 0.52f, cy + r * 0.45f,
+                            cx + r * 0.24f, cy + r * 0.15f,
+                            cx + r * 0.24f, cy - r * 0.08f
+                        )
+                        close()
+                    }
+                    drawPath(rightTorso, color = Color.White)
+                }
+
+                else -> {
+                    // Yaş sınırları (7+, 13+, 16+, 18+) dairenin tam ortasında okunaklı beyaz sayı metni ile çizilir
+                }
+            }
+        }
+
+        // Yaş Sınırı Sembolleri (7+, 13+, 16+, 18+ için Dairenin tam ortasında kalın, okunaklı beyaz sayı + + işareti)
+        if (sign.isAge && sign != com.example.falcontv.data.model.SmartSign.GENERAL) {
+            val fontSizeSp = if (size <= 24.dp) 9.sp else 11.sp
+            Text(
+                text = sign.label,
+                color = Color.White,
+                fontSize = fontSizeSp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp,
+                maxLines = 1,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+/**
+ * RTÜK Akıllı İşaretler Satırı (SmartSignsRow):
+ * - showLabels = true (Detay Ekranı): Semboller 6.dp aralıkla dizilir, sağında tek satırda kompakt Türkçe özet metni görünür.
+ * - showLabels = false (TV Üst Önizleme): Yalnızca semboller (22.dp) gösterilir.
+ */
+@Composable
+fun SmartSignsRow(
     signs: List<com.example.falcontv.data.model.SmartSign>,
-    modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,
-    compact: Boolean = false
+    modifier: Modifier = Modifier,
+    showLabels: Boolean = true,
+    circleSize: Dp = if (showLabels) 28.dp else 22.dp
 ) {
     if (signs.isEmpty()) return
 
+    val fullDescription = remember(signs) {
+        signs.joinToString(", ") { getRtukTurkishDescription(it) }
+    }
+
     Row(
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = fullDescription
+        },
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        // 1. RTÜK Dairesel Semboller
         signs.forEach { sign ->
-            SmartSignBadge(sign = sign, compact = compact)
+            RtukSignCircle(
+                sign = sign,
+                size = circleSize
+            )
+        }
+
+        // 2. Tek satırda kompakt Türkçe özet metni (showLabels = true iken)
+        if (showLabels) {
+            val summaryText = remember(signs) {
+                signs.filter { 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_6 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_7 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_10 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_13 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_16 && 
+                    it != com.example.falcontv.data.model.SmartSign.AGE_18 
+                }.joinToString(" • ") { getRtukTurkishLabel(it) }
+            }
+            if (summaryText.isNotBlank()) {
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = summaryText,
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
+}
+
+/**
+ * Geriye dönük uyumluluk için SmartSignBadge.
+ */
+@Composable
+fun SmartSignBadge(
+    sign: com.example.falcontv.data.model.SmartSign,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    RtukSignCircle(
+        sign = sign,
+        modifier = modifier,
+        size = if (compact) 22.dp else 28.dp
+    )
+}
+
+/**
+ * Geriye dönük uyumluluk için SmartSignBadgesRow.
+ */
+@Composable
+fun SmartSignBadgesRow(
+    signs: List<com.example.falcontv.data.model.SmartSign>,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    SmartSignsRow(
+        signs = signs,
+        modifier = modifier,
+        showLabels = !compact,
+        circleSize = if (compact) 22.dp else 28.dp
+    )
 }
 
 

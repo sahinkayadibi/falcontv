@@ -647,10 +647,10 @@ fun HomeScreen(
                 isMyListView -> strings.searchInListPlaceholder
                 activeBottomTab == BottomNavTab.MOVIES -> "Film ara..."
                 activeBottomTab == BottomNavTab.SERIES -> "Dizi ara..."
-                activeBottomTab == BottomNavTab.LIVE_TV -> "Canlı TV kanalı ara..."
                 activeBottomTab == BottomNavTab.PLATFORMS -> {
                     selectedPlatform?.let { "${it.name} içinde ara..." } ?: "Platform ara..."
                 }
+                activeBottomTab == BottomNavTab.LIVE_TV -> "Canlı TV kanalı ara..."
                 activeBottomTab == BottomNavTab.SETTINGS -> "Ayarlarda ara..."
                 else -> strings.searchPlaceholder
             }
@@ -1168,6 +1168,27 @@ fun HomeScreen(
                             onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
+                        PlatformsTabContent(
+                            categories = viewModel.platformCategories,
+                            selectedCategory = selectedPlatformCategory,
+                            orderedPlatforms = orderedPlatforms,
+                            selectedPlatform = selectedPlatform,
+                            platformContentState = visiblePlatformContentState,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            onSelectCategory = { viewModel.selectPlatformCategory(it) },
+                            onMovePlatform = { fromId, toId -> viewModel.movePlatformById(fromId, toId) },
+                            onSelectPlatform = { viewModel.selectPlatform(it) },
+                            onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite,
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
+                        )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.LIVE_TV) {
                         LiveTvTabContent(
                             categories = liveTvCategories,
@@ -1196,27 +1217,6 @@ fun HomeScreen(
                             onCommitCategoryOrder = { viewModel.commitLiveTvCategoryOrder() },
                             onMoveChannel = { fromId, toId -> viewModel.moveLiveTvChannel(fromId, toId) },
                             onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) },
-                            contentEntryFocusRequester = activeContentFocusRequester,
-                            onItemFocused = { lastFocusedContentRequester = it },
-                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
-                            onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
-                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
-                        )
-                    } else if (!isMyListView && activeBottomTab == BottomNavTab.PLATFORMS) {
-                        PlatformsTabContent(
-                            categories = viewModel.platformCategories,
-                            selectedCategory = selectedPlatformCategory,
-                            orderedPlatforms = orderedPlatforms,
-                            selectedPlatform = selectedPlatform,
-                            platformContentState = visiblePlatformContentState,
-                            searchQuery = searchQuery,
-                            favoriteKeySet = favoriteKeySet,
-                            onSelectCategory = { viewModel.selectPlatformCategory(it) },
-                            onMovePlatform = { fromId, toId -> viewModel.movePlatformById(fromId, toId) },
-                            onSelectPlatform = { viewModel.selectPlatform(it) },
-                            onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
-                            onContentItemSelected = onContentItemSelected,
-                            onToggleFavorite = onToggleFavorite,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
@@ -2188,50 +2188,16 @@ fun FalconPosterCard(
                 isSquareIcon = contentItem.isPlatformLogoSquare
             )
             if (platformLogo != null) {
-                when {
-                    platformLogo.isCompactLogo -> {
-                        AsyncImage(
-                            model = platformLogo.model,
-                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                            contentScale = ContentScale.Fit,
-                            alignment = Alignment.TopStart,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(overlayPad)
-                                .sizeIn(
-                                    maxWidth = if (compact) 20.dp else 24.dp,
-                                    maxHeight = if (compact) 16.dp else 20.dp
-                                )
-                        )
-                    }
-                    platformLogo.isSquareIcon -> {
-                        AsyncImage(
-                            model = platformLogo.model,
-                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(overlayPad)
-                                .size(if (compact) 18.dp else 20.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                        )
-                    }
-                    else -> {
-                        AsyncImage(
-                            model = platformLogo.model,
-                            contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                            contentScale = ContentScale.Fit,
-                            alignment = Alignment.TopStart,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(overlayPad)
-                                .sizeIn(
-                                    maxWidth = if (compact) 36.dp else 42.dp,
-                                    maxHeight = if (compact) 15.dp else 18.dp
-                                )
-                        )
-                    }
-                }
+                AsyncImage(
+                    model = platformLogo.model,
+                    contentDescription = contentItem.providerName.ifBlank { "Platform" },
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.TopStart,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(overlayPad)
+                        .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
+                )
             }
 
             if (contentItem.rating.isNotBlank()) {
@@ -2619,8 +2585,8 @@ fun FalconBottomBar(
         Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
         Triple(BottomNavTab.MOVIES, strings.navMovies, Icons.Default.Movie),
         Triple(BottomNavTab.SERIES, strings.navSeries, Icons.Default.VideoLibrary),
-        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
         Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps),
+        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
         Triple(BottomNavTab.SETTINGS, strings.settings, Icons.Default.Settings)
     )
     Row(
@@ -2846,8 +2812,8 @@ fun FalconSideRail(
             FalconRailNavItemSpec(BottomNavTab.HOME, strings.home, Icons.Rounded.Home, Icons.Outlined.Home),
             FalconRailNavItemSpec(BottomNavTab.MOVIES, strings.navMovies, Icons.Rounded.Movie, Icons.Outlined.Movie),
             FalconRailNavItemSpec(BottomNavTab.SERIES, strings.navSeries, Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary),
-            FalconRailNavItemSpec(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Rounded.Tv, Icons.Outlined.Tv),
-            FalconRailNavItemSpec(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Rounded.Apps, Icons.Outlined.Apps)
+            FalconRailNavItemSpec(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Rounded.Apps, Icons.Outlined.Apps),
+            FalconRailNavItemSpec(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Rounded.Tv, Icons.Outlined.Tv)
         )
     }
     val isSettingsSelected = !isMyListView && activeBottomTab == BottomNavTab.SETTINGS

@@ -14,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +97,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -115,6 +123,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.falcontv.data.model.CastMember
+import com.example.falcontv.data.model.ContentCollection
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DownloadStatus
@@ -166,7 +175,11 @@ fun ContentDetailScreen(
     val focusManager = LocalFocusManager.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     val isHorizontalLayout = isTv || isLandscape
+    val coroutineScope = rememberCoroutineScope()
     val primaryPlayFocusRequester = remember { FocusRequester() }
+    val activeTabFocusRequester = remember { FocusRequester() }
+    val franchiseFocusRequester = remember { FocusRequester() }
+    val productionDetailsFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
@@ -207,13 +220,13 @@ fun ContentDetailScreen(
     val themeAccentColor = Color(0xFF8B5CF6)
 
     val sectionTabs = if (isSeries) {
-        listOf("Bölümler", "Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
+        listOf("Bölümler", "Detaylar", "Oyuncular", "Fragmanlar", "Benzerler")
     } else {
-        listOf("Oyuncular", "Fragmanlar", "Benzerler", "Detaylar")
+        listOf("Detaylar", "Oyuncular", "Fragmanlar", "Benzerler")
     }
 
     var activeTab by remember(detail.title) {
-        mutableStateOf(if (isSeries) "Bölümler" else "Oyuncular")
+        mutableStateOf(if (isSeries) "Bölümler" else "Detaylar")
     }
     val openTrailer: () -> Unit = {
         val id = youtubeId?.trim().orEmpty()
@@ -233,6 +246,143 @@ fun ContentDetailScreen(
 
     val displayCast = detail.cast
     val displaySimilarItems = detail.similarItems
+    val displayCollection = detail.collection?.takeIf { !isSeries && it.items.size > 1 }
+    val tabBarItemIndex = if (isHorizontalLayout) 1 else 3
+    val franchiseItemKey = displayCollection?.let { "franchise_collection_${it.id}" }
+    val franchiseItemIndex = tabBarItemIndex + 1
+    val productionDetailsItemIndex = if (displayCollection != null && activeTab == "Detaylar") {
+        tabBarItemIndex + 2
+    } else {
+        tabBarItemIndex + 1
+    }
+
+    val moveUpToActiveTab: () -> Boolean = {
+        val topPaddingPx = with(density) { 16.dp.toPx() }.toInt()
+        if (activeTabFocusRequester.safeRequestFocus()) {
+            val visibleTabBar = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.key == "section_tab_bar" }
+            if (visibleTabBar != null && visibleTabBar.offset < 0) {
+                coroutineScope.launch {
+                    listState.animateScrollToItem(
+                        index = visibleTabBar.index,
+                        scrollOffset = -topPaddingPx
+                    )
+                }
+            }
+            true
+        } else {
+            coroutineScope.launch {
+                listState.animateScrollToItem(
+                    index = tabBarItemIndex,
+                    scrollOffset = -topPaddingPx
+                )
+                repeat(6) { attempt ->
+                    delay(if (attempt == 0) 32L else 40L)
+                    if (activeTabFocusRequester.safeRequestFocus()) {
+                        return@launch
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    val moveUpToFranchiseCollection: () -> Boolean = {
+        val topPaddingPx = with(density) { 16.dp.toPx() }.toInt()
+        if (franchiseFocusRequester.safeRequestFocus()) {
+            val visibleFranchise = franchiseItemKey?.let { key ->
+                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+            }
+            if (visibleFranchise != null && visibleFranchise.offset < 0) {
+                coroutineScope.launch {
+                    listState.animateScrollToItem(
+                        index = visibleFranchise.index,
+                        scrollOffset = -topPaddingPx
+                    )
+                }
+            }
+            true
+        } else {
+            coroutineScope.launch {
+                listState.animateScrollToItem(
+                    index = franchiseItemIndex,
+                    scrollOffset = -topPaddingPx
+                )
+                repeat(6) { attempt ->
+                    delay(if (attempt == 0) 32L else 40L)
+                    if (franchiseFocusRequester.safeRequestFocus()) {
+                        return@launch
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    val moveDownToProductionDetails: () -> Boolean = {
+        val topPaddingPx = with(density) { 24.dp.toPx() }.toInt()
+        if (productionDetailsFocusRequester.safeRequestFocus()) {
+            val visibleDetails = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.key == "production_details_section" }
+            if (visibleDetails != null) {
+                val viewportEnd = listState.layoutInfo.viewportEndOffset
+                if (visibleDetails.offset + visibleDetails.size > viewportEnd) {
+                    coroutineScope.launch {
+                        listState.animateScrollToItem(
+                            index = visibleDetails.index,
+                            scrollOffset = -topPaddingPx
+                        )
+                    }
+                }
+            }
+            true
+        } else {
+            coroutineScope.launch {
+                val totalItems = listState.layoutInfo.totalItemsCount
+                val targetIndex = if (totalItems > 0) {
+                    productionDetailsItemIndex.coerceIn(0, totalItems - 1)
+                } else {
+                    productionDetailsItemIndex
+                }
+                listState.animateScrollToItem(
+                    index = targetIndex,
+                    scrollOffset = -topPaddingPx
+                )
+                repeat(6) { attempt ->
+                    delay(if (attempt == 0) 32L else 40L)
+                    if (productionDetailsFocusRequester.safeRequestFocus()) {
+                        return@launch
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    val moveDownFromDetaylarTab: () -> Boolean = {
+        if (displayCollection != null) {
+            if (franchiseFocusRequester.safeRequestFocus()) {
+                true
+            } else {
+                coroutineScope.launch {
+                    val topPaddingPx = with(density) { 16.dp.toPx() }.toInt()
+                    listState.animateScrollToItem(
+                        index = franchiseItemIndex,
+                        scrollOffset = -topPaddingPx
+                    )
+                    repeat(6) { attempt ->
+                        delay(if (attempt == 0) 32L else 40L)
+                        if (franchiseFocusRequester.safeRequestFocus()) {
+                            return@launch
+                        }
+                    }
+                }
+                true
+            }
+        } else {
+            moveDownToProductionDetails()
+        }
+    }
     val episodesBySeason = remember(detail.episodes) {
         val seasonPattern = Regex("""(?:s|sezon\s*)(\d+)""", RegexOption.IGNORE_CASE)
         detail.episodes.groupBy { episode ->
@@ -537,7 +687,7 @@ fun ContentDetailScreen(
                                     allSmartSigns.addAll(detail.contentWarnings)
                                     if (allSmartSigns.isNotEmpty()) {
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        SmartSignBadgesRow(signs = allSmartSigns, compact = true)
+                                        SmartSignsRow(signs = allSmartSigns, showLabels = true)
                                     }
                                 }
 
@@ -676,7 +826,7 @@ fun ContentDetailScreen(
                     }
                 }
                 
-                item {
+                item(key = "section_tab_bar") {
                     Column(modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp).focusGroup()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(24.dp)
@@ -686,8 +836,27 @@ fun ContentDetailScreen(
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .clickable { activeTab = tab }
+                                        .then(
+                                            if (isSelected) Modifier.focusRequester(activeTabFocusRequester)
+                                            else Modifier
+                                        )
+                                        .then(
+                                            if (isTv && activeTab == "Detaylar") {
+                                                Modifier.onPreviewKeyEvent { keyEvent ->
+                                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                                        keyEvent.key == Key.DirectionDown
+                                                    ) {
+                                                        moveDownFromDetaylarTab()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .tvFocusHighlight(shape = RoundedCornerShape(4.dp), scaleOnFocus = 1.05f)
+                                        .clickable { activeTab = tab }
                                         .padding(vertical = 8.dp, horizontal = 4.dp)
                                 ) {
                                     Text(
@@ -893,7 +1062,7 @@ fun ContentDetailScreen(
                             val smartSigns = detail.getSmartSigns()
                             if (smartSigns.isNotEmpty()) {
                                 item(key = "smart_signs") {
-                                    SmartSignBadgesRow(signs = smartSigns)
+                                    SmartSignsRow(signs = smartSigns, showLabels = true)
                                 }
                             } else if (detail.ageRating.isNotBlank()) {
                                 item(key = "age_rating") {
@@ -1350,7 +1519,7 @@ fun ContentDetailScreen(
             }
 
             // 4. NUVIO-ONE STYLE INTERACTIVE SECTION TAB BAR
-            item {
+            item(key = "section_tab_bar") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1367,12 +1536,16 @@ fun ContentDetailScreen(
                             color = if (isSelected) Color(0xFF8B5CF6) else ambientButtonColor,
                             border = if (isSelected) null else BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier
+                                .then(
+                                    if (isSelected) Modifier.focusRequester(activeTabFocusRequester)
+                                    else Modifier
+                                )
                                 .focusProperties {
                                     if (isFirst) left = FocusRequester.Cancel
                                     if (isLast) right = FocusRequester.Cancel
                                 }
                                 .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
-                                .clickable { openTrailer() }
+                                .clickable { activeTab = tab }
                         ) {
                             Text(
                                 text = tab,
@@ -1992,6 +2165,24 @@ fun ContentDetailScreen(
                 }
             }
 
+            // 7.5 SERİ / EVREN KOLEKSİYONU (FRANCHISE COLLECTION STRIP)
+            if (displayCollection != null && (activeTab == "Detaylar" || activeTab == "Benzerler")) {
+                item(key = "franchise_collection_${displayCollection.id}") {
+                    FranchiseCollectionSection(
+                        collection = displayCollection,
+                        currentMovieTitle = detail.title,
+                        isTv = isTv,
+                        accentColor = themeAccentColor,
+                        cardColor = ambientCardColor,
+                        borderColor = ambientBorderColor,
+                        sectionFocusRequester = franchiseFocusRequester,
+                        onMoveUp = if (isTv) moveUpToActiveTab else null,
+                        onMoveDown = if (isTv && activeTab == "Detaylar") moveDownToProductionDetails else null,
+                        onSelectMovie = { movie -> onSelectSimilarContent?.invoke(movie) }
+                    )
+                }
+            }
+
             // 8. DAHA FAZLA BENZER İÇERİK (MORE LIKE THIS SECTION)
             if (activeTab == "Benzerler" || (isSeries && activeTab == "Bölümler")) {
                 item {
@@ -2099,7 +2290,31 @@ fun ContentDetailScreen(
 
             // 9. DİZİ / FİLM DETAYLARI TABLOSU (META DETAILS TABLE)
             if (activeTab == "Detaylar" || (isSeries && activeTab == "Bölümler")) {
-                item {
+                item(key = "production_details_section") {
+                    val detailRows = remember(detail) {
+                        listOf(
+                            "Yayın Durumu" to detail.status,
+                            "Yayın Yılı" to detail.year,
+                            "Süre" to detail.duration,
+                            "Yönetmen" to detail.director,
+                            "Menşe Ülke" to detail.country,
+                            "Platform" to "Falcon TV VIP"
+                        )
+                    }
+                    val moveUpFromProductionDetails: (() -> Boolean)? = if (isTv && activeTab == "Detaylar") {
+                        {
+                            if (displayCollection != null) {
+                                moveUpToFranchiseCollection()
+                            } else {
+                                moveUpToActiveTab()
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    val scrollStepPx = with(density) { 96.dp.toPx() }
+                    val topOffsetPx = with(density) { 24.dp.toPx() }.toInt()
+
                     Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp)) {
                         Text(
                             text = "Yapım Detayları",
@@ -2115,18 +2330,63 @@ fun ContentDetailScreen(
                             border = BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                                DetailTableRow(label = "Yayın Durumu", value = detail.status)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Yayın Yılı", value = detail.year)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Süre", value = detail.duration)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Yönetmen", value = detail.director)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Menşe Ülke", value = detail.country)
-                                HorizontalDivider(color = ambientBorderColor.copy(alpha = 0.45f))
-                                DetailTableRow(label = "Platform", value = "Falcon TV VIP")
+                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                detailRows.forEachIndexed { rowIndex, (label, value) ->
+                                    val isFirstRow = rowIndex == 0
+                                    val isLastRow = rowIndex == detailRows.lastIndex
+                                    DetailTableRow(
+                                        label = label,
+                                        value = value,
+                                        isTv = isTv,
+                                        accentColor = themeAccentColor,
+                                        rowFocusRequester = if (isFirstRow) productionDetailsFocusRequester else null,
+                                        isLastRow = isLastRow,
+                                        onFocused = if (isTv) {
+                                            {
+                                                val visibleDetails = listState.layoutInfo.visibleItemsInfo
+                                                    .firstOrNull { it.key == "production_details_section" }
+                                                if (isFirstRow && visibleDetails != null) {
+                                                    val viewportEnd = listState.layoutInfo.viewportEndOffset
+                                                    if (visibleDetails.offset < 0 ||
+                                                        visibleDetails.offset + visibleDetails.size > viewportEnd
+                                                    ) {
+                                                        coroutineScope.launch {
+                                                            listState.animateScrollToItem(
+                                                                index = visibleDetails.index,
+                                                                scrollOffset = -topOffsetPx
+                                                            )
+                                                        }
+                                                    }
+                                                } else if (isLastRow && listState.canScrollForward) {
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollBy(scrollStepPx)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onMoveUp = if (isFirstRow) moveUpFromProductionDetails else null,
+                                        onMoveDownAtEnd = if (isTv && isLastRow) {
+                                            {
+                                                if (listState.canScrollForward) {
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollBy(scrollStepPx)
+                                                    }
+                                                }
+                                                true
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                    if (!isLastRow) {
+                                        HorizontalDivider(
+                                            color = ambientBorderColor.copy(alpha = 0.45f),
+                                            modifier = Modifier.padding(horizontal = 8.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -2609,15 +2869,90 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-fun DetailTableRow(label: String, value: String) {
+fun DetailTableRow(
+    label: String,
+    value: String,
+    isTv: Boolean = false,
+    accentColor: Color = Color(0xFF8B5CF6),
+    rowFocusRequester: FocusRequester? = null,
+    isLastRow: Boolean = false,
+    onFocused: (() -> Unit)? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    onMoveDownAtEnd: (() -> Boolean)? = null
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val rowShape = RoundedCornerShape(10.dp)
+    val focusedBg by animateColorAsState(
+        targetValue = if (isTv && isFocused) accentColor.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "detail_table_row_bg"
+    )
+    val focusedBorder by animateColorAsState(
+        targetValue = if (isTv && isFocused) accentColor.copy(alpha = 0.85f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "detail_table_row_border"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+            .then(if (isTv && rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
+            .then(
+                if (isTv) {
+                    Modifier
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (keyEvent.key) {
+                                Key.DirectionUp -> onMoveUp?.invoke() ?: false
+                                Key.DirectionDown -> onMoveDownAtEnd?.invoke() ?: false
+                                else -> false
+                            }
+                        }
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = FocusRequester.Cancel
+                            if (isLastRow) {
+                                down = FocusRequester.Cancel
+                            }
+                        }
+                        .onFocusChanged { state ->
+                            isFocused = state.isFocused
+                            if (state.isFocused) {
+                                onFocused?.invoke()
+                            }
+                        }
+                        .clip(rowShape)
+                        .background(focusedBg, rowShape)
+                        .then(
+                            if (isFocused) {
+                                Modifier.border(BorderStroke(1.5.dp, focusedBorder), rowShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .focusable()
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = Color(0xFFB0B0B0), fontSize = 14.sp)
-        Text(value, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+        Text(
+            text = label,
+            color = if (isTv && isFocused) Color(0xFFDDD6FE) else Color(0xFFB0B0B0),
+            fontSize = 14.sp,
+            modifier = Modifier.padding(end = 16.dp)
+        )
+        Text(
+            text = value.ifBlank { "-" },
+            color = Color.White,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f, fill = false)
+        )
     }
 }
 
@@ -3107,4 +3442,336 @@ private fun rememberPaletteDominantDarkColor(
     )
     return animatedColor
 }
+
+private fun formatCollectionSectionTitle(rawName: String): String {
+    val cleaned = rawName.trim()
+    if (cleaned.isBlank()) return "Seri Filmleri"
+    if (cleaned.endsWith("Serisi", ignoreCase = true)) {
+        return cleaned
+    }
+    val stripped = cleaned
+        .replace(Regex("""\s+(?:Koleksiyonu|Collection|Film\s+Serisi)$""", RegexOption.IGNORE_CASE), "")
+        .trim()
+        .ifBlank { cleaned }
+    return "$stripped Serisi"
+}
+
+private fun extractTmdbMovieIdFromItem(detailUrl: String, id: String): Int {
+    val fromUrl = Regex("""tmdb://movie/(\d+)""", RegexOption.IGNORE_CASE)
+        .find(detailUrl)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toIntOrNull()
+    if (fromUrl != null && fromUrl > 0) return fromUrl
+    val fromId = Regex("""tmdb_movie_(\d+)""", RegexOption.IGNORE_CASE)
+        .find(id)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toIntOrNull()
+    return fromId ?: 0
+}
+
+private fun isCollectionItemCurrent(
+    item: ContentItem,
+    currentMovieTmdbId: Int,
+    currentMovieTitle: String
+): Boolean {
+    if (currentMovieTmdbId > 0) {
+        val itemTmdbId = extractTmdbMovieIdFromItem(item.detailUrl, item.id)
+        if (itemTmdbId > 0) {
+            return itemTmdbId == currentMovieTmdbId
+        }
+    }
+    val normalizedCurrent = currentMovieTitle
+        .replace(Regex("""\s*\(\s*(?:19|20)\d{2}\s*\)\s*$"""), "")
+        .trim()
+    val normalizedItem = item.title
+        .replace(Regex("""\s*\(\s*(?:19|20)\d{2}\s*\)\s*$"""), "")
+        .trim()
+    return normalizedCurrent.isNotBlank() && normalizedCurrent.equals(normalizedItem, ignoreCase = true)
+}
+
+@Composable
+private fun FranchiseCollectionSection(
+    collection: ContentCollection,
+    currentMovieTitle: String,
+    isTv: Boolean,
+    accentColor: Color,
+    cardColor: Color,
+    borderColor: Color,
+    sectionFocusRequester: FocusRequester? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    onMoveDown: (() -> Boolean)? = null,
+    onSelectMovie: (ContentItem) -> Unit
+) {
+    val sectionTitle = remember(collection.name) {
+        formatCollectionSectionTitle(collection.name)
+    }
+    val currentIndex = remember(collection.items, collection.currentMovieTmdbId, currentMovieTitle) {
+        collection.items.indexOfFirst { item ->
+            isCollectionItemCurrent(
+                item = item,
+                currentMovieTmdbId = collection.currentMovieTmdbId,
+                currentMovieTitle = currentMovieTitle
+            )
+        }
+    }
+    val rowState = rememberLazyListState()
+    var lastFocusedIndex by remember(collection.id) {
+        mutableIntStateOf(currentIndex.takeIf { it >= 0 } ?: 0)
+    }
+    val focusTargetIndex by remember(collection.id, collection.items.size) {
+        derivedStateOf {
+            val maxIdx = collection.items.lastIndex.coerceAtLeast(0)
+            val clamped = lastFocusedIndex.coerceIn(0, maxIdx)
+            val visibleItems = rowState.layoutInfo.visibleItemsInfo
+            when {
+                visibleItems.isEmpty() -> clamped
+                visibleItems.any { it.index == clamped } -> clamped
+                else -> visibleItems.first().index.coerceIn(0, maxIdx)
+            }
+        }
+    }
+
+    LaunchedEffect(collection.id, currentIndex) {
+        lastFocusedIndex = currentIndex.takeIf { it >= 0 } ?: 0
+        if (currentIndex > 1) {
+            runCatching { rowState.scrollToItem((currentIndex - 1).coerceAtLeast(0)) }
+        } else {
+            runCatching { rowState.scrollToItem(0) }
+        }
+    }
+
+    val cardWidth = if (isTv) 152.dp else 140.dp
+
+    Column(modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = sectionTitle,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = accentColor.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = "${collection.items.size} Film",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFDDD6FE),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            itemsIndexed(
+                collection.items,
+                key = { _, item -> item.id.ifBlank { item.detailUrl.ifBlank { item.title } } }
+            ) { index, movie ->
+                val isCurrentMovie = index == currentIndex
+                val isFirst = index == 0
+                val isLast = index == collection.items.lastIndex
+
+                Card(
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .then(
+                            if (sectionFocusRequester != null && index == focusTargetIndex) {
+                                Modifier.focusRequester(sectionFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(
+                            if (isTv && (onMoveUp != null || onMoveDown != null)) {
+                                Modifier.onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (keyEvent.key) {
+                                        Key.DirectionUp -> onMoveUp?.invoke() ?: false
+                                        Key.DirectionDown -> onMoveDown?.invoke() ?: false
+                                        else -> false
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                lastFocusedIndex = index
+                            }
+                        }
+                        .focusProperties {
+                            if (isFirst) left = FocusRequester.Cancel
+                            if (isLast) right = FocusRequester.Cancel
+                        }
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(14.dp),
+                            borderColor = accentColor,
+                            borderWidth = 2.5.dp,
+                            scaleOnFocus = 1.05f,
+                            glowColor = accentColor
+                        )
+                        .clickable {
+                            if (!isCurrentMovie) {
+                                onSelectMovie(movie)
+                            }
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isCurrentMovie) accentColor.copy(alpha = 0.16f) else cardColor
+                    ),
+                    border = if (isCurrentMovie) {
+                        BorderStroke(1.75.dp, accentColor.copy(alpha = 0.85f))
+                    } else {
+                        BorderStroke(1.dp, borderColor)
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(2f / 3f)
+                                .background(cardColor)
+                        ) {
+                            if (movie.posterUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = movie.posterUrl,
+                                    contentDescription = movie.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Movie,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                            }
+
+                            if (movie.rating.isNotBlank()) {
+                                PosterRatingBadge(
+                                    rating = movie.rating,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(6.dp)
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isCurrentMovie) {
+                                    accentColor.copy(alpha = 0.92f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.68f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    Color.White.copy(alpha = if (isCurrentMovie) 0.4f else 0.18f)
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = "#${index + 1}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+
+                            if (isCurrentMovie) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0.0f to Color.Transparent,
+                                                1.0f to Color.Black.copy(alpha = 0.85f)
+                                            )
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = accentColor,
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Visibility,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = "Şu an bakılan",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = movie.title,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (isCurrentMovie) Color(0xFFEDE9FE) else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = movie.year.ifBlank { "Yakında" },
+                                fontSize = 11.sp,
+                                color = if (isCurrentMovie) Color(0xFFC4B5FD) else Color.Gray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 

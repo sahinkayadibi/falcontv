@@ -10,10 +10,12 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.LayoutInflater
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -81,6 +83,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -101,7 +104,9 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
@@ -113,6 +118,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material3.Button
@@ -131,6 +137,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -246,18 +254,22 @@ import com.example.falcontv.data.cast.SystemCastFallback
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.DiscoveryCatalogs
+import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SmartSign
 import com.example.falcontv.data.model.StreamSourceOption
+import com.example.falcontv.data.model.SubtitleBackgroundStyle
 import com.example.falcontv.data.model.SubtitleEdgeStyle
 import com.example.falcontv.data.model.SubtitleFontFamily
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitlePosition
+import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.SubtitleTrack
 import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
+import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.scraper.ResilientDns
 import com.example.falcontv.data.scraper.StreamPlaybackUtils
 import com.example.falcontv.data.subtitle.ExternalSubtitleResult
@@ -274,6 +286,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -284,6 +297,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import android.graphics.Color as AndroidColor
 import androidx.media3.common.MediaItem as ExoMediaItem
@@ -345,7 +359,7 @@ internal object PlayerNetworkPool {
 }
 
 private enum class PlayerSettingsModal {
-    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, SUBTITLE_HEIGHT, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO, CAST
+    NONE, SOURCE, AUDIO_LANGUAGE, SUBTITLE, SUBTITLE_STYLE, SUBTITLE_HEIGHT, EXTERNAL_SUBTITLE, QUALITY, SPEED, MAIN_SETTINGS, ASPECT_RATIO, CAST
 }
 
 private enum class PauseAmbientStage { NONE, LOGO, POSTER }
@@ -728,10 +742,16 @@ fun VideoPlayerScreen(
     playbackSettings: PlaybackSettings = PlaybackSettings(),
     onAspectRatioChanged: (VideoAspectRatio) -> Unit = {},
     onSubtitlePositionChanged: (SubtitlePosition) -> Unit = {},
+    onDialogueBoostChanged: (Boolean) -> Unit = {},
+    onSubtitleStyleChanged: (textSizeScale: Float, textColorHex: Long, backgroundStyle: SubtitleBackgroundStyle) -> Unit = { _, _, _ -> },
     appOrientationMode: AppOrientationMode = AppOrientationMode.AUTO,
     isSeries: Boolean = false,
     hasPreviousEpisode: Boolean = false,
     hasNextEpisode: Boolean = false,
+    seriesEpisodes: List<Episode> = emptyList(),
+    currentEpisodeUrl: String = "",
+    nextEpisode: Episode? = null,
+    onSelectEpisode: (Episode) -> Unit = {},
     pausedContentInfo: PlayerPausedContentInfo? = null,
     contentLogoUrl: String? = null,
     isLiveTv: Boolean = false,
@@ -799,8 +819,11 @@ fun VideoPlayerScreen(
     val latestOnBuildCastPayload by rememberUpdatedState(onBuildCastPayload)
     val latestOnAspectRatioChanged by rememberUpdatedState(onAspectRatioChanged)
     val latestOnSubtitlePositionChanged by rememberUpdatedState(onSubtitlePositionChanged)
+    val latestOnDialogueBoostChanged by rememberUpdatedState(onDialogueBoostChanged)
+    val latestOnSubtitleStyleChanged by rememberUpdatedState(onSubtitleStyleChanged)
     val latestOnPlayPreviousEpisode by rememberUpdatedState(onPlayPreviousEpisode)
     val latestOnPlayNextEpisode by rememberUpdatedState(onPlayNextEpisode)
+    val latestOnSelectEpisode by rememberUpdatedState(onSelectEpisode)
     val latestOnSelectLiveTvChannel by rememberUpdatedState(onSelectLiveTvChannel)
     val latestOnPlayPreviousLiveChannel by rememberUpdatedState(onPlayPreviousLiveChannel)
     val latestOnPlayNextLiveChannel by rememberUpdatedState(onPlayNextLiveChannel)
@@ -812,7 +835,7 @@ fun VideoPlayerScreen(
     val latestOnQualityUpgradeRollback by rememberUpdatedState(onQualityUpgradeRollback)
     val latestOnQualityUpgradePromptDismissed by rememberUpdatedState(onQualityUpgradePromptDismissed)
     val latestPlaybackSettings by rememberUpdatedState(playbackSettings)
-    val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode)
+    val latestHasNextEpisode by rememberUpdatedState(hasNextEpisode || nextEpisode != null)
     val latestAppOrientationMode by rememberUpdatedState(appOrientationMode)
     val latestMediaItem by rememberUpdatedState(mediaItem)
     val latestOnSwitchSource by rememberUpdatedState(onSwitchSource)
@@ -851,6 +874,52 @@ fun VideoPlayerScreen(
     var backgroundRestoreTrigger by remember { mutableIntStateOf(0) }
     var savedBackgroundPositionMs by remember(mediaItem.id) { mutableLongStateOf(mediaItem.startPositionMs) }
     var wasPlayingBeforeBackground by remember { mutableStateOf(true) }
+
+    var isEpisodeDrawerOpen by remember { mutableStateOf(false) }
+    var isAutoNextDismissedForEpisode by remember(mediaItem.id, currentEpisodeUrl) { mutableStateOf(false) }
+    var autoNextCountdownSeconds by remember(mediaItem.id, currentEpisodeUrl) { mutableIntStateOf(10) }
+    var isAutoNextCardFocused by remember { mutableStateOf(false) }
+    val autoNextWatchNowFocusRequester = remember { FocusRequester() }
+
+    var isXRayPanelOpen by remember { mutableStateOf(false) }
+    var xrayCastList by remember(mediaItem.id) { mutableStateOf<List<com.example.falcontv.data.tmdb.TmdbCastMember>>(emptyList()) }
+    var isXrayLoading by remember(mediaItem.id) { mutableStateOf(false) }
+    var expandedActorId by remember { mutableIntStateOf(-1) }
+    var expandedActorDetail by remember { mutableStateOf<com.example.falcontv.data.tmdb.TmdbPersonDetailResponse?>(null) }
+    var isActorDetailLoading by remember { mutableStateOf(false) }
+
+    val playerTmdbClient = remember { com.example.falcontv.data.tmdb.TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
+
+    LaunchedEffect(isXRayPanelOpen, mediaItem.title) {
+        if (isXRayPanelOpen && xrayCastList.isEmpty()) {
+            isXrayLoading = true
+            val cleanTitle = mediaItem.title
+                .substringBefore(" - ")
+                .replace(Regex("(?i)S\\d+E\\d+.*"), "")
+                .trim()
+            val searchRes = playerTmdbClient.searchMulti(cleanTitle).getOrNull()
+            val topResult = searchRes?.firstOrNull()
+            if (topResult != null) {
+                val cast = if (topResult.mediaType == "tv") {
+                    playerTmdbClient.getTvDetails(topResult.id).getOrNull()?.credits?.cast
+                } else {
+                    playerTmdbClient.getMovieDetails(topResult.id).getOrNull()?.credits?.cast
+                }
+                xrayCastList = cast.orEmpty()
+            }
+            isXrayLoading = false
+        }
+    }
+
+    LaunchedEffect(expandedActorId) {
+        if (expandedActorId > 0) {
+            isActorDetailLoading = true
+            expandedActorDetail = playerTmdbClient.getPersonDetail(expandedActorId).getOrNull()
+            isActorDetailLoading = false
+        } else {
+            expandedActorDetail = null
+        }
+    }
 
     // Loading / Switching Source Indicator State
     val isInitialOrSwitchLoading = errorMessage == null && (
@@ -896,7 +965,7 @@ fun VideoPlayerScreen(
     val isFillLoadingVisible = showFillLoadingOverlay && errorMessage == null
 
     // TV & D-Pad Focus Requesters + auto-hide interaction counter
-    val rootPlayerFocusRequester = remember { FocusRequester() }
+    val playerRootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
     val settingsIconFocusRequester = remember { FocusRequester() }
      
@@ -907,6 +976,8 @@ fun VideoPlayerScreen(
     var requestLiveChannelListFocusOnOpen by remember { mutableStateOf(false) }
     val seekBarFocusRequester = remember { FocusRequester() }
     var requestSeekBarFocusOnOpen by remember { mutableStateOf(false) }
+    var seekBarFocusRequestedAtMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
+    var isSeekBarFocused by remember { mutableStateOf(false) }
     val liveChannelListState = rememberLazyListState()
     var liveChannelDrawerBounds by remember { mutableStateOf<Rect?>(null) }
     val showLiveChannelDrawer = isLiveTv && liveTvChannels.isNotEmpty()
@@ -980,7 +1051,10 @@ fun VideoPlayerScreen(
     
      
     var currentAspectRatio by remember(playbackSettings.aspectRatio) { mutableStateOf(playbackSettings.aspectRatio) }
-
+    var livePlaybackSettings by remember(playbackSettings) {
+        mutableStateOf(playbackSettings.normalized())
+    }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     fun applyAndPersistAspectRatio(nextRatio: VideoAspectRatio) {
         currentAspectRatio = nextRatio
@@ -989,13 +1063,77 @@ fun VideoPlayerScreen(
         latestOnAspectRatioChanged(nextRatio)
     }
 
+    fun applyAndPersistLiveSubtitleStyle(
+        textSizeScale: Float = livePlaybackSettings.subtitleTextSizeScale,
+        textColorHex: Long = livePlaybackSettings.subtitleTextColorHex,
+        backgroundStyle: SubtitleBackgroundStyle = livePlaybackSettings.subtitleBackgroundStyle
+    ) {
+        val updated = livePlaybackSettings.copy(
+            subtitleTextSizeScale = textSizeScale.coerceIn(
+                SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE,
+                SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE
+            ),
+            subtitleTextColorHex = textColorHex,
+            subtitleBackgroundStyle = backgroundStyle
+        ).normalized()
+        livePlaybackSettings = updated
+        applySubtitleStyleToView(playerViewRef?.subtitleView, updated)
+        latestOnSubtitleStyleChanged(
+            updated.subtitleTextSizeScale,
+            updated.subtitleTextColorHex,
+            updated.subtitleBackgroundStyle
+        )
+    }
+
+    // 1. Diyalog Güçlendirme (Dialogue Boost) state & AudioEffect controller
+    val dialogueBoostController = remember { DialogueBoostController() }
+    var isDialogueBoostEnabled by remember(playbackSettings.dialogueBoostEnabled) {
+        mutableStateOf(playbackSettings.dialogueBoostEnabled)
+    }
+    var activeAudioSessionId by remember { mutableIntStateOf(C.AUDIO_SESSION_ID_UNSET) }
+
+    fun toggleDialogueBoost() {
+        val next = !isDialogueBoostEnabled
+        isDialogueBoostEnabled = next
+        latestOnDialogueBoostChanged(next)
+        controlsInteractionNonce++
+        uiToastMessage = if (next) "Diyalog Güçlendirme: Açık" else "Diyalog Güçlendirme: Kapalı"
+        uiToastNonce++
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            dialogueBoostController.release()
+        }
+    }
+
     var isAutoQuality by remember(playbackSettings.videoQuality) {
         mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
     }
     var hasManualQualityOverride by remember(mediaItem.id) { mutableStateOf(false) }
     var areSubtitlesOff by remember { mutableStateOf(false) }
     var pendingAutoSelectSubtitleLabel by remember(mediaItem.id) { mutableStateOf<String?>(null) }
+    // 3. "Ne Dedi?" (Akıllı Geri Sarma) geçici altyazı durumu
+    var smartRewindTempSubtitleActive by remember(mediaItem.id) { mutableStateOf(false) }
+    var smartRewindResetNonce by remember(mediaItem.id) { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    // 4. Basılı tutarak geçici 2x hız durumu (mobil uzun basma & MediaFastForward)
+    var isHold2xSpeedActive by remember(mediaItem.id) { mutableStateOf(false) }
+    var speedBeforeHold2x by remember(mediaItem.id) { mutableFloatStateOf(1.0f) }
+    var hold2xKeyJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
+    var pendingHold2xKey by remember(mediaItem.id) { mutableStateOf<Key?>(null) }
+
+    // 5. D-Pad Sağ/Sol akıcı sarma & kademeli hızlanan sürekli sarma durumu
+    var scrubPositionMs by remember(mediaItem.id) { mutableStateOf<Long?>(null) }
+    var isContinuousScrubbing by remember(mediaItem.id) { mutableStateOf(false) }
+    var continuousScrubDirection by remember(mediaItem.id) { mutableIntStateOf(0) }
+    var continuousScrubSpeedMultiplier by remember(mediaItem.id) { mutableIntStateOf(2) }
+    var activeDpadScrubKeyCode by remember(mediaItem.id) { mutableStateOf<Int?>(null) }
+    var dpadKeyDownAtMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
+    var dpadHoldDetectorJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
+    var continuousScrubJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
+    var debouncedSeekJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
+    var pendingTapDeltaMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
     var didAutoTriggerNext by remember(mediaItem.id) { mutableStateOf(false) }
 
     // Smart Signs (Akıllı İşaretler) initial overlay state (shown for ~5s on initial play)
@@ -1009,7 +1147,7 @@ fun VideoPlayerScreen(
         if (!hasShownSmartSignsForMediaKey && hasReachedReady && isPlaying && currentSmartSigns.isNotEmpty()) {
             hasShownSmartSignsForMediaKey = true
             showSmartSignsOverlay = true
-            delay(5000L)
+            delay(7000L)
             showSmartSignsOverlay = false
         }
     }
@@ -1123,7 +1261,11 @@ fun VideoPlayerScreen(
                     if (dur > 0L) {
                         latestOnProgressUpdate(dur, dur)
                     }
-                    if (!didAutoTriggerNext && latestPlaybackSettings.autoPlayNextEpisode && latestHasNextEpisode) {
+                    if (!didAutoTriggerNext &&
+                        !isAutoNextDismissedForEpisode &&
+                        latestPlaybackSettings.autoPlayNextEpisode &&
+                        latestHasNextEpisode
+                    ) {
                         didAutoTriggerNext = true
                         latestOnPlayNextEpisode()
                     }
@@ -1326,6 +1468,10 @@ fun VideoPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                activeAudioSessionId = audioSessionId
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1852,6 +1998,41 @@ fun VideoPlayerScreen(
         }
     }
 
+    // Bind Dialogue Boost Equalizer/LoudnessEnhancer to ExoPlayer's audioSessionId
+    LaunchedEffect(activeExoPlayer, activeAudioSessionId, isDialogueBoostEnabled) {
+        val player = activeExoPlayer
+        if (player == null) {
+            dialogueBoostController.release()
+            return@LaunchedEffect
+        }
+        val resolvedSessionId = if (activeAudioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+            activeAudioSessionId
+        } else {
+            player.audioSessionId
+        }
+        if (resolvedSessionId != C.AUDIO_SESSION_ID_UNSET && resolvedSessionId != activeAudioSessionId) {
+            activeAudioSessionId = resolvedSessionId
+        }
+        dialogueBoostController.apply(resolvedSessionId, isDialogueBoostEnabled)
+    }
+
+    // "Ne Dedi?" 15 saniye sonra geçici altyazıyı otomatik kapat
+    LaunchedEffect(smartRewindTempSubtitleActive, smartRewindResetNonce, mediaItem.id) {
+        if (!smartRewindTempSubtitleActive) return@LaunchedEffect
+        delay(15_000L)
+        if (smartRewindTempSubtitleActive) {
+            smartRewindTempSubtitleActive = false
+            areSubtitlesOff = true
+            activeExoPlayer?.let { p ->
+                p.trackSelectionParameters = p.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .build()
+            }
+        }
+    }
+
     // Apply saved PlaybackSettings.videoQuality live if user hasn't manually locked a track in-player
     LaunchedEffect(playbackSettings.videoQuality, activeExoPlayer) {
         val p = activeExoPlayer ?: return@LaunchedEffect
@@ -2035,7 +2216,7 @@ fun VideoPlayerScreen(
                 if (areControlsVisible) {
                     playPauseFocusRequester.safeRequestFocus()
                 } else {
-                    focusManager.clearFocus()
+                    runCatching { playerRootFocusRequester.requestFocus() }
                 }
             }
             latestOnQualityUpgradePromptDismissed()
@@ -2137,19 +2318,26 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list)
+    // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list, scrubbing, or episode drawer open)
+    val isScrubbingActive = isContinuousScrubbing || scrubPositionMs != null
     LaunchedEffect(
         areControlsVisible,
         isPlaying,
         activeModal,
+        isEpisodeDrawerOpen,
+        isXRayPanelOpen,
         controlsInteractionNonce,
         isChannelListScrolling,
-        showLiveChannelDrawer
+        showLiveChannelDrawer,
+        isScrubbingActive
     ) {
         if (areControlsVisible &&
             isPlaying &&
             activeModal == PlayerSettingsModal.NONE &&
-            !isChannelListScrolling
+            !isEpisodeDrawerOpen &&
+            !isXRayPanelOpen &&
+            !isChannelListScrolling &&
+            !isScrubbingActive
         ) {
             val hideDelayMs = when {
                 showLiveChannelDrawer -> 6_500L
@@ -2201,14 +2389,20 @@ fun VideoPlayerScreen(
         isPlaying,
         isFillLoadingVisible,
         activeModal,
+        isEpisodeDrawerOpen,
+        isXRayPanelOpen,
         errorMessage,
-        controlsInteractionNonce
+        controlsInteractionNonce,
+        isScrubbingActive
     ) {
         ambientStage = PauseAmbientStage.NONE
         val canTriggerAmbient = !isPlaying &&
             !isFillLoadingVisible &&
             activeModal == PlayerSettingsModal.NONE &&
-            errorMessage == null
+            !isEpisodeDrawerOpen &&
+            !isXRayPanelOpen &&
+            errorMessage == null &&
+            !isScrubbingActive
 
         if (canTriggerAmbient) {
             delay(10_000L)
@@ -2302,6 +2496,8 @@ fun VideoPlayerScreen(
                     latestOnProgressUpdate(pos, dur)
                 }
                 listener?.let { runCatching { player.removeListener(it) } }
+                dialogueBoostController.release()
+                activeAudioSessionId = C.AUDIO_SESSION_ID_UNSET
                 runCatching { player.release() }
             }
             activeListener = null
@@ -2364,12 +2560,36 @@ fun VideoPlayerScreen(
         }
     }
 
+    var consumeNextBackKeyUpForXRay by remember { mutableStateOf(false) }
+
+    fun closeXRayPanelAndResume() {
+        expandedActorId = -1
+        expandedActorDetail = null
+        isXRayPanelOpen = false
+        areControlsVisible = false
+        ambientStage = PauseAmbientStage.NONE
+        controlsInteractionNonce++
+        activeExoPlayer?.let { player ->
+            if (!player.isPlaying) {
+                player.play()
+            }
+        }
+        runCatching { playerRootFocusRequester.requestFocus() }
+    }
+
     // Layered Back Button flow:
-    // 1) Close open settings modal -> 2) Exit ambient logo overlay ->
-    // 3) Exit immediately if still loading initial stream ->
-    // 4) Close visible HUD controls -> 5) Exit player
+    // 1) Close open episode switcher panel -> 2) Close X-Ray / settings modal ->
+    // 3) Exit ambient logo overlay -> 4) Exit immediately if still loading initial stream ->
+    // 5) Close visible HUD controls -> 6) Exit player
     BackHandler(enabled = true) {
         when {
+            isEpisodeDrawerOpen -> {
+                isEpisodeDrawerOpen = false
+                controlsInteractionNonce++
+            }
+            isXRayPanelOpen -> {
+                closeXRayPanelAndResume()
+            }
             activeModal != PlayerSettingsModal.NONE -> {
                 activeModal = PlayerSettingsModal.NONE
             }
@@ -2429,27 +2649,55 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Keep D-Pad focus anchored at all times (Error Retry -> Channel List / Play-Pause when HUD opens -> Root player when HUD hides)
-    LaunchedEffect(areControlsVisible, activeModal, errorMessage) {
-        if (activeModal != PlayerSettingsModal.NONE) return@LaunchedEffect
+    // Keep D-Pad focus anchored at all times (Error Retry -> Channel List / SeekBar / Play-Pause when HUD opens -> Root player when HUD hides)
+    LaunchedEffect(
+        areControlsVisible,
+        isXRayPanelOpen,
+        isEpisodeDrawerOpen,
+        activeModal,
+        errorMessage,
+        isFillLoadingVisible
+    ) {
+        if (activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen || isXRayPanelOpen) return@LaunchedEffect
         delay(60L)
         when {
             errorMessage != null -> retryButtonFocusRequester.safeRequestFocus()
-            areControlsVisible -> {
+            areControlsVisible && !isFillLoadingVisible -> {
                 if (requestLiveChannelListFocusOnOpen && showLiveChannelDrawer) {
                     requestLiveChannelListFocusOnOpen = false
                     activeLiveChannelFocusRequester.safeRequestFocus()
                 } else if (requestSeekBarFocusOnOpen) {
+                    var focusedSeekBar = totalDurationMs > 0L &&
+                        runCatching {
+                            seekBarFocusRequester.requestFocus()
+                            true
+                        }.getOrDefault(false)
+                    if ((!focusedSeekBar || !isSeekBarFocused) && totalDurationMs > 0L) {
+                        delay(80L)
+                        focusedSeekBar = runCatching {
+                            seekBarFocusRequester.requestFocus()
+                            true
+                        }.getOrDefault(false)
+                    }
                     requestSeekBarFocusOnOpen = false
-                    seekBarFocusRequester.safeRequestFocus()
+                    if (!focusedSeekBar && !isSeekBarFocused) {
+                        playPauseFocusRequester.safeRequestFocus()
+                    }
                 } else {
                     requestLiveChannelListFocusOnOpen = false
                     playPauseFocusRequester.safeRequestFocus()
                 }
             }
-            else -> {
+            !areControlsVisible -> {
                 requestLiveChannelListFocusOnOpen = false
-                rootPlayerFocusRequester.safeRequestFocus()
+                requestSeekBarFocusOnOpen = false
+                seekBarFocusRequestedAtMs = 0L
+                if (!isAutoNextCardFocused) {
+                    runCatching { playerRootFocusRequester.requestFocus() }
+                }
+            }
+            else -> {
+                runCatching { playerRootFocusRequester.requestFocus() }
             }
         }
     }
@@ -2493,8 +2741,70 @@ fun VideoPlayerScreen(
     val edgeGuardTopBottomPx = with(density) { 48.dp.toPx() }
     val edgeGuardSidePx = with(density) { 20.dp.toPx() }
 
-    // Precompute skip intro / credits availability so root key handler knows when floating skip pill is active
-    val isSeriesContent = isSeries || hasPreviousEpisode || hasNextEpisode
+    // Precompute skip intro / credits & series episode switcher / auto-next state
+    val isSeriesContent = !isLiveTv && (isSeries || hasPreviousEpisode || hasNextEpisode || seriesEpisodes.size > 1)
+    val hasSeriesEpisodeSwitcher = isSeriesContent && seriesEpisodes.isNotEmpty()
+
+    val isAutoNextWindowActive = PlayerPlaybackHelper.shouldShowAutoNextCountdown(
+        isSeries = isSeriesContent,
+        hasNextEpisode = latestHasNextEpisode,
+        hasReachedReady = hasReachedReady,
+        isDismissedForEpisode = isAutoNextDismissedForEpisode,
+        currentPositionMs = currentPositionMs,
+        totalDurationMs = totalDurationMs
+    )
+    val isAutoNextCardVisible = isAutoNextWindowActive &&
+        !didAutoTriggerNext &&
+        errorMessage == null &&
+        !isSwitchingSource &&
+        !isFillLoadingVisible &&
+        activeModal == PlayerSettingsModal.NONE &&
+        !isEpisodeDrawerOpen &&
+        !isXRayPanelOpen
+
+    // Reset 10-second countdown if user seeks back outside the end-of-episode trigger window
+    LaunchedEffect(isAutoNextWindowActive, mediaItem.id, currentEpisodeUrl) {
+        if (!isAutoNextWindowActive) {
+            autoNextCountdownSeconds = 10
+            isAutoNextCardFocused = false
+        }
+    }
+
+    // Countdown tick (10 -> 0) while Auto-Next card is visible and video is playing
+    LaunchedEffect(isAutoNextCardVisible, isPlaying, mediaItem.id, currentEpisodeUrl) {
+        if (!isAutoNextCardVisible || !isPlaying) return@LaunchedEffect
+        while (autoNextCountdownSeconds > 0 && !isAutoNextDismissedForEpisode && !didAutoTriggerNext) {
+            delay(1_000L)
+            autoNextCountdownSeconds = (autoNextCountdownSeconds - 1).coerceAtLeast(0)
+        }
+        if (autoNextCountdownSeconds <= 0 && !isAutoNextDismissedForEpisode && !didAutoTriggerNext && latestHasNextEpisode) {
+            didAutoTriggerNext = true
+            val dur = activeExoPlayer?.duration?.coerceAtLeast(0L) ?: totalDurationMs
+            if (dur > 0L) {
+                latestOnProgressUpdate(dur, dur)
+            }
+            latestOnPlayNextEpisode()
+        }
+    }
+
+    // Default TV focus onto "Hemen İzle" button when Auto-Next card appears
+    LaunchedEffect(isAutoNextCardVisible, isTv) {
+        if (isAutoNextCardVisible && isTv) {
+            delay(80L)
+            autoNextWatchNowFocusRequester.safeRequestFocus()
+        } else if (!isAutoNextCardVisible && isAutoNextCardFocused) {
+            isAutoNextCardFocused = false
+            delay(60L)
+            if (activeModal == PlayerSettingsModal.NONE && !isEpisodeDrawerOpen && !isXRayPanelOpen && errorMessage == null) {
+                if (areControlsVisible) {
+                    playPauseFocusRequester.safeRequestFocus()
+                } else {
+                    runCatching { playerRootFocusRequester.requestFocus() }
+                }
+            }
+        }
+    }
+
     val introSkipSpec = PlayerPlaybackHelper.resolveIntroSkipSpec(
         skipEnabled = playbackSettings.skipIntrosAndCredits,
         hasReachedReady = hasReachedReady,
@@ -2503,17 +2813,19 @@ fun VideoPlayerScreen(
         currentPositionMs = currentPositionMs,
         totalDurationMs = totalDurationMs
     )
-    val showSkipCreditsButton = PlayerPlaybackHelper.shouldShowCreditsSkip(
+    val showSkipCreditsButton = !isAutoNextCardVisible && PlayerPlaybackHelper.shouldShowCreditsSkip(
         skipEnabled = playbackSettings.skipIntrosAndCredits,
         hasReachedReady = hasReachedReady,
         hasAlreadySkippedCredits = hasSkippedCredits,
-        hasNextEpisode = hasNextEpisode,
+        hasNextEpisode = latestHasNextEpisode,
         currentPositionMs = currentPositionMs,
         totalDurationMs = totalDurationMs
     )
     val isSkipPillVisible = (introSkipSpec != null || showSkipCreditsButton) &&
         errorMessage == null &&
-        !isSwitchingSource
+        !isSwitchingSource &&
+        !isEpisodeDrawerOpen &&
+        !isXRayPanelOpen
 
     var isScrubbingActive by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
@@ -2533,31 +2845,290 @@ fun VideoPlayerScreen(
         }
     }
 
-    var seekDeltaAccumulator by remember { mutableStateOf(0L) }
-    LaunchedEffect(seekDeltaAccumulator) {
-        if (seekDeltaAccumulator != 0L) {
+    var seekDeltaAccumulator by remember(mediaItem.id) { mutableLongStateOf(0L) }
+    LaunchedEffect(seekDeltaAccumulator, isContinuousScrubbing) {
+        if (seekDeltaAccumulator != 0L && !isContinuousScrubbing) {
             delay(1200L)
             seekDeltaAccumulator = 0L
         }
     }
 
-    fun seekByDeltaMs(deltaMs: Long) {
-        activeExoPlayer?.let { p ->
-            val dur = p.duration.coerceAtLeast(0L)
-            val rawTarget = (p.currentPosition + deltaMs).coerceAtLeast(0L)
-            val boundedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+    fun resolveScrubDurationMs(): Long {
+        return (activeExoPlayer?.duration?.takeIf { it > 0L } ?: totalDurationMs).coerceAtLeast(0L)
+    }
+
+    fun clampScrubPosition(rawTargetMs: Long, durationMs: Long = resolveScrubDurationMs()): Long {
+        val nonNegative = rawTargetMs.coerceAtLeast(0L)
+        return if (durationMs > 0L) nonNegative.coerceAtMost(durationMs) else nonNegative
+    }
+
+    fun resolveContinuousScrubMultiplier(holdElapsedMs: Long, durationMs: Long): Int {
+        return when {
+            holdElapsedMs < 1_500L -> 2
+            holdElapsedMs < 3_000L -> 4
+            holdElapsedMs < 5_000L -> 8
+            holdElapsedMs < 7_500L -> 16
+            durationMs >= 45L * 60_000L -> 32
+            else -> 16
+        }
+    }
+
+    fun startTemporary2xSpeed() {
+        if (isLiveTv ||
+            errorMessage != null ||
+            activeModal != PlayerSettingsModal.NONE ||
+            isFillLoadingVisible ||
+            isEpisodeDrawerOpen ||
+            isXRayPanelOpen
+        ) {
+            return
+        }
+        val player = activeExoPlayer ?: return
+        if (!isHold2xSpeedActive) {
+            speedBeforeHold2x = playbackSpeed
+            isHold2xSpeedActive = true
+            player.playbackParameters = PlaybackParameters(2.0f)
+        }
+    }
+
+    fun stopTemporary2xSpeed() {
+        hold2xKeyJob?.cancel()
+        hold2xKeyJob = null
+        pendingHold2xKey = null
+        if (!isHold2xSpeedActive) return
+        isHold2xSpeedActive = false
+        val restoreSpeed = speedBeforeHold2x
+        playbackSpeed = restoreSpeed
+        activeExoPlayer?.playbackParameters = PlaybackParameters(restoreSpeed)
+    }
+
+    fun triggerSmartRewindSubtitlesIfNeeded() {
+        if (isLiveTv) return
+        if (smartRewindTempSubtitleActive) {
+            // Geçici altyazı zaten açıksa süreyi 15 sn daha uzat
+            smartRewindResetNonce++
+            return
+        }
+        val player = activeExoPlayer ?: return
+        val isTextDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val hasSelectedSub = subtitleTracks.any { it.isSelected }
+        val isCurrentlySubOff = areSubtitlesOff || isTextDisabled || !hasSelectedSub
+        if (!isCurrentlySubOff) return
+
+        val targetTrack = selectSmartRewindSubtitleTrack(subtitleTracks) ?: return
+        areSubtitlesOff = false
+        smartRewindTempSubtitleActive = true
+        smartRewindResetNonce++
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(
+                TrackSelectionOverride(targetTrack.group.mediaTrackGroup, targetTrack.trackIndex)
+            )
+            .build()
+        uiToastMessage = "Ne Dedi? • Altyazı 15 sn açıldı"
+        uiToastNonce++
+    }
+
+    fun commitScrubTarget(targetMs: Long, triggerSmartRewind: Boolean = false) {
+        val boundedTarget = clampScrubPosition(targetMs)
+        debouncedSeekJob?.cancel()
+        debouncedSeekJob = null
+        pendingTapDeltaMs = 0L
+        currentPositionMs = boundedTarget
+        activeExoPlayer?.seekTo(boundedTarget)
+        scrubPositionMs = null
+        if (triggerSmartRewind) {
+            triggerSmartRewindSubtitlesIfNeeded()
+        }
+    }
+
+    fun commitPendingTapScrubImmediately() {
+        val pendingTarget = scrubPositionMs
+        if (!isContinuousScrubbing && pendingTarget != null && debouncedSeekJob?.isActive == true) {
+            val shouldSmartRewind = pendingTapDeltaMs == -10_000L
+            commitScrubTarget(pendingTarget, triggerSmartRewind = shouldSmartRewind)
+        }
+    }
+
+    fun cancelDpadScrubSession(commitPendingTarget: Boolean) {
+        dpadHoldDetectorJob?.cancel()
+        dpadHoldDetectorJob = null
+        continuousScrubJob?.cancel()
+        continuousScrubJob = null
+        debouncedSeekJob?.cancel()
+        debouncedSeekJob = null
+
+        val wasContinuous = isContinuousScrubbing
+        val target = scrubPositionMs
+        val shouldSmartRewind = !wasContinuous && pendingTapDeltaMs == -10_000L
+
+        isContinuousScrubbing = false
+        continuousScrubDirection = 0
+        continuousScrubSpeedMultiplier = 2
+        activeDpadScrubKeyCode = null
+        pendingTapDeltaMs = 0L
+
+        if (commitPendingTarget && target != null) {
+            val boundedTarget = clampScrubPosition(target)
             currentPositionMs = boundedTarget
-            p.seekTo(boundedTarget)
-            
-            if (seekDeltaAccumulator * deltaMs < 0) {
-                seekDeltaAccumulator = deltaMs
-            } else {
-                seekDeltaAccumulator += deltaMs
+            activeExoPlayer?.seekTo(boundedTarget)
+            scrubPositionMs = null
+            if (shouldSmartRewind) {
+                triggerSmartRewindSubtitlesIfNeeded()
+            }
+        } else {
+            scrubPositionMs = null
+        }
+    }
+
+    fun enqueueTapScrub(deltaMs: Long) {
+        if (isLiveTv || errorMessage != null) return
+        val dur = resolveScrubDurationMs()
+        val base = scrubPositionMs
+            ?: activeExoPlayer?.currentPosition?.coerceAtLeast(0L)
+            ?: currentPositionMs.coerceAtLeast(0L)
+        val boundedTarget = clampScrubPosition(base + deltaMs, dur)
+        scrubPositionMs = boundedTarget
+
+        if (seekDeltaAccumulator * deltaMs < 0L) {
+            seekDeltaAccumulator = deltaMs
+        } else {
+            seekDeltaAccumulator += deltaMs
+        }
+
+        if (pendingTapDeltaMs * deltaMs < 0L) {
+            pendingTapDeltaMs = deltaMs
+        } else {
+            pendingTapDeltaMs += deltaMs
+        }
+
+        controlsInteractionNonce++
+        debouncedSeekJob?.cancel()
+        debouncedSeekJob = recoveryScope.launch {
+            delay(250L)
+            val finalTarget = scrubPositionMs ?: return@launch
+            val shouldSmartRewind = pendingTapDeltaMs == -10_000L
+            commitScrubTarget(finalTarget, triggerSmartRewind = shouldSmartRewind)
+        }
+    }
+
+    fun startContinuousScrub(direction: Int) {
+        if (isLiveTv || errorMessage != null || isFillLoadingVisible) return
+        if (isContinuousScrubbing && continuousScrubDirection == direction) return
+
+        debouncedSeekJob?.cancel()
+        debouncedSeekJob = null
+        pendingTapDeltaMs = 0L
+        continuousScrubJob?.cancel()
+
+        val dur = resolveScrubDurationMs()
+        val startPos = clampScrubPosition(
+            scrubPositionMs
+                ?: activeExoPlayer?.currentPosition?.coerceAtLeast(0L)
+                ?: currentPositionMs.coerceAtLeast(0L),
+            dur
+        )
+        scrubPositionMs = startPos
+        seekDeltaAccumulator = 0L
+        continuousScrubDirection = direction
+        continuousScrubSpeedMultiplier = resolveContinuousScrubMultiplier(
+            holdElapsedMs = (SystemClock.elapsedRealtime() - dpadKeyDownAtMs).coerceAtLeast(0L),
+            durationMs = dur
+        )
+        isContinuousScrubbing = true
+
+        if (!areControlsVisible) {
+            requestSeekBarFocusOnOpen = true
+            seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
+            areControlsVisible = true
+        }
+        controlsInteractionNonce++
+
+        continuousScrubJob = recoveryScope.launch {
+            var lastTickAtMs = SystemClock.elapsedRealtime()
+            var accumulatedPosDouble = startPos.toDouble()
+            while (isActive && isContinuousScrubbing) {
+                delay(50L)
+                val nowMs = SystemClock.elapsedRealtime()
+                val dtMs = (nowMs - lastTickAtMs).coerceIn(0L, 250L)
+                lastTickAtMs = nowMs
+
+                val currentDur = resolveScrubDurationMs()
+                val holdElapsedMs = (nowMs - dpadKeyDownAtMs).coerceAtLeast(0L)
+                val nextMultiplier = resolveContinuousScrubMultiplier(holdElapsedMs, currentDur)
+                if (continuousScrubSpeedMultiplier != nextMultiplier) {
+                    continuousScrubSpeedMultiplier = nextMultiplier
+                }
+
+                val stepMs = dtMs.toDouble() * nextMultiplier * direction
+                accumulatedPosDouble = (accumulatedPosDouble + stepMs).let { raw ->
+                    if (currentDur > 0L) raw.coerceIn(0.0, currentDur.toDouble())
+                    else raw.coerceAtLeast(0.0)
+                }
+                scrubPositionMs = accumulatedPosDouble.roundToLong()
+            }
+        }
+    }
+
+    fun finishContinuousScrubAndCommit() {
+        dpadHoldDetectorJob?.cancel()
+        dpadHoldDetectorJob = null
+        continuousScrubJob?.cancel()
+        continuousScrubJob = null
+
+        val target = scrubPositionMs
+        isContinuousScrubbing = false
+        continuousScrubDirection = 0
+        continuousScrubSpeedMultiplier = 2
+        activeDpadScrubKeyCode = null
+        pendingTapDeltaMs = 0L
+
+        if (target != null) {
+            commitScrubTarget(target, triggerSmartRewind = false)
+        } else {
+            scrubPositionMs = null
+        }
+        controlsInteractionNonce++
+    }
+
+    LaunchedEffect(activeModal, errorMessage, isLiveTv, isStoppedInBackground, isEpisodeDrawerOpen, isXRayPanelOpen) {
+        if (activeModal != PlayerSettingsModal.NONE ||
+            errorMessage != null ||
+            isLiveTv ||
+            isStoppedInBackground ||
+            isEpisodeDrawerOpen ||
+            isXRayPanelOpen
+        ) {
+            stopTemporary2xSpeed()
+            val canCommit = errorMessage == null && !isLiveTv && !isStoppedInBackground
+            cancelDpadScrubSession(commitPendingTarget = canCommit)
+        }
+    }
+
+    DisposableEffect(mediaItem.id) {
+        onDispose {
+            stopTemporary2xSpeed()
+            cancelDpadScrubSession(commitPendingTarget = false)
+        }
+    }
+
+    fun seekByDeltaMs(deltaMs: Long) {
+        if (!isLiveTv) {
+            enqueueTapScrub(deltaMs)
+        } else {
+            activeExoPlayer?.let { p ->
+                val dur = p.duration.coerceAtLeast(0L)
+                val rawTarget = (p.currentPosition + deltaMs).coerceAtLeast(0L)
+                val boundedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+                currentPositionMs = boundedTarget
+                p.seekTo(boundedTarget)
             }
         }
     }
 
     fun togglePlayPauseFromRemote() {
+        commitPendingTapScrubImmediately()
         activeExoPlayer?.let { p ->
             qualityPulseTrigger++
             if (p.isPlaying) {
@@ -2573,11 +3144,92 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(rootPlayerFocusRequester)
-            .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type != KeyEventType.KeyDown && keyEvent.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
-                if (activeModal != PlayerSettingsModal.NONE) return@onPreviewKeyEvent false
+                val nativeEvent = keyEvent.nativeKeyEvent
+                val nativeKeyCode = nativeEvent.keyCode
+                val nativeAction = nativeEvent.action
+                val isKeyUp = nativeAction == android.view.KeyEvent.ACTION_UP ||
+                    keyEvent.type == KeyEventType.KeyUp
+                val isKeyDown = nativeAction == android.view.KeyEvent.ACTION_DOWN ||
+                    keyEvent.type == KeyEventType.KeyDown
+                val isDpadRight = nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    keyEvent.key == Key.DirectionRight
+                val isDpadLeft = nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT ||
+                    keyEvent.key == Key.DirectionLeft
+                val isDpadHorizontal = isDpadRight || isDpadLeft
+                val dpadKeyCode = when {
+                    isDpadRight -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    isDpadLeft -> android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    else -> 0
+                }
+                val isBackKey = keyEvent.key == Key.Back ||
+                    keyEvent.key == Key.Escape ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_BACK
+
+                // KeyUp handling for X-Ray Back consumption, D-Pad scrubbing, and MediaFastForward
+                if (isKeyUp) {
+                    if (consumeNextBackKeyUpForXRay && isBackKey) {
+                        consumeNextBackKeyUpForXRay = false
+                        return@onPreviewKeyEvent true
+                    }
+                    if (keyEvent.key == Key.MediaFastForward &&
+                        (pendingHold2xKey == Key.MediaFastForward || isHold2xSpeedActive)
+                    ) {
+                        val was2x = isHold2xSpeedActive
+                        stopTemporary2xSpeed()
+                        if (!was2x && !isEpisodeDrawerOpen && !isXRayPanelOpen && activeModal == PlayerSettingsModal.NONE && errorMessage == null) {
+                            seekByDeltaMs(10_000L)
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isDpadHorizontal &&
+                        (activeDpadScrubKeyCode != null || isContinuousScrubbing || isScrubbingActive || scrubPositionMs != null)
+                    ) {
+                        if (activeDpadScrubKeyCode != null && activeDpadScrubKeyCode != dpadKeyCode) {
+                            return@onPreviewKeyEvent true
+                        }
+                        val direction = if (isDpadRight) 1 else -1
+                        if (isContinuousScrubbing) {
+                            finishContinuousScrubAndCommit()
+                        } else if (activeDpadScrubKeyCode == dpadKeyCode) {
+                            dpadHoldDetectorJob?.cancel()
+                            dpadHoldDetectorJob = null
+                            activeDpadScrubKeyCode = null
+                            if (!isEpisodeDrawerOpen &&
+                                !isXRayPanelOpen &&
+                                activeModal == PlayerSettingsModal.NONE &&
+                                errorMessage == null &&
+                                !isLiveTv
+                            ) {
+                                enqueueTapScrub(direction * 10_000L)
+                            }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+
+                if (!isKeyDown) return@onPreviewKeyEvent false
+                if (consumeNextBackKeyUpForXRay && isBackKey && nativeEvent.repeatCount > 0) {
+                    return@onPreviewKeyEvent true
+                }
+                consumeNextBackKeyUpForXRay = false
+
+                if (isEpisodeDrawerOpen || isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) {
+                    if (isXRayPanelOpen && isBackKey) {
+                        consumeNextBackKeyUpForXRay = true
+                        closeXRayPanelAndResume()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isEpisodeDrawerOpen && isBackKey) {
+                        isEpisodeDrawerOpen = false
+                        controlsInteractionNonce++
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
 
                 if (keyEvent.type == KeyEventType.KeyUp) {
                     if (isScrubbingActive && (keyEvent.key == Key.DirectionLeft || keyEvent.key == Key.DirectionRight)) {
@@ -2653,6 +3305,85 @@ fun VideoPlayerScreen(
                     }
                 }
 
+                if (isDpadHorizontal) {
+                    val direction = if (isDpadRight) 1 else -1
+                    if (isLiveTv) {
+                        return@onPreviewKeyEvent if (!areControlsVisible && errorMessage == null) {
+                            if (isAutoNextCardVisible && isAutoNextCardFocused) {
+                                false
+                            } else if (!isDpadRight && showLiveChannelDrawer) {
+                                requestLiveChannelListFocusOnOpen = true
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                                true
+                            } else {
+                                areControlsVisible = true
+                                controlsInteractionNonce++
+                                true
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        val inSeekBarFocusTransition = seekBarFocusRequestedAtMs > 0L &&
+                            (SystemClock.elapsedRealtime() - seekBarFocusRequestedAtMs) < 250L
+                        val canHandleDpadScrub = errorMessage == null &&
+                            !isFillLoadingVisible &&
+                            !(isAutoNextCardVisible && isAutoNextCardFocused) &&
+                            (
+                                !areControlsVisible ||
+                                    isSeekBarFocused ||
+                                    requestSeekBarFocusOnOpen ||
+                                    inSeekBarFocusTransition ||
+                                    activeDpadScrubKeyCode != null ||
+                                    isScrubbingActive ||
+                                    scrubPositionMs != null
+                                )
+
+                        if (!canHandleDpadScrub) {
+                            return@onPreviewKeyEvent false
+                        }
+
+                        if (activeDpadScrubKeyCode != null && activeDpadScrubKeyCode != dpadKeyCode) {
+                            return@onPreviewKeyEvent true
+                        }
+                        val repeatCount = nativeEvent.repeatCount
+                        if (repeatCount == 0) {
+                            debouncedSeekJob?.cancel()
+                            debouncedSeekJob = null
+                            dpadHoldDetectorJob?.cancel()
+                            activeDpadScrubKeyCode = dpadKeyCode
+                            dpadKeyDownAtMs = SystemClock.elapsedRealtime()
+                            if (!areControlsVisible) {
+                                requestSeekBarFocusOnOpen = true
+                                seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
+                                areControlsVisible = true
+                            } else if (!isSeekBarFocused) {
+                                seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
+                                runCatching { seekBarFocusRequester.requestFocus() }
+                            }
+                            controlsInteractionNonce++
+                            dpadHoldDetectorJob = recoveryScope.launch {
+                                delay(300L)
+                                if (activeDpadScrubKeyCode == dpadKeyCode && !isContinuousScrubbing) {
+                                    startContinuousScrub(direction)
+                                }
+                            }
+                        } else {
+                            dpadHoldDetectorJob?.cancel()
+                            dpadHoldDetectorJob = null
+                            if (activeDpadScrubKeyCode == null) {
+                                activeDpadScrubKeyCode = dpadKeyCode
+                                dpadKeyDownAtMs = SystemClock.elapsedRealtime() - 300L
+                            }
+                            if (!isContinuousScrubbing) {
+                                startContinuousScrub(direction)
+                            }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                }
+
                 when (keyEvent.key) {
                     Key.MediaPlayPause, Key.Spacebar -> {
                         togglePlayPauseFromRemote()
@@ -2670,7 +3401,32 @@ fun VideoPlayerScreen(
                         controlsInteractionNonce++
                         true
                     }
-                    Key.MediaFastForward, Key.MediaSkipForward -> {
+                    Key.MediaFastForward -> {
+                        if (!isLiveTv && errorMessage == null) {
+                            val repeatCount = keyEvent.nativeKeyEvent.repeatCount
+                            if (repeatCount == 0) {
+                                pendingHold2xKey = Key.MediaFastForward
+                                hold2xKeyJob?.cancel()
+                                hold2xKeyJob = recoveryScope.launch {
+                                    delay(300L)
+                                    if (pendingHold2xKey == Key.MediaFastForward) {
+                                        startTemporary2xSpeed()
+                                    }
+                                }
+                            } else {
+                                hold2xKeyJob?.cancel()
+                                if (pendingHold2xKey == Key.MediaFastForward || isHold2xSpeedActive) {
+                                    startTemporary2xSpeed()
+                                }
+                            }
+                        } else {
+                            seekByDeltaMs(10_000L)
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                        }
+                        true
+                    }
+                    Key.MediaSkipForward -> {
                         seekByDeltaMs(10_000L)
                         areControlsVisible = true
                         controlsInteractionNonce++
@@ -2735,7 +3491,8 @@ fun VideoPlayerScreen(
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (!areControlsVisible && errorMessage == null) {
-                            if ((isSkipPillVisible && isSkipPillFocused) ||
+                            if ((isAutoNextCardVisible && isAutoNextCardFocused) ||
+                                (isSkipPillVisible && isSkipPillFocused) ||
                                 (visibleUpgradePrompt != null && isUpgradePromptFocused)
                             ) {
                                 false
@@ -2744,77 +3501,6 @@ fun VideoPlayerScreen(
                                 controlsInteractionNonce++
                                 true
                             }
-                        } else {
-                            false
-                        }
-                    }
-                    Key.DirectionLeft -> {
-                        if (isScrubbingActive) {
-                            val p = activeExoPlayer
-                            if (p != null) {
-                                val dur = p.duration.coerceAtLeast(0L)
-                                val basePos = scrubPositionMs ?: p.currentPosition
-                                val rawTarget = (basePos - 10_000L).coerceAtLeast(0L)
-                                scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
-                            }
-                            controlsInteractionNonce++
-                            true
-                        } else if (!areControlsVisible && errorMessage == null) {
-                            if (showLiveChannelDrawer) {
-                                requestLiveChannelListFocusOnOpen = true
-                                areControlsVisible = true
-                                controlsInteractionNonce++
-                            } else {
-                                isScrubbingActive = true
-                                wasPlayingBeforeScrub = activeExoPlayer?.isPlaying == true
-                                activeExoPlayer?.pause()
-                                activeExoPlayer?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
-                                val p = activeExoPlayer
-                                if (p != null) {
-                                    val dur = p.duration.coerceAtLeast(0L)
-                                    val rawTarget = (p.currentPosition - 10_000L).coerceAtLeast(0L)
-                                    scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
-                                }
-                                requestSeekBarFocusOnOpen = true
-                                areControlsVisible = true
-                                controlsInteractionNonce++
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    Key.DirectionRight -> {
-                        if (isScrubbingActive) {
-                            val p = activeExoPlayer
-                            if (p != null) {
-                                val dur = p.duration.coerceAtLeast(0L)
-                                val basePos = scrubPositionMs ?: p.currentPosition
-                                val rawTarget = (basePos + 10_000L).coerceAtLeast(0L)
-                                scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
-                            }
-                            controlsInteractionNonce++
-                            true
-                        } else if (!areControlsVisible && errorMessage == null) {
-                            if (isLiveTv) {
-                                areControlsVisible = true
-                                controlsInteractionNonce++
-                            } else {
-                                isScrubbingActive = true
-                                wasPlayingBeforeScrub = activeExoPlayer?.isPlaying == true
-                                activeExoPlayer?.pause()
-                                activeExoPlayer?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
-                                val p = activeExoPlayer
-                                if (p != null) {
-                                    val dur = p.duration.coerceAtLeast(0L)
-                                    val rawTarget = (p.currentPosition + 10_000L).coerceAtLeast(0L)
-                                    scrubPositionMs = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
-                                }
-                                requestSeekBarFocusOnOpen = true
-                                areControlsVisible = true
-                                controlsInteractionNonce++
-                            }
-                            true
                         } else {
                             false
                         }
@@ -2834,6 +3520,8 @@ fun VideoPlayerScreen(
                                 }
                                 isQuickChannelStripVisible = true
                                 quickChannelStripNonce++
+                            } else if (isAutoNextCardVisible && !isAutoNextCardFocused) {
+                                autoNextWatchNowFocusRequester.safeRequestFocus()
                             } else if (isSkipPillVisible && !isSkipPillFocused) {
                                 skipPillFocusRequester.safeRequestFocus()
                             } else if (keyEvent.key == Key.DirectionUp &&
@@ -2848,6 +3536,11 @@ fun VideoPlayerScreen(
                                 controlsInteractionNonce++
                             }
                             true
+                        } else if (areControlsVisible && keyEvent.key == Key.DirectionUp && !isLiveTv && !isXRayPanelOpen && !isEpisodeDrawerOpen) {
+                            isXRayPanelOpen = true
+                            expandedActorId = -1
+                            activeExoPlayer?.pause()
+                            true
                         } else {
                             false
                         }
@@ -2855,9 +3548,16 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible) {
+            .focusRequester(playerRootFocusRequester)
+            .focusable()
+            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv, isEpisodeDrawerOpen, isXRayPanelOpen) {
+                val topControlsGuardPx = with(density) { 64.dp.toPx() }
+                val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
+                    if (isEpisodeDrawerOpen || isXRayPanelOpen) {
+                        return@awaitEachGesture
+                    }
                     val downPos = down.position
                     // Let Quick EPG mini channel strip consume its own taps and scrolling
                     val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
@@ -2888,6 +3588,22 @@ fun VideoPlayerScreen(
                         downPos.y > (boxH - edgeGuardTopBottomPx) ||
                         downPos.x < edgeGuardSidePx ||
                         downPos.x > (boxW - edgeGuardSidePx)
+                    val inControlsBand = areControlsVisible && (
+                        downPos.y < topControlsGuardPx || downPos.y > (boxH - bottomControlsGuardPx)
+                    )
+                    val canHoldFor2x = !isTv &&
+                        !isLiveTv &&
+                        !inEdgeGuard &&
+                        !inControlsBand &&
+                        downPos.x >= boxW * 0.25f &&
+                        activeModal == PlayerSettingsModal.NONE &&
+                        errorMessage == null &&
+                        !isFillLoadingVisible &&
+                        !isEpisodeDrawerOpen &&
+                        !isXRayPanelOpen
+                    val hold2xThresholdMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 420L)
+                    val pressStartMs = System.currentTimeMillis()
+                    var isLongPress2xTriggered = false
 
                     var totalDx = 0f
                     var totalDy = 0f
@@ -2896,66 +3612,133 @@ fun VideoPlayerScreen(
                     var currentFraction = 0.5f
                     var maxVolume = 15
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            if (activeGesture == null && !canceledByChild && !change.isConsumed) {
-                                if (isAmbientModeActive) {
-                                    ambientStage = PauseAmbientStage.NONE
-                                    areControlsVisible = true
-                                    controlsInteractionNonce++
-                                } else {
-                                    areControlsVisible = !areControlsVisible
+                    try {
+                        while (true) {
+                            val waitingForHold2x = canHoldFor2x &&
+                                !isLongPress2xTriggered &&
+                                activeGesture == null &&
+                                !canceledByChild &&
+                                abs(totalDx) <= touchSlop &&
+                                abs(totalDy) <= touchSlop
+                            val event = if (waitingForHold2x) {
+                                val remainingMs = (hold2xThresholdMs - (System.currentTimeMillis() - pressStartMs))
+                                    .coerceAtLeast(1L)
+                                withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                            } else {
+                                awaitPointerEvent()
+                            }
+
+                            if (event == null) {
+                                // Hold threshold reached without dragging -> activate temporary 2x speed
+                                if (activeModal == PlayerSettingsModal.NONE &&
+                                    errorMessage == null &&
+                                    !isLiveTv &&
+                                    !isFillLoadingVisible &&
+                                    !isXRayPanelOpen
+                                ) {
+                                    isLongPress2xTriggered = true
+                                    startTemporary2xSpeed()
+                                }
+                                continue
+                            }
+
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (!isLongPress2xTriggered && activeGesture == null && !canceledByChild && !change.isConsumed) {
+                                    if (isAmbientModeActive) {
+                                        ambientStage = PauseAmbientStage.NONE
+                                        areControlsVisible = true
+                                        controlsInteractionNonce++
+                                    } else {
+                                        areControlsVisible = !areControlsVisible
+                                    }
+                                }
+                                if (activeGesture != null) {
+                                    isGestureDragging = false
+                                    gestureHudNonce++
+                                }
+                                break
+                            }
+
+                            if (isLongPress2xTriggered) {
+                                change.consume()
+                                continue
+                            }
+
+                            if (change.isConsumed && activeGesture == null) {
+                                break
+                            }
+
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (activeGesture == null &&
+                                !inEdgeGuard &&
+                                activeModal == PlayerSettingsModal.NONE &&
+                                errorMessage == null
+                            ) {
+                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
+                                    activeGesture = if (downPos.x >= boxW / 2f) {
+                                        PlayerGestureType.VOLUME
+                                    } else {
+                                        PlayerGestureType.BRIGHTNESS
+                                    }
+                                    isGestureDragging = true
+                                    when (activeGesture) {
+                                        PlayerGestureType.VOLUME -> {
+                                            val am = audioManager
+                                            maxVolume = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                                            val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                            currentFraction = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                            gestureHud = PlayerGestureHud(
+                                                type = PlayerGestureType.VOLUME,
+                                                percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
+                                            )
+                                        }
+                                        PlayerGestureType.BRIGHTNESS -> {
+                                            val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+                                            currentFraction = if (winBrightness in 0.01f..1f) {
+                                                winBrightness
+                                            } else {
+                                                val sysVal = runCatching {
+                                                    Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                                                }.getOrDefault(128)
+                                                (sysVal / 255f).coerceIn(0.05f, 1f)
+                                            }
+                                            gestureHud = PlayerGestureHud(
+                                                type = PlayerGestureType.BRIGHTNESS,
+                                                percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
+                                            )
+                                        }
+                                    }
+                                } else if (abs(totalDx) > touchSlop * 2f) {
+                                    canceledByChild = true
                                 }
                             }
-                            if (activeGesture != null) {
-                                isGestureDragging = false
-                                gestureHudNonce++
-                            }
-                            break
-                        }
 
-                        if (change.isConsumed && activeGesture == null) {
-                            break
-                        }
-
-                        val delta = change.positionChange()
-                        totalDx += delta.x
-                        totalDy += delta.y
-
-                        if (activeGesture == null &&
-                            !inEdgeGuard &&
-                            activeModal == PlayerSettingsModal.NONE &&
-                            errorMessage == null
-                        ) {
-                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
-                                activeGesture = if (downPos.x >= boxW / 2f) {
-                                    PlayerGestureType.VOLUME
-                                } else {
-                                    PlayerGestureType.BRIGHTNESS
-                                }
-                                isGestureDragging = true
-                                when (activeGesture) {
+                            val gesture = activeGesture
+                            if (gesture != null && delta.y != 0f) {
+                                change.consume()
+                                val deltaFraction = -delta.y / (boxH * 0.65f)
+                                when (gesture) {
                                     PlayerGestureType.VOLUME -> {
-                                        val am = audioManager
-                                        maxVolume = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                                        val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                                        currentFraction = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                        currentFraction = (currentFraction + deltaFraction).coerceIn(0f, 1f)
+                                        val targetStep = (currentFraction * maxVolume).roundToInt().coerceIn(0, maxVolume)
+                                        runCatching {
+                                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                        }
                                         gestureHud = PlayerGestureHud(
                                             type = PlayerGestureType.VOLUME,
                                             percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
                                         )
                                     }
                                     PlayerGestureType.BRIGHTNESS -> {
-                                        val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
-                                        currentFraction = if (winBrightness in 0.01f..1f) {
-                                            winBrightness
-                                        } else {
-                                            val sysVal = runCatching {
-                                                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-                                            }.getOrDefault(128)
-                                            (sysVal / 255f).coerceIn(0.05f, 1f)
+                                        currentFraction = (currentFraction + deltaFraction).coerceIn(0.01f, 1f)
+                                        activity?.window?.let { win ->
+                                            val lp = win.attributes
+                                            lp.screenBrightness = currentFraction
+                                            win.attributes = lp
                                         }
                                         gestureHud = PlayerGestureHud(
                                             type = PlayerGestureType.BRIGHTNESS,
@@ -2963,45 +3746,16 @@ fun VideoPlayerScreen(
                                         )
                                     }
                                 }
-                            } else if (abs(totalDx) > touchSlop * 2f) {
-                                canceledByChild = true
                             }
                         }
-
-                        val gesture = activeGesture
-                        if (gesture != null && delta.y != 0f) {
-                            change.consume()
-                            val deltaFraction = -delta.y / (boxH * 0.65f)
-                            when (gesture) {
-                                PlayerGestureType.VOLUME -> {
-                                    currentFraction = (currentFraction + deltaFraction).coerceIn(0f, 1f)
-                                    val targetStep = (currentFraction * maxVolume).roundToInt().coerceIn(0, maxVolume)
-                                    runCatching {
-                                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
-                                    }
-                                    gestureHud = PlayerGestureHud(
-                                        type = PlayerGestureType.VOLUME,
-                                        percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
-                                    )
-                                }
-                                PlayerGestureType.BRIGHTNESS -> {
-                                    currentFraction = (currentFraction + deltaFraction).coerceIn(0.01f, 1f)
-                                    activity?.window?.let { win ->
-                                        val lp = win.attributes
-                                        lp.screenBrightness = currentFraction
-                                        win.attributes = lp
-                                    }
-                                    gestureHud = PlayerGestureHud(
-                                        type = PlayerGestureType.BRIGHTNESS,
-                                        percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
-                                    )
-                                }
-                            }
+                    } finally {
+                        if (isLongPress2xTriggered) {
+                            stopTemporary2xSpeed()
                         }
-                    }
-                    if (isGestureDragging) {
-                        isGestureDragging = false
-                        gestureHudNonce++
+                        if (isGestureDragging) {
+                            isGestureDragging = false
+                            gestureHudNonce++
+                        }
                     }
                 }
             }
@@ -3022,14 +3776,30 @@ fun VideoPlayerScreen(
                 factory = { ctx ->
                     val container = FrameLayout(ctx)
                     (LayoutInflater.from(ctx).inflate(playerLayoutRes, container, false) as PlayerView).apply {
+                        useController = false
                         isFocusable = false
                         isFocusableInTouchMode = false
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                         player = activeExoPlayer
                         keepScreenOn = shouldKeepScreenOn
-                        applySubtitleStyleToView(subtitleView, playbackSettings)
+                        playerViewRef = this
+                        applySubtitleStyleToView(subtitleView, livePlaybackSettings)
                     }
                 },
                 update = { view ->
+                    playerViewRef = view
+                    if (view.useController) {
+                        view.useController = false
+                    }
+                    if (view.isFocusable) {
+                        view.isFocusable = false
+                    }
+                    if (view.isFocusableInTouchMode) {
+                        view.isFocusableInTouchMode = false
+                    }
+                    if (view.descendantFocusability != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                        view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    }
                     if (view.player !== activeExoPlayer) {
                         view.player = activeExoPlayer
                     }
@@ -3042,9 +3812,12 @@ fun VideoPlayerScreen(
                         com.example.falcontv.data.model.VideoAspectRatio.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                         else -> AspectRatioFrameLayout.RESIZE_MODE_FILL // for fixed aspect ratios via Compose Modifier
                     }
-                    applySubtitleStyleToView(view.subtitleView, playbackSettings)
+                    applySubtitleStyleToView(view.subtitleView, livePlaybackSettings)
                 },
                 onRelease = { view ->
+                    if (playerViewRef === view) {
+                        playerViewRef = null
+                    }
                     view.keepScreenOn = false
                     view.player = null
                 },
@@ -3056,7 +3829,7 @@ fun VideoPlayerScreen(
 
         // HUD Controls Overlay
         AnimatedVisibility(
-            visible = areControlsVisible && !isFillLoadingVisible,
+            visible = areControlsVisible && !isFillLoadingVisible && !isXRayPanelOpen,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -3092,15 +3865,10 @@ fun VideoPlayerScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    val titleEndPadding = when {
-                        isTv -> 0.dp
-                        topRightQualityBadgeText != null -> 146.dp
-                        else -> 50.dp
-                    }
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = titleEndPadding)
+                            .padding(end = if (isTv) 0.dp else 12.dp)
                     ) {
                         Text(
                             text = mediaItem.title,
@@ -3110,25 +3878,6 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                    if (!isTv) {
-                        IconButton(
-                            onClick = {
-                                isLandscape = !isLandscape
-                                activity?.requestedOrientation = if (isLandscape) {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                }
-                            },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ScreenRotation,
-                                contentDescription = if (isLandscape) "Dikey Konuma Geç" else "Yatay Konuma Geç",
-                                tint = Color.White
-                            )
-                        }
                     }
                 }
 
@@ -3459,12 +4208,16 @@ fun VideoPlayerScreen(
                         }
 
                         if (totalDurationMs > 0) {
+                            DisposableEffect(Unit) {
+                                onDispose { isSeekBarFocused = false }
+                            }
                             val maxRange = totalDurationMs.toFloat().coerceAtLeast(1f)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .focusRequester(seekBarFocusRequester)
+                                    .onFocusChanged { isSeekBarFocused = it.hasFocus }
                                     .tvFocusHighlight(
                                         shape = RoundedCornerShape(10.dp),
                                         scaleOnFocus = 1.0f,
@@ -3473,21 +4226,15 @@ fun VideoPlayerScreen(
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                         when (keyEvent.key) {
-                                            Key.DirectionLeft -> {
-                                                seekByDeltaMs(-10_000L)
-                                                controlsInteractionNonce++
-                                                true
-                                            }
-                                            Key.DirectionRight -> {
-                                                seekByDeltaMs(10_000L)
-                                                controlsInteractionNonce++
-                                                true
-                                            }
                                             Key.DirectionUp -> {
+                                                commitPendingTapScrubImmediately()
+                                                seekBarFocusRequestedAtMs = 0L
                                                 focusManager.moveFocus(FocusDirection.Up)
                                                 true
                                             }
                                             Key.DirectionDown -> {
+                                                commitPendingTapScrubImmediately()
+                                                seekBarFocusRequestedAtMs = 0L
                                                 focusManager.moveFocus(FocusDirection.Down)
                                                 true
                                             }
@@ -3500,7 +4247,7 @@ fun VideoPlayerScreen(
                                 val isDragged by interactionSource.collectIsDraggedAsState()
                                 val isPressed by interactionSource.collectIsPressedAsState()
                                 var isSliderFocused by remember { mutableStateOf(false) }
-                                val isSliderActive = isSliderFocused || isDragged || isPressed || (scrubPositionMs != null)
+                                val isSliderActive = isSliderFocused || isSeekBarFocused || isDragged || isPressed || (scrubPositionMs != null)
                                 val trackHeight by animateDpAsState(
                                     targetValue = if (isSliderActive) 6.dp else 4.dp,
                                     label = "trackHeight"
@@ -3520,20 +4267,22 @@ fun VideoPlayerScreen(
                                 Slider(
                                     value = displayedPositionMs.toFloat().coerceIn(0f, maxRange),
                                     onValueChange = { newValue ->
+                                        debouncedSeekJob?.cancel()
+                                        debouncedSeekJob = null
+                                        pendingTapDeltaMs = 0L
                                         scrubPositionMs = newValue.toLong().coerceIn(0L, totalDurationMs)
                                     },
                                     onValueChangeFinished = {
                                         val target = scrubPositionMs
-                                        scrubPositionMs = null
                                         if (target != null) {
-                                            currentPositionMs = target
-                                            activeExoPlayer?.seekTo(target)
+                                            commitScrubTarget(target, triggerSmartRewind = false)
+                                            controlsInteractionNonce++
                                         }
                                     },
                                     valueRange = 0f..maxRange,
                                     interactionSource = interactionSource,
                                     modifier = Modifier
-                                        .onFocusChanged { isSliderFocused = it.isFocused }
+                                        .onFocusChanged { isSliderFocused = it.hasFocus }
                                         .padding(horizontal = 4.dp),
                                     thumb = {
                                         Box(
@@ -3542,7 +4291,7 @@ fun VideoPlayerScreen(
                                         ) {
                                             // Floating Bubble
                                             androidx.compose.animation.AnimatedVisibility(
-                                                visible = seekDeltaAccumulator != 0L,
+                                                visible = seekDeltaAccumulator != 0L && !isContinuousScrubbing,
                                                 enter = fadeIn() + slideInVertically(initialOffsetY = { 20 }),
                                                 exit = fadeOut() + slideOutVertically(targetOffsetY = { 20 }),
                                                 modifier = Modifier.offset(y = (-40).dp)
@@ -3639,11 +4388,59 @@ fun VideoPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left side: clean & empty for VOD; Live TV prev/next channel buttons if applicable
+                        // Left side: Series "Bölümler" button (only for series) or Live TV prev/next channel buttons
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (hasSeriesEpisodeSwitcher) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isEpisodeDrawerOpen) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.14f)
+                                    },
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isEpisodeDrawerOpen) {
+                                            Color.White.copy(alpha = 0.7f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.28f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.06f)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            controlsInteractionNonce++
+                                            isEpisodeDrawerOpen = true
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.List,
+                                            contentDescription = "Bölümler",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Bölümler",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                             if (hasAdjacentLiveChannels) {
                                 Box(
                                     modifier = Modifier
@@ -3676,11 +4473,45 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        // Right side: CC, Aspect Ratio (direct cycle), Settings
+                        // Right side: Dialogue Boost, CC, Aspect Ratio (direct cycle), Settings
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isDialogueBoostEnabled) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .then(
+                                        if (isDialogueBoostEnabled) {
+                                            Modifier.border(
+                                                width = 1.dp,
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                                shape = CircleShape
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { toggleDialogueBoost() }
+                                    .padding(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.RecordVoiceOver,
+                                    contentDescription = "Diyalog Güçlendirme",
+                                    tint = if (isDialogueBoostEnabled) MaterialTheme.colorScheme.primary else Color.White
+                                )
+                            }
                             if (!isLiveTv || subtitleTracks.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
@@ -3728,44 +4559,46 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Next Episode Card for Series (last 45 seconds)
-        val isNextEpisodeCardVisible = isSeries && latestHasNextEpisode && 
-                                       totalDurationMs > 0 && 
-                                       (totalDurationMs - currentPositionMs) <= 45_000L && 
-                                       errorMessage == null &&
-                                       !isSwitchingSource
-
+        // Auto-Next Episode Countdown Card for Series (last 40s or last 3% of duration)
         AnimatedVisibility(
-            visible = isNextEpisodeCardVisible && activeModal == PlayerSettingsModal.NONE,
-            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 3 }),
-            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 3 }),
+            visible = isAutoNextCardVisible,
+            enter = fadeIn(animationSpec = tween(220)) + slideInHorizontally(
+                animationSpec = tween(240),
+                initialOffsetX = { it / 2 }
+            ),
+            exit = fadeOut(animationSpec = tween(180)) + slideOutHorizontally(
+                animationSpec = tween(200),
+                targetOffsetX = { it / 2 }
+            ),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(bottom = if (areControlsVisible) 130.dp else 40.dp, end = 32.dp)
+                .navigationBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 24.dp, vertical = 12.dp)
+                .padding(
+                    bottom = if (areControlsVisible) 136.dp else 32.dp,
+                    end = 24.dp
+                )
         ) {
-            Surface(
-                color = Color(0xD90A0C12),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { latestOnPlayNextEpisode() }
-                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
-            ) {
-                Column(modifier = Modifier.padding(16.dp).width(200.dp)) {
-                    Text("Sonraki Bölüm", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    val remainingSecs = ((totalDurationMs - currentPositionMs) / 1000L).coerceAtLeast(0)
-                    Text("$remainingSecs saniye", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { 1f - (remainingSecs / 45f).coerceIn(0f, 1f) },
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.White.copy(alpha = 0.2f),
-                        modifier = Modifier.fillMaxWidth().height(4.dp)
-                    )
+            AutoNextEpisodeCard(
+                nextEpisode = nextEpisode,
+                countdownSeconds = autoNextCountdownSeconds,
+                watchNowFocusRequester = autoNextWatchNowFocusRequester,
+                onFocusStateChanged = { focused -> isAutoNextCardFocused = focused },
+                onWatchNow = {
+                    if (!didAutoTriggerNext && !isSwitchingSource) {
+                        didAutoTriggerNext = true
+                        val dur = activeExoPlayer?.duration?.coerceAtLeast(0L) ?: totalDurationMs
+                        if (dur > 0L) {
+                            latestOnProgressUpdate(dur, dur)
+                        }
+                        latestOnPlayNextEpisode()
+                    }
+                },
+                onCancel = {
+                    isAutoNextDismissedForEpisode = true
+                    isAutoNextCardFocused = false
                 }
-            }
+            )
         }
 
         // Transparent Frosted-Glass Mini Channel Strip (Quick EPG / Zap) on Live TV when controls are hidden
@@ -3827,7 +4660,8 @@ fun VideoPlayerScreen(
             errorMessage == null &&
             activeModal == PlayerSettingsModal.NONE &&
             !isFillLoadingVisible &&
-            !isAmbientModeActive
+            !isAmbientModeActive &&
+            !isXRayPanelOpen
         val isWidePausedLayout = isLandscape || isTv
         AnimatedVisibility(
             visible = showPausedContentOverlay,
@@ -3874,7 +4708,7 @@ fun VideoPlayerScreen(
 
         // Initial Playback Smart Signs Overlay (shown for ~5s on initial video play start)
         AnimatedVisibility(
-            visible = showSmartSignsOverlay && currentSmartSigns.isNotEmpty(),
+            visible = showSmartSignsOverlay && currentSmartSigns.isNotEmpty() && !isXRayPanelOpen && !areControlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -3912,20 +4746,19 @@ fun VideoPlayerScreen(
         }
 
         // Top-right cluster:
-        // - Left: Cast / Screen Share icon (Icons.Rounded.Cast) — visible ONLY on phone/tablet, hidden on TV.
-        // - Right: Video Quality Badge (e.g., 1080p FHD).
+        // Grouping Cast, Oyuncular (X-Ray), Quality Badge, and Screen Rotation.
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
-                .padding(top = 6.dp, end = if (areControlsVisible && !isTv) 54.dp else 14.dp),
+                .padding(top = 6.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!isTv) {
                 AnimatedVisibility(
-                    visible = errorMessage == null && !isFillLoadingVisible && areControlsVisible,
+                    visible = errorMessage == null && !isFillLoadingVisible && areControlsVisible && !isXRayPanelOpen,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -3956,10 +4789,56 @@ fun VideoPlayerScreen(
                 }
             }
 
+            if (!isLiveTv) {
+                // Oyuncular (X-Ray)
+                AnimatedVisibility(
+                    visible = errorMessage == null && !isFillLoadingVisible && !isXRayPanelOpen && (areControlsVisible || (!isPlaying && !isTv)),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xCC8B5CF6),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier
+                            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+                            .clickable {
+                                controlsInteractionNonce++
+                                isXRayPanelOpen = true
+                                expandedActorId = -1
+                                activeExoPlayer?.pause()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = "Oyuncular (X-Ray)",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Oyuncular",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
             AnimatedVisibility(
                 visible = topRightQualityBadgeText != null &&
                     errorMessage == null &&
                     !isFillLoadingVisible &&
+                    !isXRayPanelOpen &&
                     (areControlsVisible || showQualityPulse),
                 enter = fadeIn(),
                 exit = fadeOut()
@@ -4012,6 +4891,44 @@ fun VideoPlayerScreen(
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
+                    }
+                }
+            }
+
+            if (!isTv) {
+                // Ekran Döndürme
+                AnimatedVisibility(
+                    visible = areControlsVisible && !isXRayPanelOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xCC12141C),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier.clickable {
+                            isLandscape = !isLandscape
+                            activity?.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            }
+                        }
+                    ) {
+                        Box(
+                            modifier = Modifier.size(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ScreenRotation,
+                                contentDescription = if (isLandscape) "Dikey Konuma Geç" else "Yatay Konuma Geç",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -4090,7 +5007,7 @@ fun VideoPlayerScreen(
 
         // 3 saniyelik kısa sessiz geçiş bilgi etiketi ("1080p kaynağa geçildi") — odak almaz
         AnimatedVisibility(
-            visible = qualityUpgradeToastText != null && activeModal == PlayerSettingsModal.NONE,
+            visible = qualityUpgradeToastText != null && activeModal == PlayerSettingsModal.NONE && !isXRayPanelOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -4128,7 +5045,7 @@ fun VideoPlayerScreen(
 
         // Emniyet Kuralı 2: Odak çalmayan, 10 sn sonra kendiliğinden kapanan dokunmatik + D-Pad uyumlu köşe onay çubuğu
         AnimatedVisibility(
-            visible = visibleUpgradePrompt != null && activeModal == PlayerSettingsModal.NONE && errorMessage == null,
+            visible = visibleUpgradePrompt != null && activeModal == PlayerSettingsModal.NONE && errorMessage == null && !isXRayPanelOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -4154,8 +5071,12 @@ fun VideoPlayerScreen(
                             val wasFocused = isUpgradePromptFocused
                             visibleUpgradePrompt = null
                             isUpgradePromptFocused = false
-                            if (wasFocused && areControlsVisible) {
-                                playPauseFocusRequester.safeRequestFocus()
+                            if (wasFocused) {
+                                if (areControlsVisible) {
+                                    playPauseFocusRequester.safeRequestFocus()
+                                } else {
+                                    runCatching { playerRootFocusRequester.requestFocus() }
+                                }
                             }
                             executeSingleDecoder1080pSwitch(prompt, showAutoToast = true)
                         }
@@ -4405,9 +5326,79 @@ fun VideoPlayerScreen(
             )
         }
 
+        // Continuous D-Pad Scrubbing Speed Badge (">> 2x", ">> 4x", "<< 8x", ">> 16x", ">> 32x")
+        AnimatedVisibility(
+            visible = isContinuousScrubbing && activeModal == PlayerSettingsModal.NONE,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -40 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -40 }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                .padding(top = 16.dp)
+        ) {
+            val directionSymbol = if (continuousScrubDirection < 0) "<<" else ">>"
+            Surface(
+                color = Color(0xDD0D101B),
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)),
+                shadowElevation = 8.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "$directionSymbol ${continuousScrubSpeedMultiplier}x",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                    scrubPositionMs?.let { posMs ->
+                        Text(
+                            text = formatTime(posMs),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Temporary Hold-for-2x Speed Indicator ("2x >>")
+        AnimatedVisibility(
+            visible = isHold2xSpeedActive && !isContinuousScrubbing && activeModal == PlayerSettingsModal.NONE,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -40 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -40 }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 10.dp)
+                .padding(top = 16.dp)
+        ) {
+            Surface(
+                color = Color(0xCC0D101B),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+            ) {
+                Text(
+                    text = "2x >>",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                )
+            }
+        }
+
         // UI Toast Overlay (Top-center for 1.2 seconds)
     AnimatedVisibility(
-        visible = uiToastMessage != null && activeModal == PlayerSettingsModal.NONE,
+        visible = uiToastMessage != null && !isHold2xSpeedActive && !isContinuousScrubbing && activeModal == PlayerSettingsModal.NONE,
         enter = fadeIn() + slideInVertically(initialOffsetY = { -50 }),
         exit = fadeOut() + slideOutVertically(targetOffsetY = { -50 }),
         modifier = Modifier
@@ -4653,6 +5644,7 @@ fun VideoPlayerScreen(
                         label = "Kapalı",
                         selected = areSubtitlesOff,
                         onClick = {
+                            smartRewindTempSubtitleActive = false
                             areSubtitlesOff = true
                             activeExoPlayer?.let { p ->
                                 p.trackSelectionParameters = p.trackSelectionParameters
@@ -4671,6 +5663,7 @@ fun VideoPlayerScreen(
                                 label = sub.label,
                                 selected = !areSubtitlesOff && sub.isSelected,
                                 onClick = {
+                                    smartRewindTempSubtitleActive = false
                                     areSubtitlesOff = false
                                     activeExoPlayer?.let { p ->
                                         p.trackSelectionParameters = p.trackSelectionParameters
@@ -4699,6 +5692,15 @@ fun VideoPlayerScreen(
                         modifier = Modifier.padding(vertical = 10.dp)
                     )
 
+                    SettingsMenuCardRow(
+                        icon = Icons.Default.TextFields,
+                        title = "Altyazı Stili",
+                        value = formatLiveSubtitleStyleSummary(livePlaybackSettings),
+                        onClick = { activeModal = PlayerSettingsModal.SUBTITLE_STYLE }
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
                     Button(
                         onClick = { activeModal = PlayerSettingsModal.EXTERNAL_SUBTITLE },
                         modifier = Modifier.fillMaxWidth(),
@@ -4719,6 +5721,88 @@ fun VideoPlayerScreen(
                             fontSize = 13.sp
                         )
                     }
+                }
+            }
+
+            PlayerSettingsModal.SUBTITLE_STYLE -> {
+                PlayerSelectionDialog(
+                    title = "Altyazı Stili",
+                    onDismiss = { activeModal = PlayerSettingsModal.NONE }
+                ) {
+                    // Canlı stil önizlemesi (arka plandaki video altyazısı da eşzamanlı güncellenir)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A0D16))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val previewBg = Color(livePlaybackSettings.subtitleBackgroundStyle.argbColor)
+                        val previewTextColor = Color(livePlaybackSettings.subtitleTextColorHex)
+                        val previewFontSp = (14f * livePlaybackSettings.subtitleTextSizeScale)
+                            .coerceIn(11f, 22f)
+                            .sp
+                        Text(
+                            text = "Canlı altyazı önizleme",
+                            color = previewTextColor,
+                            fontSize = previewFontSp,
+                            fontWeight = if (livePlaybackSettings.subtitleBold) FontWeight.Bold else FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(previewBg)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    SectionHeader("Boyut")
+                    val currentScale = livePlaybackSettings.subtitleTextSizeScale
+                    SelectionRow(
+                        label = "Küçük",
+                        selected = currentScale < 1.0f,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textSizeScale = 0.85f) }
+                    )
+                    SelectionRow(
+                        label = "Orta",
+                        selected = currentScale in 1.0f..1.30f,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textSizeScale = 1.15f) }
+                    )
+                    SelectionRow(
+                        label = "Büyük",
+                        selected = currentScale > 1.30f,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textSizeScale = 1.45f) }
+                    )
+
+                    SectionHeader("Yazı Rengi")
+                    SelectionRow(
+                        label = "Beyaz",
+                        selected = livePlaybackSettings.subtitleTextColorHex == 0xFFFFFFFFL,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textColorHex = 0xFFFFFFFFL) }
+                    )
+                    SelectionRow(
+                        label = "Sarı",
+                        selected = livePlaybackSettings.subtitleTextColorHex == 0xFFFFEB3BL,
+                        onClick = { applyAndPersistLiveSubtitleStyle(textColorHex = 0xFFFFEB3BL) }
+                    )
+
+                    SectionHeader("Arka Plan")
+                    SelectionRow(
+                        label = "Şeffaf",
+                        selected = livePlaybackSettings.subtitleBackgroundStyle == SubtitleBackgroundStyle.NONE,
+                        onClick = { applyAndPersistLiveSubtitleStyle(backgroundStyle = SubtitleBackgroundStyle.NONE) }
+                    )
+                    SelectionRow(
+                        label = "Yarı Saydam Siyah",
+                        selected = livePlaybackSettings.subtitleBackgroundStyle == SubtitleBackgroundStyle.SEMI_TRANSPARENT,
+                        onClick = { applyAndPersistLiveSubtitleStyle(backgroundStyle = SubtitleBackgroundStyle.SEMI_TRANSPARENT) }
+                    )
+                    SelectionRow(
+                        label = "Siyah Kutu",
+                        selected = livePlaybackSettings.subtitleBackgroundStyle == SubtitleBackgroundStyle.SOLID_BLACK,
+                        onClick = { applyAndPersistLiveSubtitleStyle(backgroundStyle = SubtitleBackgroundStyle.SOLID_BLACK) }
+                    )
                 }
             }
 
@@ -4749,6 +5833,7 @@ fun VideoPlayerScreen(
                     onSelectResult = { res ->
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleResult(res, pos).onSuccess { track ->
+                            smartRewindTempSubtitleActive = false
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
                             activeModal = PlayerSettingsModal.NONE
@@ -4757,6 +5842,7 @@ fun VideoPlayerScreen(
                     onSubmitUrl = { url, lang ->
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleUrl(url, lang, pos).onSuccess { track ->
+                            smartRewindTempSubtitleActive = false
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
                             activeModal = PlayerSettingsModal.NONE
@@ -4765,6 +5851,7 @@ fun VideoPlayerScreen(
                     onPickLocalFile = { uri, fileName, lang ->
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleUri(uri, fileName, lang, pos).onSuccess { track ->
+                            smartRewindTempSubtitleActive = false
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
                             activeModal = PlayerSettingsModal.NONE
@@ -4834,6 +5921,8 @@ fun VideoPlayerScreen(
                             label = if (speed == 1.0f) "1.0x (Normal)" else "${formatSpeed(speed)}x",
                             selected = playbackSpeed == speed,
                             onClick = {
+                                isHold2xSpeedActive = false
+                                speedBeforeHold2x = speed
                                 playbackSpeed = speed
                                 activeExoPlayer?.playbackParameters = PlaybackParameters(speed)
                                 activeModal = PlayerSettingsModal.NONE
@@ -4873,6 +5962,12 @@ fun VideoPlayerScreen(
                     title = "Ayarlar",
                     onDismiss = { activeModal = PlayerSettingsModal.NONE }
                 ) {
+                    SettingsToggleCardRow(
+                        icon = Icons.Default.RecordVoiceOver,
+                        title = "Diyalog Güçlendirme",
+                        checked = isDialogueBoostEnabled,
+                        onToggle = { toggleDialogueBoost() }
+                    )
                     SettingsMenuCardRow(
                         icon = Icons.Default.Link,
                         title = "Kaynak",
@@ -4891,6 +5986,12 @@ fun VideoPlayerScreen(
                             title = "Altyazı",
                             value = activeSubtitleSummary,
                             onClick = { activeModal = PlayerSettingsModal.SUBTITLE }
+                        )
+                        SettingsMenuCardRow(
+                            icon = Icons.Default.TextFields,
+                            title = "Altyazı Stili",
+                            value = formatLiveSubtitleStyleSummary(livePlaybackSettings),
+                            onClick = { activeModal = PlayerSettingsModal.SUBTITLE_STYLE }
                         )
                     }
                     if (videoQualities.isNotEmpty()) {
@@ -4995,6 +6096,52 @@ fun VideoPlayerScreen(
             }
 
             PlayerSettingsModal.NONE -> Unit
+        }
+
+        XRayCastPanel(
+            isOpen = isXRayPanelOpen,
+            isTv = isTv,
+            isLandscape = isLandscape,
+            onClose = { closeXRayPanelAndResume() },
+            castList = xrayCastList,
+            isLoading = isXrayLoading,
+            expandedActorId = expandedActorId,
+            onActorClick = { id ->
+                expandedActorId = if (expandedActorId == id) -1 else id
+            },
+            expandedActorDetail = expandedActorDetail,
+            isActorDetailLoading = isActorDetailLoading
+        )
+
+        if (hasSeriesEpisodeSwitcher) {
+            SeriesEpisodeSwitcherDrawer(
+                isOpen = isEpisodeDrawerOpen,
+                episodes = seriesEpisodes,
+                currentEpisodeUrl = currentEpisodeUrl,
+                seriesTitle = mediaItem.title.substringBefore(" - ").trim(),
+                isTv = isTv,
+                isLandscape = isLandscape,
+                isSwitching = isSwitchingSource,
+                onSelectEpisode = { chosenEpisode ->
+                    val chosenKey = WatchProgressHelper.normalizeEpisodeKey(chosenEpisode.url)
+                    val activeKey = WatchProgressHelper.normalizeEpisodeKey(currentEpisodeUrl)
+                    isEpisodeDrawerOpen = false
+                    controlsInteractionNonce++
+                    if (chosenKey != activeKey) {
+                        val player = activeExoPlayer
+                        val dur = player?.duration?.coerceAtLeast(0L) ?: totalDurationMs
+                        val pos = player?.currentPosition?.coerceAtLeast(0L) ?: currentPositionMs
+                        if (hasReachedReady && dur > 0L && pos >= 5_000L) {
+                            latestOnProgressUpdate(pos, dur)
+                        }
+                        latestOnSelectEpisode(chosenEpisode)
+                    }
+                },
+                onClose = {
+                    isEpisodeDrawerOpen = false
+                    controlsInteractionNonce++
+                }
+            )
         }
     }
 }
@@ -5481,6 +6628,125 @@ private fun SettingsMenuCardRow(
             )
         }
     }
+}
+
+@Composable
+private fun SettingsToggleCardRow(
+    icon: ImageVector,
+    title: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val initialFocusProvider = LocalSelectionDialogInitialFocus.current
+    val rowFocusRequester = remember { initialFocusProvider?.invoke() }
+    var isFocused by remember { mutableStateOf(false) }
+
+    val cardBg = when {
+        isFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.07f)
+    }
+    val borderColor = when {
+        isFocused -> MaterialTheme.colorScheme.primary
+        checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+        else -> Color.White.copy(alpha = 0.14f)
+    }
+    val rowShape = RoundedCornerShape(if (isTv) 14.dp else 11.dp)
+
+    Surface(
+        shape = rowShape,
+        color = cardBg,
+        border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(rowShape)
+            .tvFocusHighlight(
+                shape = rowShape,
+                borderWidth = 2.dp,
+                scaleOnFocus = 1.02f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onToggle
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (isTv) 13.dp else 11.dp,
+                    vertical = if (isTv) 8.dp else 6.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (isFocused || checked) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(if (isTv) 20.dp else 18.dp)
+            )
+            Spacer(modifier = Modifier.width(if (isTv) 12.dp else 9.dp))
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = if (isTv) 14.sp else 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = null, // Row click handles both Touch and TV D-Pad OK cleanly
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                    uncheckedBorderColor = Color.White.copy(alpha = 0.30f)
+                )
+            )
+        }
+    }
+}
+
+private fun formatLiveSubtitleStyleSummary(settings: PlaybackSettings): String {
+    val sizeLabel = when {
+        settings.subtitleTextSizeScale < 1.0f -> "Küçük"
+        settings.subtitleTextSizeScale > 1.30f -> "Büyük"
+        else -> "Orta"
+    }
+    val colorLabel = when (settings.subtitleTextColorHex) {
+        0xFFFFEB3BL -> "Sarı"
+        0xFFFFFFFFL -> "Beyaz"
+        else -> SubtitleStyleDefaults.colorNameTr(settings.subtitleTextColorHex)
+    }
+    return "$sizeLabel • $colorLabel"
+}
+
+private fun selectSmartRewindSubtitleTrack(tracks: List<SubtitleTrackUi>): SubtitleTrackUi? {
+    if (tracks.isEmpty()) return null
+    val trLocale = Locale("tr", "TR")
+    val turkishMatch = tracks.firstOrNull { track ->
+        val fmt = track.group.getTrackFormat(track.trackIndex)
+        val lang = fmt.language?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val labelLower = track.label.lowercase(trLocale)
+        lang == "tr" ||
+            lang == "tur" ||
+            lang.startsWith("tr-") ||
+            lang.startsWith("tr_") ||
+            labelLower.contains("türkçe") ||
+            labelLower.contains("turkce") ||
+            labelLower.contains("turkish")
+    }
+    return turkishMatch ?: tracks.firstOrNull()
 }
 
 @Composable
@@ -7150,6 +8416,1067 @@ private fun PausedContentSideCard(
         }
     }
 }
+
+private fun formatBirthdayTr(birthday: String?): String {
+    if (birthday.isNullOrBlank()) return ""
+    val trimmed = birthday.trim()
+    val parts = trimmed.split("-")
+    return if (parts.size >= 3 && parts[0].length == 4) {
+        "${parts[2].padStart(2, '0')}.${parts[1].padStart(2, '0')}.${parts[0]}"
+    } else {
+        trimmed
+    }
+}
+
+private fun calculateAgeFromBirthday(birthday: String?): String {
+    if (birthday.isNullOrBlank()) return ""
+    return runCatching {
+        val parts = birthday.trim().split("-")
+        if (parts.size >= 3) {
+            val birthYear = parts[0].toInt()
+            val birthMonth = parts[1].toInt()
+            val birthDay = parts[2].toInt()
+            val today = java.util.Calendar.getInstance()
+            var age = today.get(java.util.Calendar.YEAR) - birthYear
+            val currentMonth = today.get(java.util.Calendar.MONTH) + 1
+            val currentDay = today.get(java.util.Calendar.DAY_OF_MONTH)
+            if (currentMonth < birthMonth || (currentMonth == birthMonth && currentDay < birthDay)) {
+                age--
+            }
+            if (age in 0..120) "$age yaş" else ""
+        } else ""
+    }.getOrDefault("")
+}
+
+@Composable
+private fun XRayCastPanel(
+    isOpen: Boolean,
+    isTv: Boolean,
+    isLandscape: Boolean,
+    onClose: () -> Unit,
+    castList: List<com.example.falcontv.data.tmdb.TmdbCastMember>,
+    isLoading: Boolean,
+    expandedActorId: Int,
+    onActorClick: (Int) -> Unit,
+    expandedActorDetail: com.example.falcontv.data.tmdb.TmdbPersonDetailResponse?,
+    isActorDetailLoading: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!isOpen) return
+
+    val xrayListState = rememberLazyListState()
+    val itemFocusRequesters = remember(castList) {
+        castList.associate { it.id to FocusRequester() }
+    }
+    val closeButtonFocusRequester = remember { FocusRequester() }
+    var didRequestInitialFocus by remember(isOpen) { mutableStateOf(false) }
+
+    LaunchedEffect(isOpen, isLoading, castList) {
+        if (!isOpen) return@LaunchedEffect
+        if (!isLoading && castList.isNotEmpty() && !didRequestInitialFocus) {
+            didRequestInitialFocus = true
+            delay(80L)
+            val targetId = if (expandedActorId > 0) expandedActorId else castList.first().id
+            itemFocusRequesters[targetId]?.safeRequestFocus()
+        } else if (isLoading || castList.isEmpty()) {
+            delay(80L)
+            closeButtonFocusRequester.safeRequestFocus()
+        }
+    }
+
+    LaunchedEffect(expandedActorId, isActorDetailLoading, expandedActorDetail?.id) {
+        if (expandedActorId > 0) {
+            val expandedIndex = castList.indexOfFirst { it.id == expandedActorId }
+            if (expandedIndex >= 0) {
+                xrayListState.animateScrollToItem(index = expandedIndex, scrollOffset = 0)
+                itemFocusRequesters[expandedActorId]?.safeRequestFocus()
+            }
+        }
+    }
+
+    val panelWidthModifier = if (isTv || isLandscape) {
+        Modifier
+            .widthIn(min = 340.dp, max = 420.dp)
+            .width(if (isTv) 396.dp else 368.dp)
+    } else {
+        Modifier
+            .fillMaxWidth(0.86f)
+            .widthIn(max = 380.dp)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Black.copy(alpha = 0.88f),
+                        0.45f to Color.Black.copy(alpha = 0.72f),
+                        0.72f to Color.Black.copy(alpha = 0.30f),
+                        1.0f to Color.Transparent
+                    )
+                )
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose
+            )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxHeight()
+                .then(panelWidthModifier)
+                .align(Alignment.CenterStart)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
+            color = Color.Transparent,
+            shape = androidx.compose.ui.graphics.RectangleShape
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .tvSafeOverscanPadding(isTv = isTv, horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = Color(0xFF8B5CF6),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Oyuncular (X-Ray)",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .focusRequester(closeButtonFocusRequester)
+                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF8B5CF6),
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                } else if (castList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Oyuncu bilgisi bulunamadı.",
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = xrayListState,
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        itemsIndexed(
+                            items = castList,
+                            key = { _, actor -> actor.id }
+                        ) { _, actor ->
+                            val isExpanded = expandedActorId == actor.id
+                            val itemFocusRequester = itemFocusRequesters[actor.id] ?: remember { FocusRequester() }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isExpanded) Color(0xEB1B1829) else Color.White.copy(alpha = 0.10f),
+                                border = BorderStroke(
+                                    width = if (isExpanded) 1.5.dp else 1.dp,
+                                    color = if (isExpanded) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(itemFocusRequester)
+                                    .tvFocusHighlight(
+                                        shape = RoundedCornerShape(12.dp),
+                                        scaleOnFocus = 1.02f
+                                    )
+                                    .clickable {
+                                        onActorClick(actor.id)
+                                    }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        if (actor.fullProfileUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = actor.fullProfileUrl,
+                                                contentDescription = actor.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.15f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Person,
+                                                    contentDescription = null,
+                                                    tint = Color.White.copy(alpha = 0.6f)
+                                                )
+                                            }
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = actor.name,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val charName = actor.character?.trim()
+                                            Text(
+                                                text = if (!charName.isNullOrBlank()) charName else "Oyuncu",
+                                                color = Color.White.copy(alpha = 0.72f),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    if (isExpanded) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        if (isActorDetailLoading) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = Color(0xFF8B5CF6),
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            }
+                                        } else if (expandedActorDetail != null && expandedActorDetail.id == actor.id) {
+                                            val birthday = expandedActorDetail.birthday
+                                            val formattedBirth = formatBirthdayTr(birthday)
+                                            val ageStr = calculateAgeFromBirthday(birthday)
+                                            val birthSummary = buildString {
+                                                if (formattedBirth.isNotBlank()) {
+                                                    append(formattedBirth)
+                                                    if (ageStr.isNotBlank()) append(" ($ageStr)")
+                                                }
+                                            }
+                                            val placeOfBirth = expandedActorDetail.placeOfBirth?.trim().orEmpty()
+
+                                            if (birthSummary.isNotBlank() || placeOfBirth.isNotBlank()) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    if (birthSummary.isNotBlank()) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "Doğum:",
+                                                                color = Color.White.copy(alpha = 0.60f),
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1
+                                                            )
+                                                            Text(
+                                                                text = birthSummary,
+                                                                color = Color.White.copy(alpha = 0.92f),
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (placeOfBirth.isNotBlank()) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "Yer:",
+                                                                color = Color.White.copy(alpha = 0.60f),
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1
+                                                            )
+                                                            Text(
+                                                                text = placeOfBirth,
+                                                                color = Color.White.copy(alpha = 0.88f),
+                                                                fontSize = 11.5.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                            }
+
+                                            val top3Credits = remember(expandedActorDetail) {
+                                                expandedActorDetail.combinedCredits?.cast.orEmpty()
+                                                    .filter { !it.displayTitle.isNullOrBlank() }
+                                                    .sortedByDescending { it.popularity ?: 0.0 }
+                                                    .distinctBy { it.displayTitle }
+                                                    .take(3)
+                                            }
+
+                                            if (top3Credits.isNotEmpty()) {
+                                                Text(
+                                                    text = "Diğer Yapımlar:",
+                                                    color = Color(0xFFA78BFA),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    top3Credits.forEach { credit ->
+                                                        val yearStr = credit.releaseYear.ifBlank { "" }
+                                                        Text(
+                                                            text = "• ${credit.displayTitle}${if (yearStr.isNotBlank()) " ($yearStr)" else ""}",
+                                                            color = Color.White.copy(alpha = 0.90f),
+                                                            fontSize = 11.5.sp,
+                                                            lineHeight = 15.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoNextEpisodeCard(
+    nextEpisode: Episode?,
+    countdownSeconds: Int,
+    watchNowFocusRequester: FocusRequester,
+    onFocusStateChanged: (Boolean) -> Unit,
+    onWatchNow: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val nextTitle = remember(nextEpisode) {
+        PlayerPlaybackHelper.formatNextEpisodeCardTitle(nextEpisode)
+    }
+    val thumbUrl = nextEpisode?.thumbnailUrl?.trim().orEmpty()
+    val safeSeconds = countdownSeconds.coerceIn(0, 10)
+    val animatedProgress by animateFloatAsState(
+        targetValue = ((10 - safeSeconds) / 10f).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 450, easing = LinearEasing),
+        label = "autoNextCountdownProgress"
+    )
+    var isWatchFocused by remember { mutableStateOf(false) }
+    var isCancelFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isWatchFocused, isCancelFocused) {
+        onFocusStateChanged(isWatchFocused || isCancelFocused)
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    Surface(
+        color = Color(0xEB0A0D16),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.2.dp, primaryColor.copy(alpha = 0.62f)),
+        shadowElevation = 14.dp,
+        modifier = modifier.widthIn(min = 286.dp, max = 356.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (thumbUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .width(84.dp)
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                    ) {
+                        AsyncImage(
+                            model = thumbUrl,
+                            contentDescription = nextTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = nextTitle,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Sonraki Bölüm $safeSeconds sn içinde başlıyor",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                color = primaryColor,
+                trackColor = Color.White.copy(alpha = 0.18f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = primaryColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(watchNowFocusRequester)
+                        .onFocusChanged { isWatchFocused = it.isFocused }
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(12.dp),
+                            borderWidth = 2.5.dp,
+                            scaleOnFocus = 1.04f
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onWatchNow
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Hemen İzle",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                    modifier = Modifier
+                        .onFocusChanged { isCancelFocused = it.isFocused }
+                        .tvFocusHighlight(
+                            shape = RoundedCornerShape(12.dp),
+                            borderWidth = 2.dp,
+                            scaleOnFocus = 1.04f
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCancel
+                        )
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "İptal",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeriesEpisodeSwitcherDrawer(
+    isOpen: Boolean,
+    episodes: List<Episode>,
+    currentEpisodeUrl: String,
+    seriesTitle: String,
+    isTv: Boolean,
+    isLandscape: Boolean,
+    isSwitching: Boolean,
+    onSelectEpisode: (Episode) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val episodesBySeason = remember(episodes) {
+        PlayerPlaybackHelper.groupEpisodesBySeason(episodes)
+    }
+    val seasonNumbers = remember(episodesBySeason) {
+        episodesBySeason.keys.toList()
+    }
+    val activeEpisodeKey = remember(currentEpisodeUrl) {
+        WatchProgressHelper.normalizeEpisodeKey(currentEpisodeUrl)
+    }
+    val activeSeason = remember(episodesBySeason, currentEpisodeUrl) {
+        PlayerPlaybackHelper.findSeasonForEpisode(episodesBySeason, currentEpisodeUrl)
+    }
+
+    var selectedSeason by remember(episodesBySeason) { mutableIntStateOf(activeSeason) }
+    val seasonRowState = rememberLazyListState()
+    val episodeListState = rememberLazyListState()
+    val initialItemFocusRequester = remember { FocusRequester() }
+
+    val selectedSeasonEpisodes = remember(episodesBySeason, selectedSeason) {
+        episodesBySeason[selectedSeason].orEmpty()
+    }
+    val activeIndexInSelectedSeason = remember(selectedSeasonEpisodes, activeEpisodeKey) {
+        if (activeEpisodeKey.isBlank()) {
+            -1
+        } else {
+            selectedSeasonEpisodes.indexOfFirst {
+                WatchProgressHelper.normalizeEpisodeKey(it.url) == activeEpisodeKey
+            }
+        }
+    }
+
+    // Sync selected season & scroll to currently playing episode whenever drawer opens
+    LaunchedEffect(isOpen, activeSeason) {
+        if (isOpen) {
+            selectedSeason = activeSeason
+            val seasonIdx = seasonNumbers.indexOf(activeSeason)
+            if (seasonIdx >= 0) {
+                runCatching { seasonRowState.scrollToItem(seasonIdx) }
+            }
+        }
+    }
+
+    LaunchedEffect(isOpen, selectedSeason, activeIndexInSelectedSeason) {
+        if (!isOpen) return@LaunchedEffect
+        val targetIndex = if (activeIndexInSelectedSeason >= 0) activeIndexInSelectedSeason else 0
+        if (selectedSeasonEpisodes.isNotEmpty()) {
+            runCatching {
+                episodeListState.scrollToItem((targetIndex - 1).coerceAtLeast(0))
+            }
+        }
+        delay(100L)
+        initialItemFocusRequester.safeRequestFocus()
+    }
+
+    val useRightSideDrawer = isTv || isLandscape
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    AnimatedVisibility(
+        visible = isOpen,
+        enter = fadeIn(animationSpec = tween(180)),
+        exit = fadeOut(animationSpec = tween(180)),
+        modifier = modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.36f))
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                    ) {
+                        onClose()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClose
+                )
+        ) {
+            AnimatedVisibility(
+                visible = isOpen,
+                enter = if (useRightSideDrawer) {
+                    slideInHorizontally(animationSpec = tween(240), initialOffsetX = { it })
+                } else {
+                    slideInVertically(animationSpec = tween(240), initialOffsetY = { it })
+                },
+                exit = if (useRightSideDrawer) {
+                    slideOutHorizontally(animationSpec = tween(200), targetOffsetX = { it })
+                } else {
+                    slideOutVertically(animationSpec = tween(200), targetOffsetY = { it })
+                },
+                modifier = if (useRightSideDrawer) {
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(if (isTv) 400.dp else 350.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.64f)
+                }
+            ) {
+                val drawerShape = if (useRightSideDrawer) {
+                    RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+                } else {
+                    RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                }
+
+                Surface(
+                    shape = drawerShape,
+                    color = Color(0xE6090C14),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (useRightSideDrawer) {
+                                    Modifier
+                                        .statusBarsPadding()
+                                        .navigationBarsPadding()
+                                        .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
+                                } else {
+                                    Modifier.navigationBarsPadding()
+                                }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        // Drawer Header
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.List,
+                                    contentDescription = null,
+                                    tint = primaryColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Bölümler",
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    if (seriesTitle.isNotBlank()) {
+                                        Text(
+                                            text = seriesTitle,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onClose
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Kapat",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Season Selector Row
+                        if (seasonNumbers.isNotEmpty()) {
+                            LazyRow(
+                                state = seasonRowState,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(
+                                    items = seasonNumbers,
+                                    key = { season -> "drawer_season_$season" }
+                                ) { season ->
+                                    val isSelectedSeason = season == selectedSeason
+                                    val seasonCount = episodesBySeason[season]?.size ?: 0
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isSelectedSeason) {
+                                            primaryColor
+                                        } else {
+                                            Color.White.copy(alpha = 0.10f)
+                                        },
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (isSelectedSeason) {
+                                                Color.White.copy(alpha = 0.65f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.16f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .tvFocusHighlight(
+                                                shape = RoundedCornerShape(14.dp),
+                                                scaleOnFocus = 1.05f
+                                            )
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                selectedSeason = season
+                                            }
+                                    ) {
+                                        Text(
+                                            text = if (seasonNumbers.size == 1) {
+                                                "$season. Sezon ($seasonCount)"
+                                            } else {
+                                                "$season. Sezon"
+                                            },
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelectedSeason) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Episode List for Selected Season
+                        LazyColumn(
+                            state = episodeListState,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            itemsIndexed(
+                                items = selectedSeasonEpisodes,
+                                key = { idx, ep -> "drawer_ep_${selectedSeason}_${idx}_${ep.url}" }
+                            ) { index, episode ->
+                                val isCurrent = index == activeIndexInSelectedSeason
+                                val focusTargetIndex = if (activeIndexInSelectedSeason >= 0) activeIndexInSelectedSeason else 0
+                                val isInitialFocusTarget = index == focusTargetIndex
+                                val (episodeNumberLabel, episodeDisplayTitle) = remember(episode, index) {
+                                    PlayerPlaybackHelper.formatEpisodeDisplayInfo(episode, index)
+                                }
+                                val epThumb = episode.thumbnailUrl.trim()
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isCurrent) {
+                                        primaryColor.copy(alpha = 0.22f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.06f)
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isCurrent) 1.5.dp else 1.dp,
+                                        color = if (isCurrent) {
+                                            primaryColor.copy(alpha = 0.90f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.10f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isInitialFocusTarget) {
+                                                Modifier.focusRequester(initialItemFocusRequester)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .tvFocusHighlight(
+                                            shape = RoundedCornerShape(12.dp),
+                                            borderWidth = 2.dp,
+                                            scaleOnFocus = 1.02f,
+                                            focusedBackgroundColor = Color.White.copy(alpha = 0.14f)
+                                        )
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = !isSwitching
+                                        ) {
+                                            onSelectEpisode(episode)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        // Thumbnail or stylized episode number box
+                                        Box(
+                                            modifier = Modifier
+                                                .width(if (epThumb.isNotBlank()) 96.dp else 56.dp)
+                                                .height(56.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    if (isCurrent) {
+                                                        primaryColor.copy(alpha = 0.30f)
+                                                    } else {
+                                                        Color.White.copy(alpha = 0.09f)
+                                                    }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (epThumb.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = epThumb,
+                                                    contentDescription = episodeDisplayTitle,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(
+                                                            Color.Black.copy(alpha = if (isCurrent) 0.42f else 0.18f)
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isCurrent) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.PlayArrow,
+                                                            contentDescription = "İzleniyor",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(24.dp)
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.Center
+                                                ) {
+                                                    if (isCurrent) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.PlayArrow,
+                                                            contentDescription = "İzleniyor",
+                                                            tint = primaryColor,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = "B${index + 1}",
+                                                            color = Color.White.copy(alpha = 0.85f),
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Episode Metadata
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = episodeNumberLabel,
+                                                    color = if (isCurrent) primaryColor else Color.White.copy(alpha = 0.72f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                                if (isCurrent) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = primaryColor
+                                                    ) {
+                                                        Text(
+                                                            text = "İzleniyor",
+                                                            color = Color.White,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            Text(
+                                                text = episodeDisplayTitle,
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+
+                                            val durationMeta = episode.duration.trim()
+                                            if (durationMeta.isNotBlank() && durationMeta != "2s 42dk") {
+                                                Text(
+                                                    text = durationMeta,
+                                                    color = Color.White.copy(alpha = 0.54f),
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 
 

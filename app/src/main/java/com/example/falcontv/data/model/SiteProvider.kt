@@ -95,6 +95,15 @@ data class CastMember(
     val personId: Int = 0
 )
 
+data class ContentCollection(
+    val id: Int,
+    val name: String,
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val currentMovieTmdbId: Int = 0,
+    val items: List<ContentItem> = emptyList()
+)
+
 /**
  * Represents detailed information for a movie/series including episode list.
  */
@@ -123,7 +132,8 @@ data class ContentDetail(
     val logoUrl: String? = null,
     val platformLogoUrl: String? = null,
     val isPlatformLogoSquare: Boolean = false,
-    val similarItems: List<ContentItem> = emptyList()
+    val similarItems: List<ContentItem> = emptyList(),
+    val collection: ContentCollection? = null
 ) {
     fun getSmartSigns(): List<SmartSign> {
         val result = mutableListOf<SmartSign>()

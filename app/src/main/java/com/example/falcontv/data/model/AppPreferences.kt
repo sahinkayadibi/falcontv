@@ -190,7 +190,8 @@ data class PlaybackSettings(
     val subtitleBackgroundStyle: SubtitleBackgroundStyle = SubtitleBackgroundStyle.SEMI_TRANSPARENT,
     val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW,
     val subtitlePosition: SubtitlePosition = SubtitlePosition.MIDDLE_BOTTOM,
-    val aspectRatio: VideoAspectRatio = VideoAspectRatio.FIT
+    val aspectRatio: VideoAspectRatio = VideoAspectRatio.FIT,
+    val dialogueBoostEnabled: Boolean = false
 ) {
     fun normalized(): PlaybackSettings {
         val defaults = PlaybackSettings()
@@ -219,6 +220,7 @@ data class PlaybackSettings(
             subtitleTextColorHex = safeColor,
             subtitleBackgroundStyle = subtitleBackgroundStyle ?: defaults.subtitleBackgroundStyle,
             subtitleEdgeStyle = subtitleEdgeStyle ?: defaults.subtitleEdgeStyle,
+            subtitlePosition = subtitlePosition ?: defaults.subtitlePosition,
             aspectRatio = aspectRatio ?: defaults.aspectRatio
         )
     }
@@ -309,7 +311,9 @@ data class PlaybackSettings(
                 subtitleTextColorHex = long("subtitleTextColorHex", d.subtitleTextColorHex),
                 subtitleBackgroundStyle = enumOf("subtitleBackgroundStyle", SubtitleBackgroundStyle.values(), d.subtitleBackgroundStyle),
                 subtitleEdgeStyle = enumOf("subtitleEdgeStyle", SubtitleEdgeStyle.values(), d.subtitleEdgeStyle),
-                aspectRatio = enumOf("aspectRatio", VideoAspectRatio.values(), d.aspectRatio)
+                subtitlePosition = enumOf("subtitlePosition", SubtitlePosition.values(), d.subtitlePosition),
+                aspectRatio = enumOf("aspectRatio", VideoAspectRatio.values(), d.aspectRatio),
+                dialogueBoostEnabled = bool("dialogueBoostEnabled", d.dialogueBoostEnabled)
             ).normalized()
         }
     }

@@ -15,6 +15,7 @@ import com.example.falcontv.data.model.AppThemeMode
 import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.CastMember
+import com.example.falcontv.data.model.ContentCollection
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
@@ -78,6 +79,7 @@ import com.example.falcontv.data.sync.AccountSyncManager
 import com.example.falcontv.data.sync.SyncOutcome
 import com.example.falcontv.data.sync.SyncStatusState
 import com.example.falcontv.data.tmdb.TmdbClient
+import com.example.falcontv.data.tmdb.TmdbMovieDetail
 import com.example.falcontv.data.tmdb.resolveMoviePlatformLogo
 import com.example.falcontv.data.tmdb.toContentItem
 import com.example.falcontv.data.update.AppUpdateHelper
@@ -290,6 +292,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sniffingPageUrl: StateFlow<String?> = _sniffingPageUrl.asStateFlow()
 
     private val _currentPlayingEpisodeTitle = MutableStateFlow("")
+
+    private val _currentPlayingEpisodeUrl = MutableStateFlow("")
+    val currentPlayingEpisodeUrl: StateFlow<String> = _currentPlayingEpisodeUrl.asStateFlow()
 
     private val _streamExtractError = MutableStateFlow<String?>(null)
     val streamExtractError: StateFlow<String?> = _streamExtractError.asStateFlow()
@@ -825,6 +830,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         continueWatchingDetailPreloadJob?.cancel()
         currentContentDetailUrl = progress.contentDetailUrl
         activeWatchProgressMeta = progress
+        _currentPlayingEpisodeUrl.value = progress.episodeUrl
         pendingResumePositionMs = if (progress.isResumable) progress.positionMs else 0L
 
         val targetDetailItem = if (_selectedContentDetail.value == null) {
@@ -1427,6 +1433,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSubtitleEdgeStyle(style: SubtitleEdgeStyle) =
         updatePlaybackSettings { it.copy(subtitleEdgeStyle = style) }
 
+    fun setDialogueBoostEnabled(enabled: Boolean) =
+        updatePlaybackSettings { it.copy(dialogueBoostEnabled = enabled) }
+
+    fun updateLiveSubtitleStyle(
+        textSizeScale: Float,
+        textColorHex: Long,
+        backgroundStyle: SubtitleBackgroundStyle
+    ) = updatePlaybackSettings {
+        it.copy(
+            subtitleTextSizeScale = textSizeScale.coerceIn(
+                SubtitleStyleDefaults.MIN_TEXT_SIZE_SCALE,
+                SubtitleStyleDefaults.MAX_TEXT_SIZE_SCALE
+            ),
+            subtitleTextColorHex = textColorHex,
+            subtitleBackgroundStyle = backgroundStyle
+        )
+    }
+
     fun resetSubtitleStyle() =
         updatePlaybackSettings { it.resetSubtitleStyle() }
 
@@ -1809,7 +1833,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findAdjacentEpisodesForCurrentPlayback(): AdjacentEpisodes {
         val detail = _selectedContentDetail.value ?: return AdjacentEpisodes()
-        val currentEpUrl = activeWatchProgressMeta?.episodeUrl.orEmpty()
+        val currentEpUrl = _currentPlayingEpisodeUrl.value.ifBlank {
+            activeWatchProgressMeta?.episodeUrl.orEmpty()
+        }
         return PlayerPlaybackHelper.findAdjacentEpisodes(detail.episodes, currentEpUrl)
     }
 
@@ -3017,6 +3043,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeSwitchSourceJob = null
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
         activeWatchProgressMeta = null
+        _currentPlayingEpisodeUrl.value = ""
         pendingResumePositionMs = 0L
         _isSwitchingSource.value = false
         _streamExtractError.value = null
@@ -4616,6 +4643,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var resolvedPlatformInfo: PlatformLogoInfo? = null
                 var ageRating = ""
                 var smartSigns = emptyList<com.example.falcontv.data.model.SmartSign>()
+                var movieCollection: ContentCollection? = null
 
                 var tmdbRecs = emptyList<ContentItem>()
 
@@ -4709,10 +4737,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             castList = m.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
                             } ?: emptyList()
-                            var key = m.youtubeTrailerKey
-                            if (key == null) {
-                                key = tmdbClient.getMovieVideos(tmdbId).getOrNull()?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                            val (key, resolvedCollection) = coroutineScope {
+                                val trailerDeferred = async {
+                                    m.youtubeTrailerKey ?: tmdbClient.getMovieVideos(tmdbId).getOrNull()
+                                        ?.let { com.example.falcontv.data.tmdb.findBestYoutubeTrailerKey(it) }
+                                }
+                                val collectionDeferred = async {
+                                    fetchMovieCollection(m)
+                                }
+                                trailerDeferred.await() to collectionDeferred.await()
                             }
+                            movieCollection = resolvedCollection
                             if (key != null) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                             } else {
@@ -4789,7 +4824,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     logoUrl = logoUrl,
                     platformLogoUrl = finalPlatformLogoUrl,
                     isPlatformLogoSquare = finalIsPlatformLogoSquare,
-                    similarItems = emptyList()
+                    similarItems = emptyList(),
+                    collection = movieCollection
                 )
 
                 _selectedContentDetail.value = baseTmdbDetail.copy(
@@ -4925,6 +4961,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (resolvedPlatform != null) {
                                     recordPlatformLogoCache(isTv = false, tmdbId = tmdbId, info = resolvedPlatform)
                                 }
+                                val movieCollection = fetchMovieCollection(m)
                                 finalDetail = finalDetail.copy(
                                     title = m.title.ifBlank { finalDetail.title },
                                     backdropUrl = if (m.fullBackdropUrl.isNotBlank()) m.fullBackdropUrl else finalDetail.backdropUrl,
@@ -4948,7 +4985,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     isPlatformLogoSquare = when {
                                         resolvedPlatform != null -> if (resolvedPlatform.localLogoRes != null) false else resolvedPlatform.isSquareIcon
                                         else -> finalDetail.isPlatformLogoSquare
-                                    }
+                                    },
+                                    collection = movieCollection ?: finalDetail.collection
                                 )
                             }
                             tmdbRecs = runCatching {
@@ -5030,6 +5068,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private suspend fun fetchMovieCollection(movie: TmdbMovieDetail): ContentCollection? {
+        val colRef = movie.belongsToCollection?.takeIf { it.id > 0 } ?: return null
+        val colDetail = runCatching {
+            tmdbClient.getCollectionDetails(colRef.id).getOrNull()
+        }.getOrNull()
+        val parts = colDetail?.parts.orEmpty().map { it.toContentItem() }
+        if (parts.size < 2) return null
+        return ContentCollection(
+            id = colDetail?.id ?: colRef.id,
+            name = colDetail?.name?.takeIf { it.isNotBlank() } ?: colRef.name.orEmpty(),
+            posterUrl = colDetail?.fullPosterUrl?.ifBlank { colRef.fullPosterUrl } ?: colRef.fullPosterUrl,
+            backdropUrl = colDetail?.fullBackdropUrl?.ifBlank { colRef.fullBackdropUrl } ?: colRef.fullBackdropUrl,
+            currentMovieTmdbId = movie.id,
+            items = parts
+        )
     }
 
     suspend fun loadActorFilmography(actor: CastMember): Result<List<ContentItem>> {
@@ -5980,6 +6035,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             _currentPlayingEpisodeTitle.value = title
+            _currentPlayingEpisodeUrl.value = episode.url
             startImmediatePlayerLoading(
                 title = title,
                 posterUrl = overridePosterUrl.ifBlank { episode.thumbnailUrl },
@@ -7537,6 +7593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
         resetPlaybackRecoverySession()
         _activeLiveTvChannelId.value = null
+        _currentPlayingEpisodeUrl.value = ""
         _playingMedia.value = null
         _playingWebPage.value = null
         _isSwitchingSource.value = false

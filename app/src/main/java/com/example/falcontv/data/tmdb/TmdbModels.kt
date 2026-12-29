@@ -288,6 +288,74 @@ fun resolveMoviePlatformLogo(
     return resolveFlatrateWatchProviderLogo(watchProviders)
 }
 
+data class TmdbBelongsToCollection(
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String? = null,
+    @SerializedName("poster_path") val posterPath: String? = null,
+    @SerializedName("backdrop_path") val backdropPath: String? = null
+) {
+    val fullPosterUrl: String
+        get() = if (!posterPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+
+    val fullBackdropUrl: String
+        get() = if (!backdropPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w1280$backdropPath" else ""
+}
+
+data class TmdbCollectionPart(
+    @SerializedName("id") val id: Int,
+    @SerializedName("title") val title: String? = null,
+    @SerializedName("original_title") val originalTitle: String? = null,
+    @SerializedName("overview") val overview: String? = null,
+    @SerializedName("poster_path") val posterPath: String? = null,
+    @SerializedName("backdrop_path") val backdropPath: String? = null,
+    @SerializedName("release_date") val releaseDate: String? = null,
+    @SerializedName("vote_average") val voteAverage: Double? = null,
+    @SerializedName("vote_count") val voteCount: Int? = null,
+    @SerializedName("popularity") val popularity: Double? = null,
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null
+) {
+    val displayTitle: String
+        get() = (title?.takeIf { it.isNotBlank() } ?: originalTitle.orEmpty()).trim()
+
+    val fullPosterUrl: String
+        get() = if (!posterPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+
+    val fullBackdropUrl: String
+        get() = if (!backdropPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w1280$backdropPath" else ""
+
+    val releaseYear: String
+        get() = releaseDate?.trim()?.take(4).orEmpty()
+
+    fun toContentItem(): ContentItem = ContentItem(
+        id = "tmdb_movie_$id",
+        title = displayTitle,
+        posterUrl = fullPosterUrl,
+        backdropUrl = fullBackdropUrl.takeIf { it.isNotBlank() },
+        detailUrl = "tmdb://movie/$id",
+        category = "Film",
+        providerName = "TMDb",
+        year = releaseYear,
+        rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
+        genreIds = genreIds,
+        overview = overview?.trim()?.takeIf { it.isNotBlank() }
+    )
+}
+
+data class TmdbCollectionDetail(
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String? = null,
+    @SerializedName("overview") val overview: String? = null,
+    @SerializedName("poster_path") val posterPath: String? = null,
+    @SerializedName("backdrop_path") val backdropPath: String? = null,
+    @SerializedName("parts") val parts: List<TmdbCollectionPart>? = null
+) {
+    val fullPosterUrl: String
+        get() = if (!posterPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+
+    val fullBackdropUrl: String
+        get() = if (!backdropPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w1280$backdropPath" else ""
+}
+
 data class TmdbMovieDetail(
     @SerializedName("id") val id: Int,
     @SerializedName("title") val title: String,
@@ -305,6 +373,7 @@ data class TmdbMovieDetail(
     @SerializedName("original_language") val originalLanguage: String? = null,
     @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null,
     @SerializedName("release_dates") val releaseDates: TmdbReleaseDatesResponse? = null,
+    @SerializedName("belongs_to_collection") val belongsToCollection: TmdbBelongsToCollection? = null,
     @SerializedName("adult") val adult: Boolean? = false
 ) {
     val fullPosterUrl: String
@@ -578,4 +647,16 @@ fun extractAgeRatingFromTv(contentRatings: TmdbContentRatingsResponse?): String 
         }
     }
     return ""
+}
+
+data class TmdbPersonDetailResponse(
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String,
+    @SerializedName("birthday") val birthday: String?,
+    @SerializedName("place_of_birth") val placeOfBirth: String?,
+    @SerializedName("profile_path") val profilePath: String?,
+    @SerializedName("combined_credits") val combinedCredits: TmdbPersonCombinedCreditsResponse?
+) {
+    val fullProfileUrl: String
+        get() = if (profilePath.isNullOrBlank()) "" else "https://image.tmdb.org/t/p/w500$profilePath"
 }

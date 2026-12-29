@@ -2141,6 +2141,22 @@ fun PlatformsTabContent(
 
     val platformItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
     var lastFocusedPlatformIndex by remember { mutableStateOf<Int?>(null) }
+    val firstPlatformItemFocusRequester = remember { FocusRequester() }
+    var pendingFocusToFirstContent by remember { mutableStateOf(false) }
+
+    val selectedPlatformId = selectedPlatform?.id
+    val platformItems = (platformContentState as? CatalogUiState.Success)?.items.orEmpty()
+    val firstPlatformItemKey = platformItems.firstOrNull()?.let { "${it.id}_${it.detailUrl}" }
+
+    LaunchedEffect(selectedPlatformId, firstPlatformItemKey, platformContentState) {
+        if (pendingFocusToFirstContent && platformContentState is CatalogUiState.Success && platformItems.isNotEmpty()) {
+            delay(80L)
+            runCatching {
+                firstPlatformItemFocusRequester.requestFocus()
+            }
+            pendingFocusToFirstContent = false
+        }
+    }
 
     val visiblePlatforms = remember(orderedPlatforms, selectedCategory, normSearch, selectedPlatform) {
         orderedPlatforms.filter { platform ->
@@ -2262,6 +2278,9 @@ fun PlatformsTabContent(
                     platforms = visiblePlatforms,
                     selectedPlatformId = selectedPlatform?.id,
                     onSelectPlatform = { platform ->
+                        if (isTv) {
+                            pendingFocusToFirstContent = true
+                        }
                         if (selectedPlatform?.id == platform.id) {
                             onSelectPlatform(null)
                         } else {
@@ -2509,12 +2528,15 @@ fun PlatformsTabContent(
                             ) {
                                 rowItems.forEach { item ->
                                     val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                                    val isFirstItem = rowIdx == 0 && item == rowItems.firstOrNull()
                                     FalconPosterCard(
                                         contentItem = item,
                                         isFavorite = isFav,
                                         onClick = { onContentItemSelected(item) },
                                         onToggleFavorite = { onToggleFavorite(item) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(if (isFirstItem) Modifier.focusRequester(firstPlatformItemFocusRequester) else Modifier)
                                     )
                                 }
                                 repeat(colsCount - rowItems.size) {
