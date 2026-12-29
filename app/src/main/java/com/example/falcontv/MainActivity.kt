@@ -16,6 +16,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
@@ -66,6 +73,7 @@ import com.example.falcontv.ui.screens.CloudflareDialog
 import com.example.falcontv.ui.screens.ContentDetailScreen
 import com.example.falcontv.ui.screens.ForceHideImeOnPauseEffect
 import com.example.falcontv.ui.screens.HomeScreen
+import com.example.falcontv.ui.screens.IntroScreen
 import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProviderManagerSheet
@@ -198,6 +206,14 @@ fun FalconTvApp(
 
     var showSplashOverlay by rememberSaveable {
         mutableStateOf(viewModel.appSettings.value.showSplashAnimation)
+    }
+    val introTransitionProgress = remember {
+        Animatable(if (showSplashOverlay) 0f else 1f)
+    }
+    LaunchedEffect(showSplashOverlay) {
+        if (!showSplashOverlay && introTransitionProgress.value != 1f) {
+            introTransitionProgress.snapTo(1f)
+        }
     }
     var hasNotificationPermission by remember {
         mutableStateOf(UpdateNotificationHelper.hasNotificationPermission(context))
@@ -338,9 +354,9 @@ fun FalconTvApp(
     }
 
     // BackHandler for Exit Confirmation on Main Screen
-    val isOverlayActive = currentPlaying != null ||
+    val isOverlayActive = showSplashOverlay ||
+            currentPlaying != null ||
             playingWebPage != null ||
-
             selectedContentDetail != null ||
             isLoadingDetail ||
             isProviderManagerVisible ||
@@ -356,9 +372,13 @@ fun FalconTvApp(
         ProvideFalconStrings(language = appSettings.language) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
+                color = if (showSplashOverlay) Color.Black else MaterialTheme.colorScheme.background
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(if (showSplashOverlay) Color.Black else MaterialTheme.colorScheme.background)
+                ) {
                 BackHandler(enabled = !isOverlayActive) {
                     if (!viewModel.isAtHomeRoot()) {
                         viewModel.resetToHomeRoot()
@@ -552,11 +572,41 @@ fun FalconTvApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties {
-                    if (selectedContentDetail != null) {
-                        canFocus = false
+                .graphicsLayer {
+                    if (showSplashOverlay) {
+                        val progress = introTransitionProgress.value
+                        val homeScale = 0.78f + (0.22f * progress)
+                        scaleX = homeScale
+                        scaleY = homeScale
+                        alpha = progress
+                    } else {
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = 1f
                     }
                 }
+                .focusProperties {
+                    if (selectedContentDetail != null || showSplashOverlay) {
+                        canFocus = false
+                        onEnter = { cancelFocusChange() }
+                    }
+                }
+                .focusGroup()
+                .then(
+                    if (showSplashOverlay) {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                        .changes
+                                        .forEach { it.consume() }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             HomeScreen(
                 catalogState = catalogState,
@@ -984,13 +1034,10 @@ fun FalconTvApp(
 
 
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showSplashOverlay,
-                        exit = androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(500)) +
-                               androidx.compose.animation.scaleOut(targetScale = 1.1f, animationSpec = androidx.compose.animation.core.tween(500))
-                    ) {
-                        com.example.falcontv.ui.screens.IntroScreen(
+                    if (showSplashOverlay) {
+                        IntroScreen(
                             playIntroSound = appSettings.playIntroSound ?: isTvDevice,
+                            transitionProgress = introTransitionProgress,
                             onIntroFinished = { showSplashOverlay = false }
                         )
                     }

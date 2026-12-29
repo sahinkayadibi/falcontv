@@ -613,9 +613,9 @@ fun HomeScreen(
         }
     }
 
-    // TV'de ilk açılışta veya sekme seçildiğinde odağı doğrudan aktif ekranın ilk odaklanabilir öğesine ver
-    LaunchedEffect(activeBottomTab, isMyListView, tabSelectFocusRequestId, isTv) {
-        if (isTv && !isAnySubSheetOpen) {
+    // TV'de ilk açılışta (intro bittikten sonra) veya sekme seçildiğinde odağı doğrudan aktif ekranın ilk odaklanabilir öğesine ver
+    LaunchedEffect(activeBottomTab, isMyListView, tabSelectFocusRequestId, isTv, isSplashVisible) {
+        if (isTv && !isAnySubSheetOpen && !isSplashVisible) {
             repeat(6) { attempt ->
                 delay(if (attempt == 0) 90L else 60L)
                 if (focusTopContent()) return@LaunchedEffect
