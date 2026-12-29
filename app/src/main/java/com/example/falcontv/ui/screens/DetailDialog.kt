@@ -41,10 +41,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -92,6 +92,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -100,6 +101,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -423,6 +425,12 @@ fun ContentDetailScreen(
                     ep.episodeCode.contains(episodeSearchQuery, ignoreCase = true)
             }
         }
+    }
+    val hasAnyRatedEpisode = remember(episodesBySeason) {
+        episodesBySeason.values.any { seasonEps -> seasonEps.any { it.voteAverage > 0.0 } }
+    }
+    var selectedRatingPreviewEpisode by remember(detail.title, selectedSeason) {
+        mutableStateOf<Episode?>(null)
     }
 
     // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
@@ -1856,14 +1864,19 @@ fun ContentDetailScreen(
                     }
                 }
 
-                item(key = "episode_rating_map_$selectedSeason") {
+                if (hasAnyRatedEpisode) {
                     val currentSeasonEpisodes = episodesBySeason[selectedSeason] ?: emptyList()
-                    EpisodeRatingMap(
+                    episodeRatingMapItems(
                         episodes = currentSeasonEpisodes,
                         selectedSeason = selectedSeason,
                         onSeasonSelected = { selectedSeason = it },
                         allSeasons = episodesBySeason.keys.toList(),
+                        selectedPreviewEpisode = selectedRatingPreviewEpisode,
+                        onTogglePreviewEpisode = { ep ->
+                            selectedRatingPreviewEpisode = if (selectedRatingPreviewEpisode == ep) null else ep
+                        },
                         onPlayEpisode = onPlayEpisode,
+                        isTv = isTv,
                         accentColor = themeAccentColor,
                         cardColor = ambientCardColor,
                         cardBorderColor = ambientBorderColor
@@ -1873,7 +1886,7 @@ fun ContentDetailScreen(
 
             // 6. OYUNCULAR SEKSİYONU (CAST SECTION)
             if (activeTab == "Oyuncular" || (isSeries && activeTab == "Bölümler")) {
-                item {
+                item(key = "cast_section") {
                     Column(modifier = Modifier.padding(top = 22.dp)) {
                         Text(
                             text = "Oyuncular ve Kadro",
@@ -2116,7 +2129,7 @@ fun ContentDetailScreen(
 
             // 8. DAHA FAZLA BENZER İÇERİK (MORE LIKE THIS SECTION)
             if (activeTab == "Benzerler" || (isSeries && activeTab == "Bölümler")) {
-                item {
+                item(key = "similar_content_section") {
                     Column(modifier = Modifier.padding(top = 10.dp)) {
                         Text(
                             text = "Daha Fazla Benzer İçerik",
@@ -2327,23 +2340,23 @@ fun ContentDetailScreen(
             }
         }
 
-        // FLOATING BACK BUTTON AT TOP-LEFT OVER BACKDROP
-        IconButton(
-            onClick = onDismiss,
-            modifier = Modifier
-                .zIndex(5f)
-                .tvSafeOverscanPadding(isTv = isTv, horizontal = 14.dp, vertical = 10.dp)
-                .padding(16.dp)
-                .statusBarsPadding()
-                .background(ambientButtonColor, CircleShape)
-                .border(1.dp, ambientBorderColor, CircleShape)
-                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Geri",
-                tint = Color.White
-            )
+        // FLOATING BACK BUTTON AT TOP-LEFT OVER BACKDROP (Only on touch/mobile; TV uses physical Back)
+        if (!isTv) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .zIndex(5f)
+                    .padding(16.dp)
+                    .statusBarsPadding()
+                    .background(ambientButtonColor, CircleShape)
+                    .border(1.dp, ambientBorderColor, CircleShape)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Geri",
+                    tint = Color.White
+                )
+            }
         }
 
         if (isExtractingStream) {
@@ -2887,242 +2900,435 @@ fun DetailTableRow(
     }
 }
 
-@Composable
-private fun EpisodeRatingMap(
+private fun Modifier.ratingMapCardTopBorder(borderColor: Color): Modifier = drawWithContent {
+    drawContent()
+    val strokePx = 1.dp.toPx()
+    val half = strokePx / 2f
+    val r = 16.dp.toPx().coerceAtMost(size.height)
+    val path = Path().apply {
+        moveTo(half, size.height)
+        lineTo(half, r)
+        quadraticTo(half, half, r, half)
+        lineTo(size.width - r, half)
+        quadraticTo(size.width - half, half, size.width - half, r)
+        lineTo(size.width - half, size.height)
+    }
+    drawPath(path = path, color = borderColor, style = Stroke(width = strokePx))
+}
+
+private fun Modifier.ratingMapCardSideBorders(borderColor: Color): Modifier = drawWithContent {
+    drawContent()
+    val strokePx = 1.dp.toPx()
+    val half = strokePx / 2f
+    drawLine(
+        color = borderColor,
+        start = Offset(half, 0f),
+        end = Offset(half, size.height),
+        strokeWidth = strokePx
+    )
+    drawLine(
+        color = borderColor,
+        start = Offset(size.width - half, 0f),
+        end = Offset(size.width - half, size.height),
+        strokeWidth = strokePx
+    )
+}
+
+private fun Modifier.ratingMapCardBottomBorder(borderColor: Color): Modifier = drawWithContent {
+    drawContent()
+    val strokePx = 1.dp.toPx()
+    val half = strokePx / 2f
+    val r = 16.dp.toPx().coerceAtMost(size.height)
+    val path = Path().apply {
+        moveTo(half, 0f)
+        lineTo(half, size.height - r)
+        quadraticTo(half, size.height - half, r, size.height - half)
+        lineTo(size.width - r, size.height - half)
+        quadraticTo(size.width - half, size.height - half, size.width - half, size.height - r)
+        lineTo(size.width - half, 0f)
+    }
+    drawPath(path = path, color = borderColor, style = Stroke(width = strokePx))
+}
+
+private fun LazyListScope.episodeRatingMapItems(
     episodes: List<Episode>,
     selectedSeason: Int,
     onSeasonSelected: (Int) -> Unit,
     allSeasons: List<Int>,
+    selectedPreviewEpisode: Episode?,
+    onTogglePreviewEpisode: (Episode) -> Unit,
     onPlayEpisode: (Episode) -> Unit,
+    isTv: Boolean,
     accentColor: Color,
     cardColor: Color = Color(0xFF14141E).copy(alpha = 0.85f),
     cardBorderColor: Color = Color.White.copy(alpha = 0.08f)
 ) {
-    val ratedEpisodes = remember(episodes) { episodes.filter { it.voteAverage > 0.0 } }
-    if (ratedEpisodes.isEmpty()) return
-
-    val context = LocalContext.current
-    val isTv = remember(context) { isTelevisionDevice(context) }
-
-    val seasonAvg = remember(ratedEpisodes) {
-        if (ratedEpisodes.isNotEmpty()) ratedEpisodes.map { it.voteAverage }.average() else 0.0
+    val ratedEpisodes = episodes.filter { it.voteAverage > 0.0 }
+    val seasonAvg = if (ratedEpisodes.isNotEmpty()) {
+        ratedEpisodes.map { it.voteAverage }.average()
+    } else {
+        0.0
     }
+    val bestEpisode = ratedEpisodes.maxByOrNull { it.voteAverage }
+    val worstEpisode = ratedEpisodes.minByOrNull { it.voteAverage }
+    val chunkedEpisodes = if (ratedEpisodes.isNotEmpty()) episodes.chunked(10) else emptyList()
 
-    val bestEpisode = remember(ratedEpisodes) { ratedEpisodes.maxByOrNull { it.voteAverage } }
-    val worstEpisode = remember(ratedEpisodes) { ratedEpisodes.minByOrNull { it.voteAverage } }
-
-    var selectedPreviewEpisode by remember(selectedSeason) { mutableStateOf<Episode?>(null) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
-            .background(cardColor, shape = RoundedCornerShape(16.dp))
-            .border(BorderStroke(1.dp, cardBorderColor), shape = RoundedCornerShape(16.dp))
-            .padding(16.dp)
-    ) {
-        // Header Row: Title & Avg Summary
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    // 1. Başlık ve Sezon Sekmeleri (Sabit key ile sezon değişiminde odak korunur)
+    item(key = "episode_rating_map_header") {
+        val topShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp)
+                .clip(topShape)
+                .background(cardColor, topShape)
+                .ratingMapCardTopBorder(cardBorderColor)
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
         ) {
-            Text(
-                text = "Derecelendirme Haritası",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xFFFBBF24).copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.3f))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Text(
+                    text = "Derecelendirme Haritası",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFFFBBF24).copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.3f))
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = null,
-                        tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Ortalama ${String.format(Locale.US, "%.1f", seasonAvg)} • ${ratedEpisodes.size} bölüm derecelendirildi",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFBBF24)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Season Selector Chips if multiple seasons
-        if (allSeasons.size > 1) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 12.dp)
-            ) {
-                items(allSeasons) { season ->
-                    val isSelected = season == selectedSeason
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) accentColor else cardColor,
-                        border = if (isSelected) null else BorderStroke(1.dp, cardBorderColor),
-                        modifier = Modifier
-                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.05f)
-                            .clickable { onSeasonSelected(season) }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = "$season. Sezon",
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White else Color.LightGray,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            text = if (ratedEpisodes.isNotEmpty()) {
+                                "Ortalama ${String.format(Locale.US, "%.1f", seasonAvg)} • ${ratedEpisodes.size} bölüm derecelendirildi"
+                            } else {
+                                "Bu sezonda puan yok"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFBBF24)
                         )
                     }
                 }
             }
-        }
 
-        // Episode Rating Grid (10 items per row)
-        val chunkedEpisodes = remember(episodes) { episodes.chunked(10) }
-        chunkedEpisodes.forEach { rowEpisodes ->
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(vertical = 3.dp)
-            ) {
-                rowEpisodes.forEach { ep ->
-                    val rating = ep.voteAverage
-                    val boxColor = when {
-                        rating >= 9.0 -> Color(0xFF1E7E34) // Dark Green
-                        rating >= 8.0 -> Color(0xFF4CAF50) // Light Green
-                        rating >= 7.0 -> Color(0xFFFBC02D) // Yellow
-                        rating >= 6.0 -> Color(0xFFE65100) // Orange
-                        rating > 0.0 -> Color(0xFFD32F2F)  // Red
-                        else -> Color(0xFF333344)           // Unrated fallback
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (allSeasons.size > 1) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .focusGroup()
+                ) {
+                    itemsIndexed(
+                        items = allSeasons,
+                        key = { _, season -> "rating_map_season_$season" }
+                    ) { index, season ->
+                        val isSelected = season == selectedSeason
+                        val isFirst = index == 0
+                        val isLast = index == allSeasons.lastIndex
+                        val chipShape = RoundedCornerShape(12.dp)
+                        var isFocused by remember { mutableStateOf(false) }
+                        val focusScale by animateFloatAsState(
+                            targetValue = if (isTv && isFocused) 1.06f else 1f,
+                            animationSpec = tween(durationMillis = 150),
+                            label = "rating_season_chip_scale"
+                        )
+                        Surface(
+                            shape = chipShape,
+                            color = when {
+                                isSelected -> accentColor
+                                isTv && isFocused -> Color.White.copy(alpha = 0.18f)
+                                else -> cardColor
+                            },
+                            border = when {
+                                isTv && isFocused -> BorderStroke(2.5.dp, Color.White)
+                                isSelected -> BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                                else -> BorderStroke(1.dp, cardBorderColor)
+                            },
+                            shadowElevation = if (isTv && isFocused) 8.dp else 0.dp,
+                            modifier = Modifier
+                                .zIndex(if (isFocused) 1f else 0f)
+                                .graphicsLayer {
+                                    scaleX = focusScale
+                                    scaleY = focusScale
+                                }
+                                .focusProperties {
+                                    if (isFirst) left = FocusRequester.Cancel
+                                    if (isLast) right = FocusRequester.Cancel
+                                }
+                                .onFocusChanged { isFocused = it.hasFocus }
+                                .clip(chipShape)
+                                .clickable { onSeasonSelected(season) }
+                        ) {
+                            Text(
+                                text = "$season. Sezon",
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected || isFocused) Color.White else Color.LightGray,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
+                }
+            }
 
-                    val isSelected = selectedPreviewEpisode == ep
+            if (ratedEpisodes.isEmpty()) {
+                Text(
+                    text = "Bu sezon için derecelendirme verisi henüz bulunmuyor.",
+                    fontSize = 12.sp,
+                    color = Color.LightGray.copy(alpha = 0.75f),
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            }
+        }
+    }
+
+    // 2. Derecelendirme Izgarası (Her satır ayrı sabit key'li LazyColumn öğesi -> D-Pad akıcı dikey geçiş)
+    itemsIndexed(
+        items = chunkedEpisodes,
+        key = { rowIndex, _ -> "episode_rating_map_row_$rowIndex" }
+    ) { _, rowEpisodes ->
+        val firstFocusableIdx = remember(rowEpisodes, isTv) {
+            if (isTv) rowEpisodes.indexOfFirst { it.voteAverage > 0.0 } else 0
+        }
+        val lastFocusableIdx = remember(rowEpisodes, isTv) {
+            if (isTv) rowEpisodes.indexOfLast { it.voteAverage > 0.0 } else rowEpisodes.lastIndex
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .background(cardColor)
+                .ratingMapCardSideBorders(cardBorderColor)
+                .padding(horizontal = 16.dp, vertical = 3.dp)
+                .focusGroup()
+        ) {
+            rowEpisodes.forEachIndexed { colIndex, ep ->
+                val rating = ep.voteAverage
+                val hasRating = rating > 0.0
+                val isInteractive = !isTv || hasRating
+                val boxColor = when {
+                    rating >= 9.0 -> Color(0xFF1E7E34) // Dark Green
+                    rating >= 8.0 -> Color(0xFF4CAF50) // Light Green
+                    rating >= 7.0 -> Color(0xFFFBC02D) // Yellow
+                    rating >= 6.0 -> Color(0xFFE65100) // Orange
+                    rating > 0.0 -> Color(0xFFD32F2F)  // Red
+                    else -> Color(0xFF333344)           // Unrated fallback
+                }
+                val isSelected = selectedPreviewEpisode == ep
+                val boxShape = RoundedCornerShape(8.dp)
+
+                if (isInteractive) {
+                    var isFocused by remember(ep.episodeCode, ep.url) { mutableStateOf(false) }
+                    val focusScale by animateFloatAsState(
+                        targetValue = if (isTv && isFocused) 1.12f else 1f,
+                        animationSpec = tween(durationMillis = 140),
+                        label = "rating_box_scale"
+                    )
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = boxShape,
                         color = boxColor,
-                        border = if (isSelected) BorderStroke(2.dp, Color.White) else null,
+                        border = when {
+                            isTv && isFocused -> BorderStroke(2.5.dp, Color.White)
+                            isSelected -> BorderStroke(2.dp, Color.White)
+                            else -> null
+                        },
+                        shadowElevation = if (isTv && isFocused) 10.dp else 0.dp,
                         modifier = Modifier
                             .size(if (isTv) 38.dp else 34.dp)
-                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.15f)
-                            .clickable {
-                                selectedPreviewEpisode = if (selectedPreviewEpisode == ep) null else ep
+                            .zIndex(if (isFocused) 2f else 0f)
+                            .graphicsLayer {
+                                scaleX = focusScale
+                                scaleY = focusScale
                             }
+                            .focusProperties {
+                                if (isTv && colIndex == firstFocusableIdx) left = FocusRequester.Cancel
+                                if (isTv && colIndex == lastFocusableIdx) right = FocusRequester.Cancel
+                            }
+                            .onFocusChanged { isFocused = it.hasFocus }
+                            .clip(boxShape)
+                            .clickable { onTogglePreviewEpisode(ep) }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = if (rating > 0.0) String.format(Locale.US, "%.1f", rating) else "-",
+                                text = if (hasRating) String.format(Locale.US, "%.1f", rating) else "-",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (rating >= 7.0 && rating < 8.0) Color.Black else Color.White
                             )
                         }
                     }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Selected Episode Preview Card (If focused/clicked)
-        selectedPreviewEpisode?.let { ep ->
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = cardColor,
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${ep.episodeCode} • ${ep.title}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        if (ep.duration.isNotBlank()) {
+                } else {
+                    // TV'de "-" (puansız) kutucuklar odak dışı bırakılır
+                    Surface(
+                        shape = boxShape,
+                        color = boxColor.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .focusProperties { canFocus = false }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = "Süre: ${ep.duration}",
+                                text = "-",
                                 fontSize = 11.sp,
-                                color = Color.Gray
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White.copy(alpha = 0.55f)
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = accentColor,
-                        modifier = Modifier
-                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.05f)
-                            .clickable { onPlayEpisode(ep) }
+                }
+            }
+        }
+    }
+
+    // 3. Seçili Bölüm Önizleme Kartı (Tıklandığında açılır)
+    if (ratedEpisodes.isNotEmpty() && selectedPreviewEpisode != null) {
+        val ep = selectedPreviewEpisode
+        item(key = "episode_rating_map_preview") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .background(cardColor)
+                    .ratingMapCardSideBorders(cardBorderColor)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = cardColor,
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${ep.episodeCode} • ${ep.title}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            if (ep.duration.isNotBlank()) {
+                                Text(
+                                    text = "Süre: ${ep.duration}",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+                        val playShape = RoundedCornerShape(8.dp)
+                        var isPlayFocused by remember { mutableStateOf(false) }
+                        val playScale by animateFloatAsState(
+                            targetValue = if (isTv && isPlayFocused) 1.08f else 1f,
+                            animationSpec = tween(durationMillis = 150),
+                            label = "rating_preview_play_scale"
+                        )
+                        Surface(
+                            shape = playShape,
+                            color = accentColor,
+                            border = if (isTv && isPlayFocused) BorderStroke(2.5.dp, Color.White) else null,
+                            shadowElevation = if (isTv && isPlayFocused) 8.dp else 0.dp,
+                            modifier = Modifier
+                                .zIndex(if (isPlayFocused) 1f else 0f)
+                                .graphicsLayer {
+                                    scaleX = playScale
+                                    scaleY = playScale
+                                }
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = FocusRequester.Cancel
+                                }
+                                .onFocusChanged { isPlayFocused = it.hasFocus }
+                                .clip(playShape)
+                                .clickable { onPlayEpisode(ep) }
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Text("İzle", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Text("İzle", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
                         }
                     }
                 }
             }
         }
+    }
 
-        // Color Scale Legend
-        Row(
+    // 4. Renk Skalası Göstergesi ve En İyi/En Düşük Özeti
+    item(key = "episode_rating_map_footer") {
+        val bottomShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
+                .clip(bottomShape)
+                .background(cardColor, bottomShape)
+                .ratingMapCardBottomBorder(cardBorderColor)
+                .padding(start = 16.dp, end = 16.dp, top = if (ratedEpisodes.isNotEmpty()) 10.dp else 4.dp, bottom = 16.dp)
         ) {
-            RatingLegendItem("9.0+", Color(0xFF1E7E34))
-            RatingLegendItem("8.0-8.9", Color(0xFF4CAF50))
-            RatingLegendItem("7.0-7.9", Color(0xFFFBC02D))
-            RatingLegendItem("6.0-6.9", Color(0xFFE65100))
-            RatingLegendItem("< 6.0", Color(0xFFD32F2F))
-        }
-
-        // Highest & Lowest Badges Summary
-        if (bestEpisode != null || worstEpisode != null) {
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                bestEpisode?.let { ep ->
-                    Text(
-                        text = "🏆 En iyi: ${ep.episodeCode} (${String.format(Locale.US, "%.1f", ep.voteAverage)})",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF4CAF50)
-                    )
+            if (ratedEpisodes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RatingLegendItem("9.0+", Color(0xFF1E7E34))
+                    RatingLegendItem("8.0-8.9", Color(0xFF4CAF50))
+                    RatingLegendItem("7.0-7.9", Color(0xFFFBC02D))
+                    RatingLegendItem("6.0-6.9", Color(0xFFE65100))
+                    RatingLegendItem("< 6.0", Color(0xFFD32F2F))
                 }
-                worstEpisode?.let { ep ->
-                    Text(
-                        text = "🔻 En düşük: ${ep.episodeCode} (${String.format(Locale.US, "%.1f", ep.voteAverage)})",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFEF4444)
-                    )
+
+                if (bestEpisode != null || worstEpisode != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        bestEpisode?.let { ep ->
+                            Text(
+                                text = "🏆 En iyi: ${ep.episodeCode} (${String.format(Locale.US, "%.1f", ep.voteAverage)})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF4CAF50)
+                            )
+                        }
+                        worstEpisode?.let { ep ->
+                            Text(
+                                text = "🔻 En düşük: ${ep.episodeCode} (${String.format(Locale.US, "%.1f", ep.voteAverage)})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFEF4444)
+                            )
+                        }
+                    }
                 }
             }
         }

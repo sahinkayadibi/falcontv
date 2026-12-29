@@ -184,6 +184,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -248,10 +249,10 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
 import com.example.falcontv.DeviceMemoryProfile
-import com.example.falcontv.data.download.FalconDownloadManager
 import com.example.falcontv.R
 import com.example.falcontv.data.cast.CastPlaybackPayload
 import com.example.falcontv.data.cast.SystemCastFallback
+import com.example.falcontv.data.download.FalconDownloadManager
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AudioLanguagePreference
 import com.example.falcontv.data.model.DiscoveryCatalogs
@@ -885,32 +886,28 @@ fun VideoPlayerScreen(
     var isXRayPanelOpen by remember { mutableStateOf(false) }
     var xrayCastList by remember(mediaItem.id) { mutableStateOf<List<com.example.falcontv.data.tmdb.TmdbCastMember>>(emptyList()) }
     var isXrayLoading by remember(mediaItem.id) { mutableStateOf(false) }
+    var xrayCastAttemptedKey by remember(mediaItem.id) { mutableStateOf("") }
     var expandedActorId by remember { mutableIntStateOf(-1) }
     var expandedActorDetail by remember { mutableStateOf<com.example.falcontv.data.tmdb.TmdbPersonDetailResponse?>(null) }
     var isActorDetailLoading by remember { mutableStateOf(false) }
 
-    val playerTmdbClient = remember { com.example.falcontv.data.tmdb.TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
+    val mobileCastListState = rememberLazyListState()
+    var mobileCastStripBounds by remember { mutableStateOf<Rect?>(null) }
 
-    LaunchedEffect(isXRayPanelOpen, mediaItem.title) {
-        if (isXRayPanelOpen && xrayCastList.isEmpty()) {
-            isXrayLoading = true
-            val cleanTitle = mediaItem.title
-                .substringBefore(" - ")
-                .replace(Regex("(?i)S\\d+E\\d+.*"), "")
-                .trim()
-            val searchRes = playerTmdbClient.searchMulti(cleanTitle).getOrNull()
-            val topResult = searchRes?.firstOrNull()
-            if (topResult != null) {
-                val cast = if (topResult.mediaType == "tv") {
-                    playerTmdbClient.getTvDetails(topResult.id).getOrNull()?.credits?.cast
-                } else {
-                    playerTmdbClient.getMovieDetails(topResult.id).getOrNull()?.credits?.cast
-                }
-                xrayCastList = cast.orEmpty()
-            }
-            isXrayLoading = false
+    // Mobile double-tap edge seek visual feedback state (-1 = left, +1 = right, 0 = hidden)
+    var doubleTapSeekSide by remember(mediaItem.id) { mutableIntStateOf(0) }
+    var doubleTapSeekAccumulatedSec by remember(mediaItem.id) { mutableIntStateOf(0) }
+    var doubleTapSeekDisplaySec by remember(mediaItem.id) { mutableIntStateOf(10) }
+    var doubleTapSeekNonce by remember(mediaItem.id) { mutableIntStateOf(0) }
+    LaunchedEffect(doubleTapSeekNonce) {
+        if (doubleTapSeekNonce > 0 && doubleTapSeekSide != 0) {
+            delay(700L)
+            doubleTapSeekSide = 0
+            doubleTapSeekAccumulatedSec = 0
         }
     }
+
+    val playerTmdbClient = remember { com.example.falcontv.data.tmdb.TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
 
     LaunchedEffect(expandedActorId) {
         if (expandedActorId > 0) {
@@ -1019,6 +1016,77 @@ fun VideoPlayerScreen(
     var activeModal by remember { mutableStateOf(PlayerSettingsModal.NONE) }
     var ambientStage by remember { mutableStateOf(PauseAmbientStage.NONE) }
     val isAmbientModeActive = ambientStage != PauseAmbientStage.NONE
+
+    val shouldLoadCast = !isLiveTv && (isXRayPanelOpen || (!isTv && (areControlsVisible || hasRenderedFirstFrame)))
+    LaunchedEffect(
+        shouldLoadCast,
+        mediaItem.id,
+        mediaItem.title,
+        pausedContentInfo?.title,
+        subtitleSearchContext.query,
+        isSeries
+    ) {
+        val lookupKey = "${mediaItem.id}|${mediaItem.title}|${pausedContentInfo?.title.orEmpty()}|${subtitleSearchContext.query}"
+        if (shouldLoadCast && xrayCastList.isEmpty() && xrayCastAttemptedKey != lookupKey) {
+            xrayCastAttemptedKey = lookupKey
+            isXrayLoading = true
+            try {
+                fun sanitizeCastQuery(raw: String?): String {
+                    if (raw.isNullOrBlank()) return ""
+                    return raw
+                        .substringBefore(" - ")
+                        .replace(Regex("(?i)\\bS\\d+\\s*E\\d+.*"), "")
+                        .replace(Regex("(?i)\\b\\d+\\.?\\s*Sezon.*"), "")
+                        .replace(Regex("\\(\\d{4}\\)"), "")
+                        .trim()
+                }
+                val isSeriesContent = isSeries || pausedContentInfo?.isSeries == true
+                val candidateQueries = buildList {
+                    if (isSeriesContent) {
+                        // Dizi bölümlerinde (ör. "The Mentalist - Pilot") bölüme özel sonuç boşsa ana dizi kadrosuna düş
+                        add(sanitizeCastQuery(pausedContentInfo?.title))
+                        add(sanitizeCastQuery(mediaItem.title))
+                        add(sanitizeCastQuery(subtitleSearchContext.query))
+                    } else {
+                        add(sanitizeCastQuery(mediaItem.title))
+                        add(sanitizeCastQuery(pausedContentInfo?.title))
+                        add(sanitizeCastQuery(subtitleSearchContext.query))
+                    }
+                }.filter { it.isNotBlank() }.distinct()
+
+                var resolvedCast: List<com.example.falcontv.data.tmdb.TmdbCastMember> = emptyList()
+                for (query in candidateQueries) {
+                    val searchRes = playerTmdbClient.searchMulti(query).getOrNull().orEmpty()
+                    val preferredOrder = if (isSeriesContent) {
+                        listOfNotNull(
+                            searchRes.firstOrNull { it.mediaType == "tv" },
+                            searchRes.firstOrNull { it.mediaType == "movie" }
+                        )
+                    } else {
+                        listOfNotNull(
+                            searchRes.firstOrNull { it.mediaType == "movie" },
+                            searchRes.firstOrNull { it.mediaType == "tv" }
+                        )
+                    }
+                    for (candidate in preferredOrder) {
+                        val cast = if (candidate.mediaType == "tv") {
+                            playerTmdbClient.getTvDetails(candidate.id).getOrNull()?.credits?.cast
+                        } else {
+                            playerTmdbClient.getMovieDetails(candidate.id).getOrNull()?.credits?.cast
+                        }.orEmpty().filter { it.name.isNotBlank() }.distinctBy { it.id }
+                        if (cast.isNotEmpty()) {
+                            resolvedCast = cast
+                            break
+                        }
+                    }
+                    if (resolvedCast.isNotEmpty()) break
+                }
+                xrayCastList = resolvedCast
+            } finally {
+                isXrayLoading = false
+            }
+        }
+    }
 
     var uiToastMessage by remember { mutableStateOf<String?>(null) }
     var uiToastNonce by remember { mutableIntStateOf(0) }
@@ -2319,7 +2387,15 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list, scrubbing, or episode drawer open)
+    // Keep HUD open while horizontally scrolling the mobile cast strip, and reset auto-hide timer
+    val isMobileCastScrolling = !isTv && mobileCastListState.isScrollInProgress
+    LaunchedEffect(isMobileCastScrolling) {
+        if (areControlsVisible) {
+            controlsInteractionNonce++
+        }
+    }
+
+    // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list, mobile cast strip, scrubbing, or episode drawer open)
     var isScrubbingActive = isContinuousScrubbing || scrubPositionMs != null
     LaunchedEffect(
         areControlsVisible,
@@ -2329,6 +2405,7 @@ fun VideoPlayerScreen(
         isXRayPanelOpen,
         controlsInteractionNonce,
         isChannelListScrolling,
+        isMobileCastScrolling,
         showLiveChannelDrawer,
         isScrubbingActive
     ) {
@@ -2338,6 +2415,7 @@ fun VideoPlayerScreen(
             !isEpisodeDrawerOpen &&
             !isXRayPanelOpen &&
             !isChannelListScrolling &&
+            !isMobileCastScrolling &&
             !isScrubbingActive
         ) {
             val hideDelayMs = when {
@@ -3575,216 +3653,17 @@ fun VideoPlayerScreen(
             }
             .focusRequester(playerRootFocusRequester)
             .focusable()
-            .pointerInput(showLiveChannelDrawer, isQuickChannelStripVisible, isLiveTv, isTv, isEpisodeDrawerOpen, isXRayPanelOpen) {
-                val topControlsGuardPx = with(density) { 64.dp.toPx() }
-                val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = true)
-                    if (isEpisodeDrawerOpen || isXRayPanelOpen) {
-                        return@awaitEachGesture
-                    }
-                    val downPos = down.position
-                    // Let Quick EPG mini channel strip consume its own taps and scrolling
-                    val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
-                        quickChannelStripBounds
-                    } else {
-                        null
-                    }
-                    if (quickRect != null && quickRect.contains(downPos)) {
-                        quickChannelStripNonce++
-                        return@awaitEachGesture
-                    }
-                    // Let the left Live TV channel list consume its own taps and vertical scrolling
-                    // without triggering screen brightness drag or closing the HUD overlay.
-                    val drawerRect = if (areControlsVisible && showLiveChannelDrawer) {
-                        liveChannelDrawerBounds
-                    } else {
-                        null
-                    }
-                    if (drawerRect != null && drawerRect.contains(downPos)) {
-                        controlsInteractionNonce++
-                        return@awaitEachGesture
-                    }
-                    val boxW = size.width.toFloat().coerceAtLeast(1f)
-                    val boxH = size.height.toFloat().coerceAtLeast(1f)
-                    val touchSlop = viewConfiguration.touchSlop
-
-                    val inEdgeGuard = downPos.y < edgeGuardTopBottomPx ||
-                        downPos.y > (boxH - edgeGuardTopBottomPx) ||
-                        downPos.x < edgeGuardSidePx ||
-                        downPos.x > (boxW - edgeGuardSidePx)
-                    val inControlsBand = areControlsVisible && (
-                        downPos.y < topControlsGuardPx || downPos.y > (boxH - bottomControlsGuardPx)
-                    )
-                    val canHoldFor2x = !isTv &&
-                        !isLiveTv &&
-                        !inEdgeGuard &&
-                        !inControlsBand &&
-                        downPos.x >= boxW * 0.25f &&
-                        activeModal == PlayerSettingsModal.NONE &&
-                        errorMessage == null &&
-                        !isFillLoadingVisible &&
-                        !isEpisodeDrawerOpen &&
-                        !isXRayPanelOpen
-                    val hold2xThresholdMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 420L)
-                    val pressStartMs = System.currentTimeMillis()
-                    var isLongPress2xTriggered = false
-
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var activeGesture: PlayerGestureType? = null
-                    var canceledByChild = false
-                    var currentFraction = 0.5f
-                    var maxVolume = 15
-
-                    try {
-                        while (true) {
-                            val waitingForHold2x = canHoldFor2x &&
-                                !isLongPress2xTriggered &&
-                                activeGesture == null &&
-                                !canceledByChild &&
-                                abs(totalDx) <= touchSlop &&
-                                abs(totalDy) <= touchSlop
-                            val event = if (waitingForHold2x) {
-                                val remainingMs = (hold2xThresholdMs - (System.currentTimeMillis() - pressStartMs))
-                                    .coerceAtLeast(1L)
-                                withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
-                            } else {
-                                awaitPointerEvent()
-                            }
-
-                            if (event == null) {
-                                // Hold threshold reached without dragging -> activate temporary 2x speed
-                                if (activeModal == PlayerSettingsModal.NONE &&
-                                    errorMessage == null &&
-                                    !isLiveTv &&
-                                    !isFillLoadingVisible &&
-                                    !isXRayPanelOpen
-                                ) {
-                                    isLongPress2xTriggered = true
-                                    startTemporary2xSpeed()
-                                }
-                                continue
-                            }
-
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                if (!isLongPress2xTriggered && activeGesture == null && !canceledByChild && !change.isConsumed) {
-                                    if (isAmbientModeActive) {
-                                        ambientStage = PauseAmbientStage.NONE
-                                        areControlsVisible = true
-                                        controlsInteractionNonce++
-                                    } else {
-                                        areControlsVisible = !areControlsVisible
-                                    }
-                                }
-                                if (activeGesture != null) {
-                                    isGestureDragging = false
-                                    gestureHudNonce++
-                                }
-                                break
-                            }
-
-                            if (isLongPress2xTriggered) {
-                                change.consume()
-                                continue
-                            }
-
-                            if (change.isConsumed && activeGesture == null) {
-                                break
-                            }
-
-                            val delta = change.positionChange()
-                            totalDx += delta.x
-                            totalDy += delta.y
-
-                            if (activeGesture == null &&
-                                !inEdgeGuard &&
-                                activeModal == PlayerSettingsModal.NONE &&
-                                errorMessage == null
-                            ) {
-                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
-                                    activeGesture = if (downPos.x >= boxW / 2f) {
-                                        PlayerGestureType.VOLUME
-                                    } else {
-                                        PlayerGestureType.BRIGHTNESS
-                                    }
-                                    isGestureDragging = true
-                                    when (activeGesture) {
-                                        PlayerGestureType.VOLUME -> {
-                                            val am = audioManager
-                                            maxVolume = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                                            val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                                            currentFraction = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
-                                            gestureHud = PlayerGestureHud(
-                                                type = PlayerGestureType.VOLUME,
-                                                percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
-                                            )
-                                        }
-                                        PlayerGestureType.BRIGHTNESS -> {
-                                            val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
-                                            currentFraction = if (winBrightness in 0.01f..1f) {
-                                                winBrightness
-                                            } else {
-                                                val sysVal = runCatching {
-                                                    Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-                                                }.getOrDefault(128)
-                                                (sysVal / 255f).coerceIn(0.05f, 1f)
-                                            }
-                                            gestureHud = PlayerGestureHud(
-                                                type = PlayerGestureType.BRIGHTNESS,
-                                                percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
-                                            )
-                                        }
-                                    }
-                                } else if (abs(totalDx) > touchSlop * 2f) {
-                                    canceledByChild = true
-                                }
-                            }
-
-                            val gesture = activeGesture
-                            if (gesture != null && delta.y != 0f) {
-                                change.consume()
-                                val deltaFraction = -delta.y / (boxH * 0.65f)
-                                when (gesture) {
-                                    PlayerGestureType.VOLUME -> {
-                                        currentFraction = (currentFraction + deltaFraction).coerceIn(0f, 1f)
-                                        val targetStep = (currentFraction * maxVolume).roundToInt().coerceIn(0, maxVolume)
-                                        runCatching {
-                                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
-                                        }
-                                        gestureHud = PlayerGestureHud(
-                                            type = PlayerGestureType.VOLUME,
-                                            percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
-                                        )
-                                    }
-                                    PlayerGestureType.BRIGHTNESS -> {
-                                        currentFraction = (currentFraction + deltaFraction).coerceIn(0.01f, 1f)
-                                        activity?.window?.let { win ->
-                                            val lp = win.attributes
-                                            lp.screenBrightness = currentFraction
-                                            win.attributes = lp
-                                        }
-                                        gestureHud = PlayerGestureHud(
-                                            type = PlayerGestureType.BRIGHTNESS,
-                                            percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        if (isLongPress2xTriggered) {
-                            stopTemporary2xSpeed()
-                        }
-                        if (isGestureDragging) {
-                            isGestureDragging = false
-                            gestureHudNonce++
-                        }
-                    }
-                }
-            }
     ) {
+        val showMobileCastStrip = !isTv &&
+            !isLiveTv &&
+            areControlsVisible &&
+            !isFillLoadingVisible &&
+            !isXRayPanelOpen &&
+            !isEpisodeDrawerOpen &&
+            activeModal == PlayerSettingsModal.NONE &&
+            errorMessage == null &&
+            xrayCastList.isNotEmpty()
+
         // Use hardware overlay SurfaceView on Android TV / Fire TV Stick for zero-copy decoding & lower RAM,
         // while preserving TextureView on mobile devices to avoid Samsung One UI SurfaceView hole-punching issues.
         val playerLayoutRes = if (isTv) R.layout.view_exo_player_tv else R.layout.view_exo_player
@@ -3796,61 +3675,509 @@ fun VideoPlayerScreen(
             else -> Modifier.fillMaxSize()
         }
 
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-            AndroidView(
-                factory = { ctx ->
-                    val container = FrameLayout(ctx)
-                    (LayoutInflater.from(ctx).inflate(playerLayoutRes, container, false) as PlayerView).apply {
-                        useController = false
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        player = activeExoPlayer
-                        keepScreenOn = shouldKeepScreenOn
-                        playerViewRef = this
-                        applySubtitleStyleToView(subtitleView, livePlaybackSettings)
+        // Video playback surface layer (strictly BELOW all HUD controls, buttons, seekbar, episode drawer, and mobile cast LazyRow):
+        // Outer Box handles mobile single-tap / double-tap edge seek via detectTapGestures;
+        // Inner Box handles vertical volume/brightness drag + hold-for-2x (consuming events before outer tap detector when active).
+        val mobileTapGestureModifier = if (!isTv) {
+            Modifier.pointerInput(
+                showLiveChannelDrawer,
+                isQuickChannelStripVisible,
+                isLiveTv,
+                isEpisodeDrawerOpen,
+                isXRayPanelOpen,
+                showMobileCastStrip
+            ) {
+                detectTapGestures(
+                    onTap = { offset ->
+                        if (isEpisodeDrawerOpen || isXRayPanelOpen) return@detectTapGestures
+                        val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
+                            quickChannelStripBounds
+                        } else {
+                            null
+                        }
+                        if (quickRect != null && quickRect.contains(offset)) {
+                            quickChannelStripNonce++
+                            return@detectTapGestures
+                        }
+                        val drawerRect = if (areControlsVisible && showLiveChannelDrawer) {
+                            liveChannelDrawerBounds
+                        } else {
+                            null
+                        }
+                        if (drawerRect != null && drawerRect.contains(offset)) {
+                            controlsInteractionNonce++
+                            return@detectTapGestures
+                        }
+                        val castRect = if (showMobileCastStrip) mobileCastStripBounds else null
+                        if (castRect != null && castRect.contains(offset)) {
+                            controlsInteractionNonce++
+                            return@detectTapGestures
+                        }
+                        if (isAmbientModeActive) {
+                            ambientStage = PauseAmbientStage.NONE
+                            areControlsVisible = true
+                            controlsInteractionNonce++
+                        } else {
+                            areControlsVisible = !areControlsVisible
+                            if (areControlsVisible) {
+                                controlsInteractionNonce++
+                            }
+                        }
+                    },
+                    onDoubleTap = { offset ->
+                        if (isLiveTv ||
+                            activeModal != PlayerSettingsModal.NONE ||
+                            errorMessage != null ||
+                            isFillLoadingVisible ||
+                            isEpisodeDrawerOpen ||
+                            isXRayPanelOpen ||
+                            isAmbientModeActive
+                        ) {
+                            return@detectTapGestures
+                        }
+                        val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
+                            quickChannelStripBounds
+                        } else {
+                            null
+                        }
+                        if (quickRect != null && quickRect.contains(offset)) return@detectTapGestures
+                        val drawerRect = if (areControlsVisible && showLiveChannelDrawer) {
+                            liveChannelDrawerBounds
+                        } else {
+                            null
+                        }
+                        if (drawerRect != null && drawerRect.contains(offset)) return@detectTapGestures
+                        val castRect = if (showMobileCastStrip) mobileCastStripBounds else null
+                        if (castRect != null && castRect.contains(offset)) return@detectTapGestures
+
+                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                        val xRatio = offset.x / widthPx
+                        when {
+                            xRatio <= 0.35f -> {
+                                seekByDeltaMs(-10_000L)
+                                val nextAcc = if (doubleTapSeekSide == -1) doubleTapSeekAccumulatedSec + 10 else 10
+                                doubleTapSeekSide = -1
+                                doubleTapSeekAccumulatedSec = nextAcc
+                                doubleTapSeekDisplaySec = nextAcc
+                                doubleTapSeekNonce++
+                            }
+                            xRatio >= 0.65f -> {
+                                seekByDeltaMs(10_000L)
+                                val nextAcc = if (doubleTapSeekSide == 1) doubleTapSeekAccumulatedSec + 10 else 10
+                                doubleTapSeekSide = 1
+                                doubleTapSeekAccumulatedSec = nextAcc
+                                doubleTapSeekDisplaySec = nextAcc
+                                doubleTapSeekNonce++
+                            }
+                            else -> {
+                                // Orta alan (0.35f .. 0.65f): çift tık ileri/geri sarmaz
+                            }
+                        }
                     }
-                },
-                update = { view ->
-                    playerViewRef = view
-                    if (view.useController) {
-                        view.useController = false
-                    }
-                    if (view.isFocusable) {
-                        view.isFocusable = false
-                    }
-                    if (view.isFocusableInTouchMode) {
-                        view.isFocusableInTouchMode = false
-                    }
-                    if (view.descendantFocusability != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
-                        view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    }
-                    if (view.player !== activeExoPlayer) {
-                        view.player = activeExoPlayer
-                    }
-                    if (view.keepScreenOn != shouldKeepScreenOn) {
-                        view.keepScreenOn = shouldKeepScreenOn
-                    }
-                    view.resizeMode = when (currentAspectRatio) {
-                        com.example.falcontv.data.model.VideoAspectRatio.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        com.example.falcontv.data.model.VideoAspectRatio.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        com.example.falcontv.data.model.VideoAspectRatio.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        else -> AspectRatioFrameLayout.RESIZE_MODE_FILL // for fixed aspect ratios via Compose Modifier
-                    }
-                    applySubtitleStyleToView(view.subtitleView, livePlaybackSettings)
-                },
-                onRelease = { view ->
-                    if (playerViewRef === view) {
-                        playerViewRef = null
-                    }
-                    view.keepScreenOn = false
-                    view.player = null
-                },
-                modifier = aspectRatioModifier
-            )
+                )
+            }
+        } else {
+            Modifier
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(mobileTapGestureModifier),
+            contentAlignment = androidx.compose.ui.Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(
+                        showLiveChannelDrawer,
+                        isQuickChannelStripVisible,
+                        isLiveTv,
+                        isTv,
+                        isEpisodeDrawerOpen,
+                        isXRayPanelOpen,
+                        showMobileCastStrip
+                    ) {
+                        val topControlsGuardPx = with(density) { 64.dp.toPx() }
+                        val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            if (isEpisodeDrawerOpen || isXRayPanelOpen) {
+                                return@awaitEachGesture
+                            }
+                            val downPos = down.position
+                            // Let Quick EPG mini channel strip consume its own taps and scrolling
+                            val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
+                                quickChannelStripBounds
+                            } else {
+                                null
+                            }
+                            if (quickRect != null && quickRect.contains(downPos)) {
+                                quickChannelStripNonce++
+                                return@awaitEachGesture
+                            }
+                            // Let the left Live TV channel list consume its own taps and vertical scrolling
+                            // without triggering screen brightness drag or closing the HUD overlay.
+                            val drawerRect = if (areControlsVisible && showLiveChannelDrawer) {
+                                liveChannelDrawerBounds
+                            } else {
+                                null
+                            }
+                            if (drawerRect != null && drawerRect.contains(downPos)) {
+                                controlsInteractionNonce++
+                                return@awaitEachGesture
+                            }
+                            // Let the mobile horizontal cast strip consume its own touch/scroll without drag conflict
+                            val castRect = if (showMobileCastStrip) mobileCastStripBounds else null
+                            if (castRect != null && castRect.contains(downPos)) {
+                                controlsInteractionNonce++
+                                return@awaitEachGesture
+                            }
+                            val boxW = size.width.toFloat().coerceAtLeast(1f)
+                            val boxH = size.height.toFloat().coerceAtLeast(1f)
+                            val touchSlop = viewConfiguration.touchSlop
 
+                            val inEdgeGuard = downPos.y < edgeGuardTopBottomPx ||
+                                downPos.y > (boxH - edgeGuardTopBottomPx) ||
+                                downPos.x < edgeGuardSidePx ||
+                                downPos.x > (boxW - edgeGuardSidePx)
+                            val inControlsBand = areControlsVisible && (
+                                downPos.y < topControlsGuardPx || downPos.y > (boxH - bottomControlsGuardPx)
+                            )
+                            val canHoldFor2x = !isTv &&
+                                !isLiveTv &&
+                                !inEdgeGuard &&
+                                !inControlsBand &&
+                                downPos.x >= boxW * 0.25f &&
+                                activeModal == PlayerSettingsModal.NONE &&
+                                errorMessage == null &&
+                                !isFillLoadingVisible &&
+                                !isEpisodeDrawerOpen &&
+                                !isXRayPanelOpen
+                            val hold2xThresholdMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 420L)
+                            val pressStartMs = System.currentTimeMillis()
+                            var isLongPress2xTriggered = false
+
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var activeGesture: PlayerGestureType? = null
+                            var canceledByChild = false
+                            var currentFraction = 0.5f
+                            var maxVolume = 15
+
+                            try {
+                                while (true) {
+                                    val waitingForHold2x = canHoldFor2x &&
+                                        !isLongPress2xTriggered &&
+                                        activeGesture == null &&
+                                        !canceledByChild &&
+                                        abs(totalDx) <= touchSlop &&
+                                        abs(totalDy) <= touchSlop
+                                    val event = if (waitingForHold2x) {
+                                        val remainingMs = (hold2xThresholdMs - (System.currentTimeMillis() - pressStartMs))
+                                            .coerceAtLeast(1L)
+                                        withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                                    } else {
+                                        awaitPointerEvent()
+                                    }
+
+                                    if (event == null) {
+                                        // Hold threshold reached without dragging -> activate temporary 2x speed
+                                        if (activeModal == PlayerSettingsModal.NONE &&
+                                            errorMessage == null &&
+                                            !isLiveTv &&
+                                            !isFillLoadingVisible &&
+                                            !isXRayPanelOpen
+                                        ) {
+                                            isLongPress2xTriggered = true
+                                            startTemporary2xSpeed()
+                                        }
+                                        continue
+                                    }
+
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (isLongPress2xTriggered || activeGesture != null) {
+                                            change.consume()
+                                        } else if (isTv && !canceledByChild && !change.isConsumed) {
+                                            if (isAmbientModeActive) {
+                                                ambientStage = PauseAmbientStage.NONE
+                                                areControlsVisible = true
+                                                controlsInteractionNonce++
+                                            } else {
+                                                areControlsVisible = !areControlsVisible
+                                            }
+                                        }
+                                        if (activeGesture != null) {
+                                            isGestureDragging = false
+                                            gestureHudNonce++
+                                        }
+                                        break
+                                    }
+
+                                    if (isLongPress2xTriggered) {
+                                        change.consume()
+                                        continue
+                                    }
+
+                                    if (change.isConsumed && activeGesture == null) {
+                                        break
+                                    }
+
+                                    val delta = change.positionChange()
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+
+                                    if (activeGesture == null &&
+                                        !inEdgeGuard &&
+                                        activeModal == PlayerSettingsModal.NONE &&
+                                        errorMessage == null
+                                    ) {
+                                        if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.25f) {
+                                            activeGesture = if (downPos.x >= boxW / 2f) {
+                                                PlayerGestureType.VOLUME
+                                            } else {
+                                                PlayerGestureType.BRIGHTNESS
+                                            }
+                                            isGestureDragging = true
+                                            when (activeGesture) {
+                                                PlayerGestureType.VOLUME -> {
+                                                    val am = audioManager
+                                                    maxVolume = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                                                    val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                                    currentFraction = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                                    gestureHud = PlayerGestureHud(
+                                                        type = PlayerGestureType.VOLUME,
+                                                        percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
+                                                    )
+                                                }
+                                                PlayerGestureType.BRIGHTNESS -> {
+                                                    val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+                                                    currentFraction = if (winBrightness in 0.01f..1f) {
+                                                        winBrightness
+                                                    } else {
+                                                        val sysVal = runCatching {
+                                                            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                                                        }.getOrDefault(128)
+                                                        (sysVal / 255f).coerceIn(0.05f, 1f)
+                                                    }
+                                                    gestureHud = PlayerGestureHud(
+                                                        type = PlayerGestureType.BRIGHTNESS,
+                                                        percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
+                                                    )
+                                                }
+                                            }
+                                        } else if (abs(totalDx) > touchSlop * 2f) {
+                                            canceledByChild = true
+                                        }
+                                    }
+
+                                    val gesture = activeGesture
+                                    if (gesture != null && delta.y != 0f) {
+                                        change.consume()
+                                        val deltaFraction = -delta.y / (boxH * 0.65f)
+                                        when (gesture) {
+                                            PlayerGestureType.VOLUME -> {
+                                                currentFraction = (currentFraction + deltaFraction).coerceIn(0f, 1f)
+                                                val targetStep = (currentFraction * maxVolume).roundToInt().coerceIn(0, maxVolume)
+                                                runCatching {
+                                                    audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                                }
+                                                gestureHud = PlayerGestureHud(
+                                                    type = PlayerGestureType.VOLUME,
+                                                    percent = (currentFraction * 100f).roundToInt().coerceIn(0, 100)
+                                                )
+                                            }
+                                            PlayerGestureType.BRIGHTNESS -> {
+                                                currentFraction = (currentFraction + deltaFraction).coerceIn(0.01f, 1f)
+                                                activity?.window?.let { win ->
+                                                    val lp = win.attributes
+                                                    lp.screenBrightness = currentFraction
+                                                    win.attributes = lp
+                                                }
+                                                gestureHud = PlayerGestureHud(
+                                                    type = PlayerGestureType.BRIGHTNESS,
+                                                    percent = (currentFraction * 100f).roundToInt().coerceIn(1, 100)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                if (isLongPress2xTriggered) {
+                                    stopTemporary2xSpeed()
+                                }
+                                if (isGestureDragging) {
+                                    isGestureDragging = false
+                                    gestureHudNonce++
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = androidx.compose.ui.Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        val container = FrameLayout(ctx)
+                        (LayoutInflater.from(ctx).inflate(playerLayoutRes, container, false) as PlayerView).apply {
+                            useController = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                            player = activeExoPlayer
+                            keepScreenOn = shouldKeepScreenOn
+                            playerViewRef = this
+                            applySubtitleStyleToView(subtitleView, livePlaybackSettings)
+                        }
+                    },
+                    update = { view ->
+                        playerViewRef = view
+                        if (view.useController) {
+                            view.useController = false
+                        }
+                        if (view.isFocusable) {
+                            view.isFocusable = false
+                        }
+                        if (view.isFocusableInTouchMode) {
+                            view.isFocusableInTouchMode = false
+                        }
+                        if (view.descendantFocusability != ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                            view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        }
+                        if (view.player !== activeExoPlayer) {
+                            view.player = activeExoPlayer
+                        }
+                        if (view.keepScreenOn != shouldKeepScreenOn) {
+                            view.keepScreenOn = shouldKeepScreenOn
+                        }
+                        view.resizeMode = when (currentAspectRatio) {
+                            com.example.falcontv.data.model.VideoAspectRatio.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            com.example.falcontv.data.model.VideoAspectRatio.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            com.example.falcontv.data.model.VideoAspectRatio.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                            else -> AspectRatioFrameLayout.RESIZE_MODE_FILL // for fixed aspect ratios via Compose Modifier
+                        }
+                        applySubtitleStyleToView(view.subtitleView, livePlaybackSettings)
+                    },
+                    onRelease = { view ->
+                        if (playerViewRef === view) {
+                            playerViewRef = null
+                        }
+                        view.keepScreenOn = false
+                        view.player = null
+                    },
+                    modifier = aspectRatioModifier
+                )
+            }
+        }
+
+        // Mobile Double-Tap Left/Right Edge Seek Visual Feedback (non-interactive overlay)
+        if (!isTv && !isLiveTv) {
+            AnimatedVisibility(
+                visible = doubleTapSeekSide < 0 &&
+                    errorMessage == null &&
+                    activeModal == PlayerSettingsModal.NONE &&
+                    !isFillLoadingVisible,
+                enter = fadeIn(animationSpec = tween(durationMillis = 140)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 260)),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth(0.35f)
+                    .fillMaxHeight()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(topEndPercent = 50, bottomEndPercent = 50))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.44f),
+                                    Color.Black.copy(alpha = 0.16f)
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xCC12141C),
+                        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Replay10,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "-$doubleTapSeekDisplaySec sn",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = doubleTapSeekSide > 0 &&
+                    errorMessage == null &&
+                    activeModal == PlayerSettingsModal.NONE &&
+                    !isFillLoadingVisible,
+                enter = fadeIn(animationSpec = tween(durationMillis = 140)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 260)),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxWidth(0.35f)
+                    .fillMaxHeight()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.16f),
+                                    Color.Black.copy(alpha = 0.44f)
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xCC12141C),
+                        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "+$doubleTapSeekDisplaySec sn",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Forward10,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // HUD Controls Overlay
         AnimatedVisibility(
@@ -3903,6 +4230,119 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+
+                // Mobile-only compact horizontal cast strip (auto-opens with controls when valid cast exists)
+                if (showMobileCastStrip) {
+                    DisposableEffect(Unit) {
+                        onDispose { mobileCastStripBounds = null }
+                    }
+                    LazyRow(
+                        state = mobileCastListState,
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopStart)
+                            .statusBarsPadding()
+                            .padding(top = 48.dp)
+                            .onGloballyPositioned { coords ->
+                                mobileCastStripBounds = coords.boundsInRoot()
+                            }
+                    ) {
+                        items(
+                            items = xrayCastList,
+                            key = { actor -> actor.id }
+                        ) { actor ->
+                            val initials = remember(actor.name) {
+                                actor.name
+                                    .trim()
+                                    .split(Regex("\\s+"))
+                                    .filter { it.isNotEmpty() }
+                                    .take(2)
+                                    .joinToString("") { it.first().uppercaseChar().toString() }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xCC11131D),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    controlsInteractionNonce++
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(min = 120.dp, max = 184.dp)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (actor.fullProfileUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = actor.fullProfileUrl,
+                                            contentDescription = actor.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.10f))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF8B5CF6).copy(alpha = 0.30f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (initials.isNotEmpty()) {
+                                                Text(
+                                                    text = initials,
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Person,
+                                                    contentDescription = null,
+                                                    tint = Color.White.copy(alpha = 0.78f),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = actor.name,
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val charName = actor.character?.trim()
+                                        if (!charName.isNullOrBlank()) {
+                                            Text(
+                                                text = charName,
+                                                color = Color.White.copy(alpha = 0.70f),
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4050,7 +4490,13 @@ fun VideoPlayerScreen(
                             .align(Alignment.Center)
                             .offset(x = pausedSideOffset),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (showEpisodeTransport) 16.dp else 24.dp)
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (showEpisodeTransport) {
+                                if (isTv) 16.dp else 28.dp
+                            } else {
+                                24.dp
+                            }
+                        )
                     ) {
                         if (showEpisodeTransport) {
                             Box(
@@ -4078,29 +4524,31 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .tvFocusHighlight(
-                                    shape = CircleShape,
-                                    scaleOnFocus = 1.12f,
-                                    focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
-                                )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { seekByDeltaMs(-10_000L) }
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Replay10,
-                                contentDescription = "10s Geri",
-                                tint = Color.White,
+                        if (isTv) {
+                            Box(
                                 modifier = Modifier
-                                    .padding(4.dp)
-                                    .fillMaxSize()
-                            )
+                                    .size(52.dp)
+                                    .tvFocusHighlight(
+                                        shape = CircleShape,
+                                        scaleOnFocus = 1.12f,
+                                        focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                    )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { seekByDeltaMs(-10_000L) }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay10,
+                                    contentDescription = "10s Geri",
+                                    tint = Color.White,
+                                    modifier = Modifier
+                                        .padding(4.dp)
+                                        .fillMaxSize()
+                                )
+                            }
                         }
 
                         Surface(
@@ -4132,29 +4580,31 @@ fun VideoPlayerScreen(
                             )
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .tvFocusHighlight(
-                                    shape = CircleShape,
-                                    scaleOnFocus = 1.12f,
-                                    focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
-                                )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { seekByDeltaMs(10_000L) }
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Forward10,
-                                contentDescription = "10s İleri",
-                                tint = Color.White,
+                        if (isTv) {
+                            Box(
                                 modifier = Modifier
-                                    .padding(4.dp)
-                                    .fillMaxSize()
-                            )
+                                    .size(52.dp)
+                                    .tvFocusHighlight(
+                                        shape = CircleShape,
+                                        scaleOnFocus = 1.12f,
+                                        focusedBackgroundColor = Color.White.copy(alpha = 0.16f)
+                                    )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { seekByDeltaMs(10_000L) }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Forward10,
+                                    contentDescription = "10s İleri",
+                                    tint = Color.White,
+                                    modifier = Modifier
+                                        .padding(4.dp)
+                                        .fillMaxSize()
+                                )
+                            }
                         }
 
                         if (showEpisodeTransport) {
@@ -4688,32 +5138,47 @@ fun VideoPlayerScreen(
             !isAmbientModeActive &&
             !isXRayPanelOpen
         val isWidePausedLayout = isLandscape || isTv
+        val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+        val pausedCardTopClearance = when {
+            isTv -> 64.dp
+            showMobileCastStrip -> 108.dp
+            else -> 64.dp
+        }
+        val pausedCardBottomClearance = if (isTv) 124.dp else 108.dp
+        val pausedCardAvailableHeight = (screenHeightDp - pausedCardTopClearance - pausedCardBottomClearance)
+            .coerceAtLeast(160.dp)
+        val pausedCardMaxHeight = when {
+            isTv -> (screenHeightDp * 0.56f).coerceIn(320.dp, 440.dp)
+            isLandscape -> (screenHeightDp * 0.48f).coerceIn(190.dp, 310.dp)
+            else -> (screenHeightDp * 0.42f).coerceIn(240.dp, 360.dp)
+        }.coerceAtMost(pausedCardAvailableHeight)
         AnimatedVisibility(
             visible = showPausedContentOverlay,
             enter = fadeIn() + slideInHorizontally(initialOffsetX = { -it / 3 }),
             exit = fadeOut() + slideOutHorizontally(targetOffsetX = { -it / 3 }),
             modifier = if (isWidePausedLayout) {
                 Modifier
-                    .align(Alignment.CenterStart)
+                    .align(Alignment.BottomStart)
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
                     .padding(
                         start = 14.dp,
-                        top = 64.dp,
-                        bottom = 96.dp
+                        top = pausedCardTopClearance,
+                        bottom = pausedCardBottomClearance
                     )
                     .width(if (isTv) 344.dp else 304.dp)
                     .wrapContentHeight()
             } else {
                 Modifier
                     .align(Alignment.BottomStart)
+                    .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(
                         start = 12.dp,
                         end = 12.dp,
-                        top = 64.dp,
-                        bottom = 96.dp
+                        top = pausedCardTopClearance,
+                        bottom = pausedCardBottomClearance
                     )
                     .fillMaxWidth()
                     .wrapContentHeight()
@@ -4726,7 +5191,7 @@ fun VideoPlayerScreen(
                     isCompactHorizontal = !isWidePausedLayout,
                     modifier = Modifier
                         .wrapContentHeight()
-                        .heightIn(max = 220.dp)
+                        .heightIn(max = pausedCardMaxHeight)
                 )
             }
         }
@@ -4771,7 +5236,7 @@ fun VideoPlayerScreen(
         }
 
         // Top-right cluster:
-        // Grouping Cast, Oyuncular (X-Ray), Quality Badge, and Screen Rotation.
+        // Grouping Cast, Quality Badge, and Screen Rotation.
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -4808,52 +5273,6 @@ fun VideoPlayerScreen(
                                 contentDescription = "TV'ye Yayınla",
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (!isLiveTv) {
-                // Oyuncular (X-Ray)
-                AnimatedVisibility(
-                    visible = errorMessage == null && !isFillLoadingVisible && !isXRayPanelOpen && (areControlsVisible || (!isPlaying && !isTv)),
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xCC8B5CF6),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.30f)
-                        ),
-                        modifier = Modifier
-                            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
-                            .clickable {
-                                if (isXRayPanelOpen) {
-                                    closeXRayPanel()
-                                } else {
-                                    openXRayPanel()
-                                }
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Person,
-                                contentDescription = "Oyuncular (X-Ray)",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Oyuncular",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -8434,8 +8853,13 @@ private fun PausedContentSideCard(
                         color = Color.White.copy(alpha = 0.86f),
                         fontSize = if (isTv) 12.sp else 11.sp,
                         lineHeight = if (isTv) 17.sp else 14.5.sp,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = when {
+                            isTv -> 10
+                            isCompactHorizontal -> 8
+                            else -> 6
+                        },
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
