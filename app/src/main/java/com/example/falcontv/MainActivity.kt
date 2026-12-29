@@ -725,7 +725,7 @@ fun FalconTvApp(
                     onToggleSaved = { viewModel.toggleSelectedContentSaved() },
                     isFavorite = isDetailFavorite,
                     onToggleFavorite = { viewModel.toggleSelectedContentFavorite() },
-                    isDownloaded = isDetailDownloaded,
+                    downloadStatus = downloadedItems.find { dl -> dl.detailUrl == selectedContentDetailUrl || dl.episodeUrl == selectedContentDetailUrl }?.status,
                     onDownload = { viewModel.downloadSelectedContent() },
                     isHidden = isDetailHidden,
                     onToggleHidden = { viewModel.toggleSelectedContentHidden() },

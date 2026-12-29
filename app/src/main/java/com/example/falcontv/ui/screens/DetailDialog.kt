@@ -117,6 +117,7 @@ import coil.request.SuccessResult
 import com.example.falcontv.data.model.CastMember
 import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DownloadStatus
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
@@ -150,7 +151,7 @@ fun ContentDetailScreen(
     onToggleSaved: () -> Boolean = { false },
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Boolean = { false },
-    isDownloaded: Boolean = false,
+    downloadStatus: DownloadStatus? = null,
     onDownload: () -> Boolean = { false },
     isHidden: Boolean = false,
     onToggleHidden: () -> Boolean = { false },
@@ -1184,37 +1185,69 @@ fun ContentDetailScreen(
 
                         // İndir -> İndirdiklerim
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val iconColor = when (downloadStatus) {
+                                DownloadStatus.DOWNLOADED -> Color(0xFF10B981)
+                                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> Color(0xFFF59E0B)
+                                DownloadStatus.FAILED -> Color(0xFFEF4444)
+                                else -> ambientButtonColor
+                            }
+                            val textColor = when (downloadStatus) {
+                                DownloadStatus.DOWNLOADED -> Color(0xFF6EE7B7)
+                                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> Color(0xFFFCD34D)
+                                DownloadStatus.FAILED -> Color(0xFFFCA5A5)
+                                else -> Color.Gray
+                            }
+                            val iconVector = when (downloadStatus) {
+                                DownloadStatus.DOWNLOADED -> Icons.Default.Check
+                                else -> Icons.Default.FileDownload
+                            }
+                            val labelText = when (downloadStatus) {
+                                DownloadStatus.DOWNLOADED -> "İndirildi"
+                                DownloadStatus.DOWNLOADING -> "İndiriliyor"
+                                DownloadStatus.QUEUED -> "Kuyrukta"
+                                DownloadStatus.FAILED -> "Hata"
+                                else -> "İndir"
+                            }
+
                             Surface(
                                 shape = CircleShape,
-                                color = if (isDownloaded) Color(0xFF10B981) else ambientButtonColor,
-                                border = if (isDownloaded) null else BorderStroke(1.dp, ambientBorderColor),
+                                color = iconColor,
+                                border = if (downloadStatus == DownloadStatus.DOWNLOADED) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
                                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                    .clickable {
+                                    .clickable(enabled = downloadStatus != DownloadStatus.DOWNLOADED && downloadStatus != DownloadStatus.DOWNLOADING && downloadStatus != DownloadStatus.QUEUED) {
                                         val isNew = onDownload()
                                         val msg = if (isNew) {
-                                            "${detail.title} İndirdiklerim listesine eklendi"
+                                            "${detail.title} indirme listesine eklendi"
                                         } else {
-                                            "${detail.title} zaten İndirdiklerim listesinde"
+                                            "${detail.title} zaten indiriliyor veya indirildi"
                                         }
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    Icon(
-                                        imageVector = if (isDownloaded) Icons.Default.Check else Icons.Default.FileDownload,
-                                        contentDescription = "İndir",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                    if (downloadStatus == DownloadStatus.DOWNLOADING || downloadStatus == DownloadStatus.QUEUED) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = iconVector,
+                                            contentDescription = labelText,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = if (isDownloaded) "İndirildi" else "İndir",
+                                text = labelText,
                                 fontSize = 11.sp,
-                                color = if (isDownloaded) Color(0xFF6EE7B7) else Color.Gray
+                                color = textColor
                             )
                         }
 

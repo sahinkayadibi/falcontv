@@ -239,6 +239,7 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
 import com.example.falcontv.DeviceMemoryProfile
+import com.example.falcontv.data.download.FalconDownloadManager
 import com.example.falcontv.R
 import com.example.falcontv.data.cast.CastPlaybackPayload
 import com.example.falcontv.data.cast.SystemCastFallback
@@ -1451,11 +1452,17 @@ fun VideoPlayerScreen(
             RoutingHttpDataSource(subtitleDefaultHttpFactory, subtitleDohOkHttpFactory)
         }
 
-        val dataSourceFactory = DataSource.Factory {
+        val baseDataSourceFactory = DataSource.Factory {
             TsSyncStrippingDataSource(
                 RoutingHttpDataSource(defaultHttpDataSourceFactory, dohOkHttpDataSourceFactory)
             )
         }
+
+        val dataSourceFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(FalconDownloadManager.getCache(context))
+            .setUpstreamDataSourceFactory(baseDataSourceFactory)
+            .setCacheWriteDataSinkFactory(null)
+            .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val isHlsStream = streamUrl.contains(".m3u8", ignoreCase = true) ||
             streamUrl.contains("/m3u8", ignoreCase = true) ||

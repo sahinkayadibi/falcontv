@@ -50,7 +50,9 @@ enum class MyListSection {
 
 enum class DownloadStatus {
     QUEUED,
-    DOWNLOADED
+    DOWNLOADING,
+    DOWNLOADED,
+    FAILED
 }
 
 data class DownloadedItem(
@@ -65,7 +67,8 @@ data class DownloadedItem(
     val providerName: String = "",
     val year: String = "",
     val qualityLabel: String = "1080p",
-    val status: DownloadStatus = DownloadStatus.DOWNLOADED,
+    val status: DownloadStatus = DownloadStatus.QUEUED,
+    val progressPercent: Int = 0,
     val downloadedAt: Long = System.currentTimeMillis()
 )
 

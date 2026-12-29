@@ -1163,6 +1163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshHiddenItems()
     }
 
+    @androidx.media3.common.util.UnstableApi
     fun downloadSelectedContent(): Boolean {
         val detail = _selectedContentDetail.value
         val item = buildSelectedContentItem() ?: return false
@@ -1172,9 +1173,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             VideoQualityPreference.LOW -> "480p"
             VideoQualityPreference.AUTO -> "720p"
         }
+        val downloadId = WatchProgressHelper.extractContentKey(firstEpisode?.url.orEmpty(), item.detailUrl)
+            .ifBlank { item.detailUrl }
+
+        val existing = _downloadedItems.value.find { it.id == downloadId }
+        if (existing != null && existing.status != DownloadStatus.FAILED) {
+            return false
+        }
+
         val downloaded = DownloadedItem(
-            id = WatchProgressHelper.extractContentKey(firstEpisode?.url.orEmpty(), item.detailUrl)
-                .ifBlank { item.detailUrl },
+            id = downloadId,
             title = item.title,
             episodeTitle = firstEpisode?.title.orEmpty(),
             episodeCode = firstEpisode?.episodeCode.orEmpty(),
@@ -1185,12 +1193,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             providerName = item.providerName,
             year = item.year,
             qualityLabel = qualityLabel,
-            status = DownloadStatus.DOWNLOADED,
+            status = DownloadStatus.QUEUED,
             downloadedAt = System.currentTimeMillis()
         )
         val isNew = repository.addOrUpdateDownload(downloaded)
         refreshDownloadedItems()
-        return isNew
+        
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val episodeUrl = firstEpisode?.url.orEmpty().ifBlank { item.detailUrl }
+            val result = repository.extractEpisodeStream(episodeUrl)
+            result.onSuccess { media ->
+                val streamUrl = media.streamUrl
+                if (streamUrl.isNotBlank()) {
+                    try {
+                        val request = androidx.media3.exoplayer.offline.DownloadRequest.Builder(downloadId, android.net.Uri.parse(streamUrl))
+                            .setData(downloadId.toByteArray())
+                            .build()
+                        androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
+                            context,
+                            com.example.falcontv.data.download.FalconDownloadService::class.java,
+                            request,
+                            false
+                        )
+                        val updated = downloaded.copy(status = DownloadStatus.DOWNLOADING)
+                        repository.addOrUpdateDownload(updated)
+                        refreshDownloadedItems()
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        val failed = downloaded.copy(status = DownloadStatus.FAILED)
+                        repository.addOrUpdateDownload(failed)
+                        refreshDownloadedItems()
+                    }
+                } else {
+                    val failed = downloaded.copy(status = DownloadStatus.FAILED)
+                    repository.addOrUpdateDownload(failed)
+                    refreshDownloadedItems()
+                }
+            }.onFailure {
+                val failed = downloaded.copy(status = DownloadStatus.FAILED)
+                repository.addOrUpdateDownload(failed)
+                refreshDownloadedItems()
+            }
+        }
+        return true
     }
 
     fun removeDownloadedItem(id: String) {
