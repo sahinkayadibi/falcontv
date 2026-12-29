@@ -4670,6 +4670,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var backdropUrl = contentItem.posterUrl
                 var year = contentItem.year.ifBlank { "2024" }
                 var rating = "8.2"
+                var resolvedTmdbId: Int? = tmdbId.takeIf { it > 0 }
+                var resolvedImdbId: String? = null
                 var tmdbVoteAverage: Double? = null
                 var tmdbVoteCount: Int? = null
                 var realImdbRating: String? = null
@@ -4737,6 +4739,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             tvEpisodes = resolvedEpisodes
                             realImdbRating = fetchedImdbRating
+                            resolvedTmdbId = tv.id.takeIf { it > 0 } ?: resolvedTmdbId
+                            resolvedImdbId = tv.externalIds?.imdbId?.trim()?.takeIf { it.isNotBlank() }
                             overview = tv.overview ?: ""
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
                             if (tv.fullBackdropUrl.isNotBlank()) backdropUrl = tv.fullBackdropUrl
@@ -4802,6 +4806,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             movieCollection = resolvedCollection
                             realImdbRating = fetchedImdbRating
+                            resolvedTmdbId = m.id.takeIf { it > 0 } ?: resolvedTmdbId
+                            resolvedImdbId = m.externalIds?.imdbId?.trim()?.takeIf { it.isNotBlank() }
                             if (key != null) {
                                 trailerUrl = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&playsinline=1&rel=0"
                             } else {
@@ -4868,6 +4874,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isSeries = isTv,
                     episodes = episodes,
                     cast = castList,
+                    imdbId = resolvedImdbId,
+                    tmdbId = resolvedTmdbId,
                     imdbRating = realImdbRating,
                     tmdbVoteAverage = tmdbVoteAverage,
                     tmdbVoteCount = tmdbVoteCount,
@@ -4982,6 +4990,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     title = tv.name.ifBlank { finalDetail.title },
                                     backdropUrl = if (tv.fullBackdropUrl.isNotBlank()) tv.fullBackdropUrl else finalDetail.backdropUrl,
                                     description = if (finalDetail.description.length < 20 && !tv.overview.isNullOrBlank()) tv.overview else finalDetail.description,
+                                    imdbId = tv.externalIds?.imdbId?.trim()?.takeIf { it.isNotBlank() } ?: finalDetail.imdbId,
+                                    tmdbId = tv.id.takeIf { it > 0 } ?: tmdbId.takeIf { it > 0 } ?: finalDetail.tmdbId,
                                     imdbRating = fetchedImdbRating ?: finalDetail.imdbRating,
                                     tmdbVoteAverage = tv.voteAverage,
                                     tmdbVoteCount = tv.voteCount,
@@ -5038,6 +5048,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     title = m.title.ifBlank { finalDetail.title },
                                     backdropUrl = if (m.fullBackdropUrl.isNotBlank()) m.fullBackdropUrl else finalDetail.backdropUrl,
                                     description = if (finalDetail.description.length < 20 && !m.overview.isNullOrBlank()) m.overview else finalDetail.description,
+                                    imdbId = m.externalIds?.imdbId?.trim()?.takeIf { it.isNotBlank() } ?: finalDetail.imdbId,
+                                    tmdbId = m.id.takeIf { it > 0 } ?: tmdbId.takeIf { it > 0 } ?: finalDetail.tmdbId,
                                     imdbRating = fetchedImdbRating ?: finalDetail.imdbRating,
                                     tmdbVoteAverage = m.voteAverage,
                                     tmdbVoteCount = m.voteCount,

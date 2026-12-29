@@ -1,6 +1,7 @@
 package com.example.falcontv.ui.screens
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -111,6 +112,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -444,6 +447,40 @@ fun ContentDetailScreen(
     val resolvedImdbRating = remember(detail.imdbRating) {
         resolveValidImdbRating(detail)
     }
+    val uriHandler = LocalUriHandler.current
+    val openExternalUrl: (String) -> Unit = remember(uriHandler, context) {
+        { url ->
+            try {
+                uriHandler.openUri(url)
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, "Bağlantıyı açacak uygulama bulunamadı.", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                Toast.makeText(context, "Bağlantı açılamadı.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val tmdbWebUrl = remember(detail.tmdbId, isSeries) {
+        val validTmdbId = detail.tmdbId?.takeIf { it > 0 } ?: return@remember null
+        if (isSeries) {
+            "https://www.themoviedb.org/tv/$validTmdbId"
+        } else {
+            "https://www.themoviedb.org/movie/$validTmdbId"
+        }
+    }
+    val imdbWebUrl = remember(detail.imdbId) {
+        val validImdbId = detail.imdbId?.trim()?.takeIf { it.isNotBlank() } ?: return@remember null
+        "https://www.imdb.com/title/$validImdbId/"
+    }
+    val onTmdbBadgeClick: (() -> Unit)? = if (!isTv && tmdbWebUrl != null) {
+        { openExternalUrl(tmdbWebUrl) }
+    } else {
+        null
+    }
+    val onImdbBadgeClick: (() -> Unit)? = if (!isTv && imdbWebUrl != null) {
+        { openExternalUrl(imdbWebUrl) }
+    } else {
+        null
+    }
 
     // 1. Taban Katmanı: Üstte hafif renkli koyu ton, orta/altta saf sinematik koyu arka plan
     Box(
@@ -705,13 +742,17 @@ fun ContentDetailScreen(
                                         item(key = "tv_tmdb_score_ring") {
                                             TmdbScoreRing(
                                                 voteAverage = resolvedTmdbVoteAverage,
-                                                voteCount = detail.tmdbVoteCount
+                                                voteCount = detail.tmdbVoteCount,
+                                                onClick = onTmdbBadgeClick
                                             )
                                         }
                                     }
                                     if (resolvedImdbRating != null) {
                                         item(key = "tv_imdb_rating_badge") {
-                                            ImdbRatingBadge(rating = resolvedImdbRating)
+                                            ImdbRatingBadge(
+                                                rating = resolvedImdbRating,
+                                                onClick = onImdbBadgeClick
+                                            )
                                         }
                                     }
                                     if (metaText.isNotBlank()) {
@@ -1071,13 +1112,17 @@ fun ContentDetailScreen(
                                 item(key = "tmdb_score_ring") {
                                     TmdbScoreRing(
                                         voteAverage = resolvedTmdbVoteAverage,
-                                        voteCount = detail.tmdbVoteCount
+                                        voteCount = detail.tmdbVoteCount,
+                                        onClick = onTmdbBadgeClick
                                     )
                                 }
                             }
                             if (resolvedImdbRating != null) {
                                 item(key = "imdb_rating_badge") {
-                                    ImdbRatingBadge(rating = resolvedImdbRating)
+                                    ImdbRatingBadge(
+                                        rating = resolvedImdbRating,
+                                        onClick = onImdbBadgeClick
+                                    )
                                 }
                             }
                             items(technicalBadges, key = { it.label }) { badge ->
@@ -3395,7 +3440,8 @@ private fun formatTmdbVoteCount(count: Int): String = when {
 fun TmdbScoreRing(
     voteAverage: Double,
     voteCount: Int?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     val percent = (voteAverage.coerceIn(0.0, 10.0) * 10.0).roundToInt().coerceIn(0, 100)
     val arcColor = when {
@@ -3404,9 +3450,21 @@ fun TmdbScoreRing(
         else -> Color(0xFFDB2360)
     }
     val trackColor = arcColor.copy(alpha = 0.25f)
+    val clickModifier = if (onClick != null) {
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "TMDB sayfasını aç",
+                onClick = onClick
+            )
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    } else {
+        Modifier
+    }
 
     Row(
-        modifier = modifier,
+        modifier = modifier.then(clickModifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -3476,43 +3534,71 @@ fun TmdbScoreRing(
 @Composable
 fun ImdbRatingBadge(
     rating: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     val cleanRating = rating.trim()
     if (cleanRating.isBlank() || cleanRating.equals("N/A", ignoreCase = true)) return
 
-    Surface(
-        modifier = modifier,
-        color = Color.White.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, Color(0xFFF5C518).copy(alpha = 0.55f)),
-        shape = RoundedCornerShape(6.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+    val badgeContent: @Composable () -> Unit = {
+        Surface(
+            color = Color.White.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, Color(0xFFF5C518).copy(alpha = 0.55f)),
+            shape = RoundedCornerShape(6.dp)
         ) {
-            Surface(
-                color = Color(0xFFF5C518),
-                shape = RoundedCornerShape(4.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(
+                    horizontal = if (onClick != null) 8.dp else 6.dp,
+                    vertical = if (onClick != null) 5.dp else 3.dp
+                )
             ) {
+                Surface(
+                    color = Color(0xFFF5C518),
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = "IMDb",
+                        color = Color.Black,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.2.sp,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    )
+                }
                 Text(
-                    text = "IMDb",
-                    color = Color.Black,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.2.sp,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    text = cleanRating,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
-            Text(
-                text = cleanRating,
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
+        }
+    }
+
+    if (onClick != null) {
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "IMDb sayfasını aç",
+                    onClick = onClick
+                )
+                .padding(horizontal = 3.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            badgeContent()
+        }
+    } else {
+        Box(
+            modifier = modifier,
+            contentAlignment = Alignment.Center
+        ) {
+            badgeContent()
         }
     }
 }

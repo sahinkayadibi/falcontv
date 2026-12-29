@@ -122,6 +122,8 @@ data class ContentDetail(
     val isSeries: Boolean = false,
     val episodes: List<Episode> = emptyList(),
     val cast: List<CastMember> = emptyList(),
+    val imdbId: String? = null,
+    val tmdbId: Int? = null,
     val imdbRating: String? = null,
     val tmdbVoteAverage: Double? = null,
     val tmdbVoteCount: Int? = null,
