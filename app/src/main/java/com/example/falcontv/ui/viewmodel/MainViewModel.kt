@@ -2,6 +2,8 @@ package com.example.falcontv.ui.viewmodel
 
 import android.app.Application
 import android.os.Build
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.falcontv.BuildConfig
@@ -516,6 +518,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val showM3uManagerSheet: StateFlow<Boolean> = _showM3uManagerSheet.asStateFlow()
     private val _excludedM3uCount = MutableStateFlow(0)
     val excludedM3uCount: StateFlow<Int> = _excludedM3uCount.asStateFlow()
+    private val _hiddenDefaultLiveChannelsCount = MutableStateFlow(0)
+    val hiddenDefaultLiveChannelsCount: StateFlow<Int> = _hiddenDefaultLiveChannelsCount.asStateFlow()
+    private val _lastLiveTvChannelKey = MutableStateFlow<String?>(null)
+    val lastLiveTvChannelKey: StateFlow<String?> = _lastLiveTvChannelKey.asStateFlow()
+    private val _pendingLiveTvReturnScrollNonce = MutableStateFlow(0)
+    val pendingLiveTvReturnScrollNonce: StateFlow<Int> = _pendingLiveTvReturnScrollNonce.asStateFlow()
+
+    // Persistent scroll states across tab switches, DetailDialog, and VideoPlayer transitions
+    val homeFeedListState = LazyListState()
+    val discoverAllListState = LazyListState()
+    val discoverMoviesGridState = LazyGridState()
+    val discoverSeriesGridState = LazyGridState()
+    val liveTvChannelListState = LazyListState()
+    val liveTvCategoryRowState = LazyListState()
+    val platformsListState = LazyListState()
+    val myListGridState = LazyGridState()
+    val myListDownloadsListState = LazyListState()
+    val catalogGridState = LazyGridState()
+    val catalogRowsListState = LazyListState()
+    private val seeAllGridStates = mutableMapOf<HomeCategoryType, LazyGridState>()
+
+    fun getSeeAllGridState(category: HomeCategoryType): LazyGridState =
+        seeAllGridStates.getOrPut(category) { LazyGridState() }
+
+    fun consumeLiveTvReturnScroll() {
+        _pendingLiveTvReturnScrollNonce.value = 0
+    }
 
     val platformCategories: List<String> = DiscoveryCatalogs.PLATFORM_CATEGORIES
     private val _selectedPlatformCategory = MutableStateFlow("Tümü")
@@ -2648,17 +2677,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote: Boolean = false) {
         viewModelScope.launch {
-            val (playlists, combinedChannels, catList, missingRemote) = withContext(Dispatchers.IO) {
+            val payload = withContext(Dispatchers.IO) {
                 val loadedPlaylists = repository.getUserM3uPlaylists()
                 val userChannels = repository.getAllEnabledM3uChannels()
-                val combined = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS + userChannels
+                val hiddenDefaultKeys = repository.getHiddenDefaultLiveChannelKeys()
+                val visibleDefaultChannels = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS.filterNot { ch ->
+                    DiscoveryCatalogs.liveTvChannelStableKey(ch) in hiddenDefaultKeys
+                }
+                val combined = visibleDefaultChannels + userChannels
+
+                val activeCategoryKeys = combined
+                    .map { DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(it.category) }
+                    .filter { it.isNotBlank() }
+                    .toSet()
 
                 val dynamicCategories = LinkedHashSet<String>()
                 dynamicCategories.add("Tümü")
                 if (userChannels.isNotEmpty()) {
                     dynamicCategories.add(DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY)
                 }
-                DiscoveryCatalogs.LIVE_TV_CATEGORIES.forEach { dynamicCategories.add(it) }
+                DiscoveryCatalogs.LIVE_TV_CATEGORIES.forEach { cat ->
+                    if (cat == "Tümü" || DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(cat) in activeCategoryKeys) {
+                        dynamicCategories.add(cat)
+                    }
+                }
                 userChannels.forEach { ch ->
                     if (ch.category.isNotBlank()) dynamicCategories.add(ch.category)
                 }
@@ -2686,22 +2728,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     emptyList()
                 }
                 val excludedCount = repository.getExcludedM3uItemCount()
-                Quadruple(loadedPlaylists, orderedChannels, orderedCategories, missing to excludedCount)
+                LiveTvRefreshPayload(
+                    playlists = loadedPlaylists,
+                    channels = orderedChannels,
+                    categories = orderedCategories,
+                    missingRemote = missing,
+                    excludedM3uCount = excludedCount,
+                    hiddenDefaultCount = hiddenDefaultKeys.size
+                )
             }
 
-            _userM3uPlaylists.value = playlists
-            _liveTvChannels.value = combinedChannels
-            _liveTvCategories.value = catList
-            _excludedM3uCount.value = missingRemote.second
-            if (_selectedLiveTvCategory.value !in catList) {
+            _userM3uPlaylists.value = payload.playlists
+            _liveTvChannels.value = payload.channels
+            _liveTvCategories.value = payload.categories
+            _excludedM3uCount.value = payload.excludedM3uCount
+            _hiddenDefaultLiveChannelsCount.value = payload.hiddenDefaultCount
+            if (_selectedLiveTvCategory.value !in payload.categories) {
                 _selectedLiveTvCategory.value = "Tümü"
             }
 
-            if (missingRemote.first.isNotEmpty()) {
+            if (payload.missingRemote.isNotEmpty()) {
                 _isLoadingM3uPlaylist.value = true
                 var refreshedAny = false
                 try {
-                    for (playlist in missingRemote.first) {
+                    for (playlist in payload.missingRemote) {
                         var hydrated = hydrateSyncedRemoteM3uPlaylist(playlist)
                         if (hydrated.isFailure) {
                             delay(1_200L)
@@ -2721,7 +2771,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class LiveTvRefreshPayload(
+        val playlists: List<UserM3uPlaylist>,
+        val channels: List<LiveTvChannel>,
+        val categories: List<String>,
+        val missingRemote: List<UserM3uPlaylist>,
+        val excludedM3uCount: Int,
+        val hiddenDefaultCount: Int
+    )
 
     fun addM3uPlaylistFromUrl(
         rawName: String,
@@ -2989,6 +3046,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
     }
 
+    fun deleteLiveTvChannel(channel: LiveTvChannel) {
+        if (channel.playlistId.isNotBlank()) {
+            deleteM3uChannel(channel)
+        } else {
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    repository.hideDefaultLiveChannel(channel)
+                }
+                refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            }
+        }
+    }
+
+    fun restoreHiddenDefaultLiveChannels() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.restoreHiddenDefaultLiveChannels()
+            }
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+        }
+    }
+
     fun deleteM3uChannel(channel: LiveTvChannel) {
         if (channel.playlistId.isBlank()) return
         viewModelScope.launch {
@@ -3082,16 +3161,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyInitialDefaultLiveTvOrder() {
+        val hiddenDefaultKeys = repository.getHiddenDefaultLiveChannelKeys()
+        _hiddenDefaultLiveChannelsCount.value = hiddenDefaultKeys.size
+        val visibleDefaults = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS.filterNot { ch ->
+            DiscoveryCatalogs.liveTvChannelStableKey(ch) in hiddenDefaultKeys
+        }
         val favOrderedKeys = _favoriteItems.value.map {
             DiscoveryCatalogs.liveTvFavoriteKey(it.detailUrl)
         }
         val savedChannelOrderMap = repository.getLiveTvChannelOrderMap()
-        if (favOrderedKeys.isNotEmpty() || savedChannelOrderMap.isNotEmpty()) {
-            _liveTvChannels.value = DiscoveryCatalogs.applyLiveTvChannelOrder(
-                channels = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS,
+        _liveTvChannels.value = if (favOrderedKeys.isNotEmpty() || savedChannelOrderMap.isNotEmpty()) {
+            DiscoveryCatalogs.applyLiveTvChannelOrder(
+                channels = visibleDefaults,
                 categoryOrderMap = savedChannelOrderMap,
                 favoriteOrderedKeys = favOrderedKeys
             )
+        } else {
+            visibleDefaults
         }
     }
 
@@ -3141,6 +3227,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isExtractingStream.value = false
         _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
         _activeLiveTvChannelId.value = channel.id
+        _lastLiveTvChannelKey.value = DiscoveryCatalogs.liveTvChannelStableKey(channel)
         _playingMedia.value = MediaItem(
             id = channel.id,
             title = channel.name,
@@ -7807,6 +7894,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissPlayer() {
+        val wasLiveTvPlayback = _activeLiveTvChannelId.value != null
         val pendingReturnDetail = returnDetailOnPlayerDismiss
         returnDetailOnPlayerDismiss = null
         continueWatchingDetailPreloadJob?.cancel()
@@ -7816,6 +7904,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
         resetPlaybackRecoverySession()
         _activeLiveTvChannelId.value = null
+        if (wasLiveTvPlayback && _lastLiveTvChannelKey.value != null) {
+            _pendingLiveTvReturnScrollNonce.value += 1
+        }
         _currentPlayingEpisodeUrl.value = ""
         _playingMedia.value = null
         _playingWebPage.value = null

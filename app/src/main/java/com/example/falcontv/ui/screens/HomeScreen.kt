@@ -101,10 +101,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,6 +165,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -220,6 +223,10 @@ fun HomeScreen(
     val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
     val isLoadingM3uPlaylist by viewModel.isLoadingM3uPlaylist.collectAsState()
     val excludedM3uCount by viewModel.excludedM3uCount.collectAsState()
+    val hiddenDefaultLiveChannelsCount by viewModel.hiddenDefaultLiveChannelsCount.collectAsState()
+    val lastLiveTvChannelKey by viewModel.lastLiveTvChannelKey.collectAsState()
+    val pendingLiveTvReturnScrollNonce by viewModel.pendingLiveTvReturnScrollNonce.collectAsState()
+    val selectedContentDetail by viewModel.selectedContentDetail.collectAsState()
     val selectedPlatformCategory by viewModel.selectedPlatformCategory.collectAsState()
     val orderedPlatforms by viewModel.orderedPlatforms.collectAsState()
     val selectedPlatform by viewModel.selectedPlatform.collectAsState()
@@ -534,10 +541,11 @@ fun HomeScreen(
             viewModel.markUnseenNewEpisodesSeen(snapshot.map { it.seriesId })
         }
     }
+    val homeCoroutineScope = rememberCoroutineScope()
     var restoreTabContentFocusTop by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var restoreTabContentFocus by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var tabSelectFocusRequestId by remember { mutableIntStateOf(0) }
-    val homeFeedListState = rememberLazyListState()
+    val homeFeedListState = viewModel.homeFeedListState
     var returnToHomeCategory by remember { mutableStateOf<HomeCategoryType?>(null) }
 
     val showSearchHistoryStrip = searchQuery.isBlank() &&
@@ -552,9 +560,77 @@ fun HomeScreen(
         }
     }
 
-    BackHandler(enabled = !isMyListView && activeBottomTab == BottomNavTab.HOME && activeSeeAllCategory != null) {
-        returnToHomeCategory = activeSeeAllCategory
-        viewModel.closeHomeCategorySeeAll()
+    val isCurrentTabScrolledDown by remember(
+        isMyListView,
+        activeMyListSection,
+        activeBottomTab,
+        discoverFilterTab,
+        activeSeeAllCategory,
+        activeMainTab,
+        activeFolder,
+        selectedCategory,
+        searchQuery
+    ) {
+        derivedStateOf {
+            when {
+                isMyListView -> {
+                    if (activeMyListSection == MyListSection.DOWNLOADS) {
+                        viewModel.myListDownloadsListState.firstVisibleItemIndex > 0 ||
+                            viewModel.myListDownloadsListState.firstVisibleItemScrollOffset > 0
+                    } else {
+                        viewModel.myListGridState.firstVisibleItemIndex > 0 ||
+                            viewModel.myListGridState.firstVisibleItemScrollOffset > 0
+                    }
+                }
+                activeBottomTab == BottomNavTab.HOME -> {
+                    if (activeSeeAllCategory != null) {
+                        false
+                    } else if (searchQuery.isBlank() && activeFolder == null && selectedCategory == "Tümü") {
+                        homeFeedListState.firstVisibleItemIndex > 0 ||
+                            homeFeedListState.firstVisibleItemScrollOffset > 0
+                    } else if (activeMainTab == "Tümü" && searchQuery.isBlank() && selectedCategory == "Tümü") {
+                        viewModel.catalogRowsListState.firstVisibleItemIndex > 0 ||
+                            viewModel.catalogRowsListState.firstVisibleItemScrollOffset > 0
+                    } else {
+                        viewModel.catalogGridState.firstVisibleItemIndex > 0 ||
+                            viewModel.catalogGridState.firstVisibleItemScrollOffset > 0
+                    }
+                }
+                activeBottomTab == BottomNavTab.DISCOVER -> {
+                    when {
+                        searchQuery.isNotBlank() ->
+                            viewModel.catalogGridState.firstVisibleItemIndex > 0 ||
+                                viewModel.catalogGridState.firstVisibleItemScrollOffset > 0
+                        discoverFilterTab == "Filmler" ->
+                            viewModel.discoverMoviesGridState.firstVisibleItemIndex > 0 ||
+                                viewModel.discoverMoviesGridState.firstVisibleItemScrollOffset > 0
+                        discoverFilterTab == "Diziler" ->
+                            viewModel.discoverSeriesGridState.firstVisibleItemIndex > 0 ||
+                                viewModel.discoverSeriesGridState.firstVisibleItemScrollOffset > 0
+                        else ->
+                            viewModel.discoverAllListState.firstVisibleItemIndex > 0 ||
+                                viewModel.discoverAllListState.firstVisibleItemScrollOffset > 0
+                    }
+                }
+                activeBottomTab == BottomNavTab.MOVIES -> {
+                    val gs = if (searchQuery.isBlank()) viewModel.discoverMoviesGridState else viewModel.catalogGridState
+                    gs.firstVisibleItemIndex > 0 || gs.firstVisibleItemScrollOffset > 0
+                }
+                activeBottomTab == BottomNavTab.SERIES -> {
+                    val gs = if (searchQuery.isBlank()) viewModel.discoverSeriesGridState else viewModel.catalogGridState
+                    gs.firstVisibleItemIndex > 0 || gs.firstVisibleItemScrollOffset > 0
+                }
+                activeBottomTab == BottomNavTab.LIVE_TV -> {
+                    viewModel.liveTvChannelListState.firstVisibleItemIndex > 0 ||
+                        viewModel.liveTvChannelListState.firstVisibleItemScrollOffset > 0
+                }
+                activeBottomTab == BottomNavTab.PLATFORMS -> {
+                    viewModel.platformsListState.firstVisibleItemIndex > 0 ||
+                        viewModel.platformsListState.firstVisibleItemScrollOffset > 0
+                }
+                else -> false
+            }
+        }
     }
 
     val isAnySubSheetOpen = accountDialogMode != null ||
@@ -564,7 +640,8 @@ fun HomeScreen(
         isSourceDialogVisible ||
         showM3uManagerSheet ||
         isUpdateDialogVisible
-    var wasSubSheetOpen by remember { mutableStateOf(false) }
+    val isAnyOverlayOrDetailOpen = isAnySubSheetOpen || selectedContentDetail != null
+    var wasOverlayOrDetailOpen by remember { mutableStateOf(false) }
 
     fun focusTopContent(): Boolean {
         if (isMyListView) {
@@ -576,6 +653,73 @@ fun HomeScreen(
         if (activeContentFocusRequester.safeRequestFocus()) return true
         if (restoreTabContentFocus?.invoke() == true) return true
         return false
+    }
+
+    // 1. Önce alt katman (Tümünü Gör) açıksa Geri yalnızca onu kapatır ve alttaki liste satırını/odağını korur
+    BackHandler(enabled = !isMyListView && activeBottomTab == BottomNavTab.HOME && activeSeeAllCategory != null) {
+        returnToHomeCategory = activeSeeAllCategory
+        viewModel.closeHomeCategorySeeAll()
+    }
+
+    // 2. Kaydırılabilir sekmede liste aşağıdaysa ilk Geri basışında en başa döner + TV'de en üst öğeye odak verir;
+    //    liste zaten en baştayken (0, 0) devre dışı kalır ve normal geri davranışı çalışır.
+    BackHandler(
+        enabled = !isAnyOverlayOrDetailOpen &&
+            !isLoadingDetail &&
+            !isExtractingStream &&
+            !isSplashVisible &&
+            !isSearchOverlayVisible &&
+            activeSeeAllCategory == null &&
+            isCurrentTabScrolledDown
+    ) {
+        homeCoroutineScope.launch {
+            when {
+                isMyListView -> {
+                    if (activeMyListSection == MyListSection.DOWNLOADS) {
+                        runCatching { viewModel.myListDownloadsListState.animateScrollToItem(0) }
+                    } else {
+                        runCatching { viewModel.myListGridState.animateScrollToItem(0) }
+                    }
+                }
+                activeBottomTab == BottomNavTab.HOME -> {
+                    if (searchQuery.isBlank() && activeFolder == null && selectedCategory == "Tümü") {
+                        runCatching { homeFeedListState.animateScrollToItem(0) }
+                    } else if (activeMainTab == "Tümü" && searchQuery.isBlank() && selectedCategory == "Tümü") {
+                        runCatching { viewModel.catalogRowsListState.animateScrollToItem(0) }
+                    } else {
+                        runCatching { viewModel.catalogGridState.animateScrollToItem(0) }
+                    }
+                }
+                activeBottomTab == BottomNavTab.DISCOVER -> {
+                    when {
+                        searchQuery.isNotBlank() -> runCatching { viewModel.catalogGridState.animateScrollToItem(0) }
+                        discoverFilterTab == "Filmler" -> runCatching { viewModel.discoverMoviesGridState.animateScrollToItem(0) }
+                        discoverFilterTab == "Diziler" -> runCatching { viewModel.discoverSeriesGridState.animateScrollToItem(0) }
+                        else -> runCatching { viewModel.discoverAllListState.animateScrollToItem(0) }
+                    }
+                }
+                activeBottomTab == BottomNavTab.MOVIES -> {
+                    val gs = if (searchQuery.isBlank()) viewModel.discoverMoviesGridState else viewModel.catalogGridState
+                    runCatching { gs.animateScrollToItem(0) }
+                }
+                activeBottomTab == BottomNavTab.SERIES -> {
+                    val gs = if (searchQuery.isBlank()) viewModel.discoverSeriesGridState else viewModel.catalogGridState
+                    runCatching { gs.animateScrollToItem(0) }
+                }
+                activeBottomTab == BottomNavTab.LIVE_TV -> {
+                    runCatching { viewModel.liveTvChannelListState.animateScrollToItem(0) }
+                }
+                activeBottomTab == BottomNavTab.PLATFORMS -> {
+                    runCatching { viewModel.platformsListState.animateScrollToItem(0) }
+                }
+            }
+            if (isTv) {
+                repeat(6) {
+                    delay(40L)
+                    if (focusTopContent()) return@launch
+                }
+            }
+        }
     }
 
     fun focusActiveMiddleContent(): Boolean {
@@ -605,30 +749,37 @@ fun HomeScreen(
 
     LaunchedEffect(activeBottomTab, isMyListView, searchQuery) {
         lastFocusedContentRequester = null
-        if (isMyListView || (activeBottomTab != BottomNavTab.HOME && activeBottomTab != BottomNavTab.SETTINGS)) {
+        if (isMyListView || searchQuery.isNotBlank()) {
             restoreTabContentFocusTop = null
         }
     }
 
-    // TV'de ilk açılışta (intro bittikten sonra) veya sekme seçildiğinde odağı doğrudan aktif ekranın ilk odaklanabilir öğesine ver
+    // TV'de ilk açılışta (intro bittikten sonra) veya sekme seçildiğinde odağı konumunu koruyarak geri ver
     LaunchedEffect(activeBottomTab, isMyListView, tabSelectFocusRequestId, isTv, isSplashVisible) {
-        if (isTv && !isAnySubSheetOpen && !isSplashVisible) {
+        if (isTv && !isAnyOverlayOrDetailOpen && !isSplashVisible) {
+            if (!isMyListView && activeBottomTab == BottomNavTab.LIVE_TV && pendingLiveTvReturnScrollNonce > 0) {
+                return@LaunchedEffect
+            }
             repeat(6) { attempt ->
                 delay(if (attempt == 0) 90L else 60L)
+                if (isCurrentTabScrolledDown) {
+                    if (lastFocusedContentRequester?.safeRequestFocus() == true) return@LaunchedEffect
+                    if (restoreTabContentFocus?.invoke() == true) return@LaunchedEffect
+                }
                 if (focusTopContent()) return@LaunchedEffect
             }
         }
     }
 
-    // Ayarlar (veya diğer ekranlar) alt diyalog/sheet'i BACK ile kapanınca odağı güvenli şekilde geri döndür
-    LaunchedEffect(isAnySubSheetOpen) {
-        if (isAnySubSheetOpen) {
-            wasSubSheetOpen = true
-        } else if (wasSubSheetOpen) {
-            wasSubSheetOpen = false
+    // Detay diyaloğu veya alt diyalog/sheet BACK ile kapanınca odağı kaldığı satıra/karta güvenli şekilde geri döndür
+    LaunchedEffect(isAnyOverlayOrDetailOpen) {
+        if (isAnyOverlayOrDetailOpen) {
+            wasOverlayOrDetailOpen = true
+        } else if (wasOverlayOrDetailOpen) {
+            wasOverlayOrDetailOpen = false
             if (isTv) {
-                repeat(4) { attempt ->
-                    delay(if (attempt == 0) 90L else 60L)
+                repeat(5) { attempt ->
+                    delay(if (attempt == 0) 80L else 55L)
                     if (lastFocusedContentRequester?.safeRequestFocus() == true) return@LaunchedEffect
                     if (restoreTabContentFocus?.invoke() == true) return@LaunchedEffect
                     if (focusTopContent()) return@LaunchedEffect
@@ -1132,6 +1283,7 @@ fun HomeScreen(
                             }
                         } else {
                             LazyColumn(
+                                state = viewModel.myListDownloadsListState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1170,9 +1322,11 @@ fun HomeScreen(
                             onApplyQuickFilter = { genreId, modifier ->
                                 viewModel.applyMovieQuickFilter(genreId, modifier)
                             },
+                            gridState = viewModel.discoverMoviesGridState,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1198,9 +1352,11 @@ fun HomeScreen(
                             onApplyQuickFilter = { genreId, modifier ->
                                 viewModel.applySeriesQuickFilter(genreId, modifier)
                             },
+                            gridState = viewModel.discoverSeriesGridState,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1225,7 +1381,10 @@ fun HomeScreen(
                             onOpenSeriesTab = { viewModel.setDiscoverFilterTab("Diziler") },
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
+                            listState = viewModel.discoverAllListState,
                             contentEntryFocusRequester = activeContentFocusRequester,
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopChips = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
                             onMoveLeftToSideRail = if (useSideRail) {
                                 { sideRailActiveFocusRequester.safeRequestFocus() }
@@ -1255,9 +1414,11 @@ fun HomeScreen(
                             onApplyQuickFilter = { genreId, modifier ->
                                 viewModel.applyMovieQuickFilter(genreId, modifier)
                             },
+                            gridState = viewModel.discoverMoviesGridState,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1283,9 +1444,11 @@ fun HomeScreen(
                             onApplyQuickFilter = { genreId, modifier ->
                                 viewModel.applySeriesQuickFilter(genreId, modifier)
                             },
+                            gridState = viewModel.discoverSeriesGridState,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1307,9 +1470,11 @@ fun HomeScreen(
                             onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
+                            platformListState = viewModel.platformsListState,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1324,6 +1489,7 @@ fun HomeScreen(
                             hasRemoteM3uPlaylists = userM3uPlaylists.any { it.enabled && it.isRemoteUrl },
                             isLoadingM3u = isLoadingM3uPlaylist,
                             excludedM3uCount = excludedM3uCount,
+                            hiddenDefaultChannelsCount = hiddenDefaultLiveChannelsCount,
                             onSelectCategory = { viewModel.selectLiveTvCategory(it) },
                             onPlayChannel = { channel ->
                                 if (searchQuery.trim().length >= 2) {
@@ -1335,15 +1501,23 @@ fun HomeScreen(
                             onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
                             onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() },
                             onDeleteM3uChannel = { viewModel.deleteM3uChannel(it) },
+                            onDeleteLiveTvChannel = { viewModel.deleteLiveTvChannel(it) },
                             onDeleteM3uCategory = { viewModel.deleteM3uCategory(it) },
                             onRestoreDeletedM3uItems = { viewModel.restoreDeletedM3uItems() },
+                            onRestoreHiddenDefaultChannels = { viewModel.restoreHiddenDefaultLiveChannels() },
                             onMoveCategory = { fromCat, toCat -> viewModel.moveLiveTvCategory(fromCat, toCat) },
                             onCommitCategoryOrder = { viewModel.commitLiveTvCategoryOrder() },
                             onMoveChannel = { fromId, toId -> viewModel.moveLiveTvChannel(fromId, toId) },
                             onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) },
+                            channelListState = viewModel.liveTvChannelListState,
+                            categoryRowState = viewModel.liveTvCategoryRowState,
+                            lastLiveTvChannelKey = lastLiveTvChannelKey,
+                            liveTvReturnScrollNonce = pendingLiveTvReturnScrollNonce,
+                            onLiveTvReturnScrollConsumed = { viewModel.consumeLiveTvReturnScroll() },
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
@@ -1419,6 +1593,7 @@ fun HomeScreen(
                                 onToggleFavorite = onToggleFavorite,
                                 onDismissHomeItem = { viewModel.dismissHomeContentItem(it) },
                                 onEnrichVisibleItems = { viewModel.enrichPlatformLogosForItems(it) },
+                                gridState = viewModel.getSeeAllGridState(seeAllCat),
                                 contentEntryFocusRequester = activeContentFocusRequester,
                                 onItemFocused = { lastFocusedContentRequester = it },
                                 onRegisterRestoreFocus = { restoreTabContentFocus = it },
@@ -1873,6 +2048,7 @@ fun HomeScreen(
                                         filteredItems.groupBy { it.category.ifBlank { "Genel" } }
                                     }
                                     LazyColumn(
+                                        state = viewModel.catalogRowsListState,
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(bottom = 24.dp)
                                     ) {
@@ -2038,6 +2214,7 @@ fun HomeScreen(
                                     }
                                 } else {
                                     LazyVerticalGrid(
+                                        state = if (isMyListView) viewModel.myListGridState else viewModel.catalogGridState,
                                         columns = GridCells.Adaptive(minSize = if (activeMainTab == "Canlı TV") 120.dp else 110.dp),
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(16.dp),

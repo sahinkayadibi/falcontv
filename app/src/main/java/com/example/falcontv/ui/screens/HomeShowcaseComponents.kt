@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -3238,6 +3239,7 @@ fun HomeCategorySeeAllGrid(
     onToggleFavorite: (ContentItem) -> Unit,
     onDismissHomeItem: (ContentItem) -> Unit,
     onEnrichVisibleItems: (List<ContentItem>) -> Unit = {},
+    gridState: LazyGridState = rememberLazyGridState(),
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
     onItemFocused: (FocusRequester) -> Unit = {},
     onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
@@ -3247,7 +3249,6 @@ fun HomeCategorySeeAllGrid(
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
-    val gridState = rememberLazyGridState()
     val backButtonFocusRequester = remember { FocusRequester() }
     val firstItemFocusRequester = contentEntryFocusRequester
 

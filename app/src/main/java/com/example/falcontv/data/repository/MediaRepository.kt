@@ -1499,6 +1499,29 @@ class MediaRepository(
         }
     }
 
+    // --- HIDDEN DEFAULT LIVE TV CHANNELS (KALICI SABİT KANAL GİZLEME) ---
+
+    fun getHiddenDefaultLiveChannelKeys(): Set<String> = synchronized(syncStorageLock) {
+        prefs.getStringSet("hidden_default_live_channel_keys", null)
+            ?.map { it.trim().lowercase(java.util.Locale.ROOT) }
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            .orEmpty()
+    }
+
+    fun getHiddenDefaultLiveChannelCount(): Int = getHiddenDefaultLiveChannelKeys().size
+
+    fun hideDefaultLiveChannel(channel: LiveTvChannel) = synchronized(syncStorageLock) {
+        val key = DiscoveryCatalogs.liveTvChannelStableKey(channel)
+        if (key.isBlank()) return@synchronized
+        val updated = getHiddenDefaultLiveChannelKeys() + key
+        prefs.edit().putStringSet("hidden_default_live_channel_keys", updated).apply()
+    }
+
+    fun restoreHiddenDefaultLiveChannels() = synchronized(syncStorageLock) {
+        prefs.edit().remove("hidden_default_live_channel_keys").apply()
+    }
+
     private fun m3uCacheFileFor(playlistId: String): File {
         val dir = File(appContext.filesDir, "m3u_cache")
         if (!dir.exists()) dir.mkdirs()

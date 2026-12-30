@@ -163,6 +163,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -834,6 +835,7 @@ fun VideoPlayerScreen(
     val latestOnSelectLiveTvChannel by rememberUpdatedState(onSelectLiveTvChannel)
     val latestOnPlayPreviousLiveChannel by rememberUpdatedState(onPlayPreviousLiveChannel)
     val latestOnPlayNextLiveChannel by rememberUpdatedState(onPlayNextLiveChannel)
+    val latestIsLiveTv by rememberUpdatedState(isLiveTv)
     val latestOnVideoQualityDetected by rememberUpdatedState(onVideoQualityDetected)
     val latestOnPlaybackTelemetry by rememberUpdatedState(onPlaybackTelemetry)
     val latestOnManualQualitySelected by rememberUpdatedState(onManualQualitySelected)
@@ -957,7 +959,11 @@ fun VideoPlayerScreen(
     }
 
     // Loading / Switching Source Indicator State
-    val isInitialOrSwitchLoading = errorMessage == null && (
+    var suppressLiveLoadingForChannelList by remember(mediaItem.id, resolvedStreamUrl, retryTrigger) {
+        mutableStateOf(false)
+    }
+    val isInitialOrSwitchLoading = errorMessage == null &&
+        !(isLiveTv && suppressLiveLoadingForChannelList) && (
         resolvedStreamUrl.isBlank() ||
             isSwitchingSource ||
             !hasRenderedFirstFrame ||
@@ -997,7 +1003,7 @@ fun VideoPlayerScreen(
             showFillLoadingOverlay = false
         }
     }
-    val isFillLoadingVisible = showFillLoadingOverlay && errorMessage == null
+    val isFillLoadingVisible = showFillLoadingOverlay && errorMessage == null && !(isLiveTv && suppressLiveLoadingForChannelList)
 
     // TV & D-Pad Focus Requesters + auto-hide interaction counter
     val playerRootFocusRequester = remember { FocusRequester() }
@@ -1005,6 +1011,7 @@ fun VideoPlayerScreen(
     val settingsIconFocusRequester = remember { FocusRequester() }
      
     val retryButtonFocusRequester = remember { FocusRequester() }
+    val nextLiveChannelErrorFocusRequester = remember { FocusRequester() }
     val skipPillFocusRequester = remember { FocusRequester() }
     val upgradePromptFocusRequester = remember { FocusRequester() }
     val activeLiveChannelFocusRequester = remember { FocusRequester() }
@@ -1613,6 +1620,17 @@ fun VideoPlayerScreen(
                     explicitHttpCode = httpStatusCode,
                     extraDetail = "fromCache=${itemForMeta.isFromCache} | activeSourceId=${itemForMeta.activeSourceId ?: "(none)"}"
                 )
+
+                // Canlı TV yayın hatasında sonsuz dolumda kalma; dolumu anında durdur ve
+                // Sonraki Kanal / Kanal Listesi / Tekrar Dene seçeneklerini göster.
+                if (latestIsLiveTv) {
+                    recoveryJob?.cancel()
+                    autoFailoverBanner = null
+                    isBuffering = false
+                    showFillLoadingOverlay = false
+                    errorMessage = formatPlaybackErrorMessage(error)
+                    return
+                }
 
                 // 1) Silent 1-shot auto-recovery at current timestamp for non-timeout transient mid-stream drops
                 if (!hardReject && !needsCacheRefresh && !isTimeout &&
@@ -2474,6 +2492,30 @@ fun VideoPlayerScreen(
         }
     }
 
+    // Canlı TV akışı ~9 saniye içinde ilk kareyi başlatamazsa sonsuz logo dolumunu durdurup aksiyon panelini aç
+    LaunchedEffect(
+        isLiveTv,
+        mediaItem.id,
+        resolvedStreamUrl,
+        retryTrigger,
+        hasRenderedFirstFrame,
+        errorMessage,
+        suppressLiveLoadingForChannelList
+    ) {
+        if (!isLiveTv || errorMessage != null || hasRenderedFirstFrame || suppressLiveLoadingForChannelList) {
+            return@LaunchedEffect
+        }
+        delay(9_000L)
+        if (!hasRenderedFirstFrame && errorMessage == null && !suppressLiveLoadingForChannelList) {
+            Log.w("FalconTV", "Live TV startup timed out after 9s: ${mediaItem.title} ($resolvedStreamUrl)")
+            runCatching { activeExoPlayer?.stop() }
+            autoFailoverBanner = null
+            isBuffering = false
+            showFillLoadingOverlay = false
+            errorMessage = "Yayın 9 saniye içinde başlatılamadı. Sonraki kanala geçebilir, kanal listesini açabilir veya tekrar deneyebilirsiniz."
+        }
+    }
+
     // Auto-hide Quick EPG / Mini Channel Strip after inactivity (paused while touch-scrolling)
     val isQuickChannelStripScrolling = quickChannelListState.isScrollInProgress
     LaunchedEffect(isQuickChannelStripScrolling) {
@@ -2820,6 +2862,9 @@ fun VideoPlayerScreen(
                 areControlsVisible = true
                 controlsInteractionNonce++
             }
+            isLiveTv && areControlsVisible && errorMessage == null -> {
+                areControlsVisible = false
+            }
             resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame -> {
                 onBack()
             }
@@ -2881,8 +2926,16 @@ fun VideoPlayerScreen(
         if (activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen || isXRayPanelOpen || isActorOverlayOpen) return@LaunchedEffect
         delay(60L)
         when {
-            errorMessage != null -> retryButtonFocusRequester.safeRequestFocus()
-            areControlsVisible && !isFillLoadingVisible -> {
+            errorMessage != null -> {
+                if (isLiveTv && hasAdjacentLiveChannels) {
+                    if (!nextLiveChannelErrorFocusRequester.safeRequestFocus()) {
+                        retryButtonFocusRequester.safeRequestFocus()
+                    }
+                } else {
+                    retryButtonFocusRequester.safeRequestFocus()
+                }
+            }
+            areControlsVisible && (!isFillLoadingVisible || isLiveTv) -> {
                 if (requestLiveChannelListFocusOnOpen && showLiveChannelDrawer) {
                     requestLiveChannelListFocusOnOpen = false
                     activeLiveChannelFocusRequester.safeRequestFocus()
@@ -4432,11 +4485,14 @@ fun VideoPlayerScreen(
             }
         }
 
-        // HUD Controls Overlay
+        // HUD Controls Overlay (Canlı TV'de yükleme overlay'inin üstünde zIndex ile anında erişilebilir)
         AnimatedVisibility(
-            visible = areControlsVisible && !isFillLoadingVisible && !isXRayPanelOpen,
+            visible = areControlsVisible && (!isFillLoadingVisible || isLiveTv) && errorMessage == null && !isXRayPanelOpen,
             enter = fadeIn(),
-            exit = fadeOut()
+            exit = fadeOut(),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(if (isLiveTv) 20f else 1f)
         ) {
             Box(
                 modifier = Modifier
@@ -5344,7 +5400,7 @@ fun VideoPlayerScreen(
                 !areControlsVisible &&
                 activeModal == PlayerSettingsModal.NONE &&
                 errorMessage == null &&
-                !isFillLoadingVisible,
+                (!isFillLoadingVisible || isLiveTv),
             enter = fadeIn(animationSpec = tween(180)) + slideInHorizontally(
                 animationSpec = tween(220),
                 initialOffsetX = { -it / 2 }
@@ -5355,6 +5411,7 @@ fun VideoPlayerScreen(
             ),
             modifier = Modifier
                 .align(Alignment.CenterStart)
+                .zIndex(if (isLiveTv) 21f else 2f)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 14.dp)
@@ -6000,7 +6057,9 @@ fun VideoPlayerScreen(
             visible = isFillLoadingVisible,
             enter = fadeIn(animationSpec = tween(durationMillis = 150)),
             exit = fadeOut(animationSpec = tween(durationMillis = 240)),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(if (isLiveTv) 5f else 15f)
         ) {
             val effectiveLogoUrl = remember(
                 contentLogoUrl,
@@ -6055,7 +6114,8 @@ fun VideoPlayerScreen(
                 isTv = isTv,
                 dimBackground = !hasRenderedFirstFrame,
                 opaqueBackdrop = resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame,
-                onBackClick = if (!isTv && (resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame)) onBack else null,
+                onBackClick = if (!isTv && !(isLiveTv && areControlsVisible) && (resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame)) onBack else null,
+                allowPassThroughInput = isLiveTv,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -6162,6 +6222,7 @@ fun VideoPlayerScreen(
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .zIndex(30f)
                     .padding(24.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(16.dp)
@@ -6174,44 +6235,113 @@ fun VideoPlayerScreen(
                         text = err,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = {
-                                errorMessage = null
-                                autoRetryAttemptedForUrl = ""
-                                retryTrigger++
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .focusRequester(retryButtonFocusRequester)
-                                .tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                    if (isLiveTv) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Yeniden Dene"
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Tekrar Dene")
-                        }
-                        if (mediaItem.sourceOptions.size > 1) {
+                            if (hasAdjacentLiveChannels) {
+                                Button(
+                                    onClick = {
+                                        suppressLiveLoadingForChannelList = false
+                                        errorMessage = null
+                                        autoRetryAttemptedForUrl = ""
+                                        latestOnPlayNextLiveChannel()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .focusRequester(nextLiveChannelErrorFocusRequester)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SkipNext,
+                                        contentDescription = "Sonraki Kanal"
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Sonraki Kanal")
+                                }
+                            }
+                            if (showLiveChannelDrawer) {
+                                OutlinedButton(
+                                    onClick = {
+                                        suppressLiveLoadingForChannelList = true
+                                        errorMessage = null
+                                        showFillLoadingOverlay = false
+                                        isBuffering = false
+                                        requestLiveChannelListFocusOnOpen = true
+                                        areControlsVisible = true
+                                        controlsInteractionNonce++
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.List,
+                                        contentDescription = "Kanal Listesi"
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Kanal Listesi")
+                                }
+                            }
                             OutlinedButton(
                                 onClick = {
-                                    activeModal = PlayerSettingsModal.SOURCE
+                                    suppressLiveLoadingForChannelList = false
+                                    errorMessage = null
+                                    autoRetryAttemptedForUrl = ""
+                                    retryTrigger++
                                 },
-                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                                modifier = Modifier
+                                    .focusRequester(retryButtonFocusRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(24.dp))
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.SwapHoriz,
-                                    contentDescription = "Kaynak Değiştir"
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Tekrar Dene"
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Kaynak Seç")
+                                Text("Tekrar Dene")
+                            }
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    errorMessage = null
+                                    autoRetryAttemptedForUrl = ""
+                                    retryTrigger++
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .focusRequester(retryButtonFocusRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Yeniden Dene"
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Tekrar Dene")
+                            }
+                            if (mediaItem.sourceOptions.size > 1) {
+                                OutlinedButton(
+                                    onClick = {
+                                        activeModal = PlayerSettingsModal.SOURCE
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SwapHoriz,
+                                        contentDescription = "Kaynak Değiştir"
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Kaynak Seç")
+                                }
                             }
                         }
                     }
@@ -6919,6 +7049,7 @@ private fun PlayerFillLoadingOverlay(
     dimBackground: Boolean,
     opaqueBackdrop: Boolean = false,
     onBackClick: (() -> Unit)? = null,
+    allowPassThroughInput: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var targetProgress by remember(sessionId) {
@@ -7034,14 +7165,21 @@ private fun PlayerFillLoadingOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(backdropColor)
-            .pointerInput(Unit) {}
-            .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.key == Key.Back || keyEvent.key == Key.Escape) {
-                    false
+            .then(
+                if (allowPassThroughInput) {
+                    Modifier
                 } else {
-                    true
+                    Modifier
+                        .pointerInput(Unit) {}
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.key == Key.Back || keyEvent.key == Key.Escape) {
+                                false
+                            } else {
+                                true
+                            }
+                        }
                 }
-            },
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (showBackdropImage) {

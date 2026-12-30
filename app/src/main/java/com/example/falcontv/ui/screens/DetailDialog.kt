@@ -196,6 +196,7 @@ fun ContentDetailScreen(
     val activeTabFocusRequester = remember { FocusRequester() }
     val franchiseFocusRequester = remember { FocusRequester() }
     val productionDetailsFocusRequester = remember { FocusRequester() }
+    val selectedSeasonChipFocusRequester = remember { FocusRequester() }
     val episodesRowFocusRequester = remember { FocusRequester() }
     val ratingMapSeasonFocusRequester = remember { FocusRequester() }
     val ratingMapFirstRowFocusRequester = remember { FocusRequester() }
@@ -458,11 +459,13 @@ fun ContentDetailScreen(
     val ratingMapLastRatedRowIndex = remember(ratingMapChunkedEpisodes) {
         ratingMapChunkedEpisodes.indexOfLast { row -> row.any { it.voteAverage > 0.0 } }
     }
+    val showExtraSeriesSectionsUnderEpisodes = !isTv && isSeries && activeTab == "Bölümler"
     val lazyColumnItemKeys = remember(
         isHorizontalLayout,
         isSeries,
         activeTab,
         isTv,
+        showExtraSeriesSectionsUnderEpisodes,
         selectedSeason,
         filteredEpisodes.size,
         showEpisodeRatingMap,
@@ -501,19 +504,19 @@ fun ContentDetailScreen(
                     add("episode_rating_map_footer")
                 }
             }
-            if (activeTab == "Oyuncular" || (isSeries && activeTab == "Bölümler")) {
+            if (activeTab == "Oyuncular" || showExtraSeriesSectionsUnderEpisodes) {
                 add("cast_section")
             }
-            if (activeTab == "Fragmanlar" || (isSeries && activeTab == "Bölümler")) {
+            if (activeTab == "Fragmanlar" || showExtraSeriesSectionsUnderEpisodes) {
                 add("trailer_section")
             }
-            if (displayCollection != null && activeTab == "Detaylar") {
+            if (displayCollection != null && (activeTab == "Detaylar" || activeTab == "Benzerler")) {
                 add("franchise_collection_${displayCollection.id}")
             }
-            if (activeTab == "Benzerler" || (isSeries && activeTab == "Bölümler")) {
+            if (activeTab == "Benzerler" || showExtraSeriesSectionsUnderEpisodes) {
                 add("similar_content_section")
             }
-            if (activeTab == "Detaylar") {
+            if (activeTab == "Detaylar" || showExtraSeriesSectionsUnderEpisodes) {
                 add("production_details_section")
             }
         }
@@ -638,17 +641,35 @@ fun ContentDetailScreen(
         }
     }
     val moveDownFromEpisodesRow: () -> Boolean = {
-        if (showEpisodeRatingMap) {
-            val targetKey = if (episodesBySeason.size > 1) {
-                "episode_rating_map_header"
-            } else if (ratingMapFirstRatedRowIndex >= 0) {
-                "episode_rating_map_row_$ratingMapFirstRatedRowIndex"
-            } else {
-                "episode_rating_map_header"
+        when {
+            isTv -> true // TV'de "Bölümler" altında başka blok yok; aşağı basıldığında kilitlenmeden yerinde kal
+            showEpisodeRatingMap -> {
+                val targetKey = if (episodesBySeason.size > 1) {
+                    "episode_rating_map_header"
+                } else if (ratingMapFirstRatedRowIndex >= 0) {
+                    "episode_rating_map_row_$ratingMapFirstRatedRowIndex"
+                } else {
+                    "episode_rating_map_header"
+                }
+                scrollAndRequestFocus(targetKey, ratingMapSeasonFocusRequester, 24)
             }
-            scrollAndRequestFocus(targetKey, ratingMapSeasonFocusRequester, 24)
+            showExtraSeriesSectionsUnderEpisodes -> moveDownToCastSection()
+            else -> true
+        }
+    }
+    val moveUpFromEpisodesRow: () -> Boolean = {
+        if (isTv) {
+            if (episodesBySeason.isNotEmpty()) {
+                scrollAndRequestFocus(
+                    "episodes_header_section",
+                    selectedSeasonChipFocusRequester,
+                    16
+                )
+            } else {
+                moveUpToActiveTab()
+            }
         } else {
-            moveDownToCastSection()
+            false
         }
     }
     val moveUpToRatingMapSeasonChips: () -> Boolean = {
@@ -1137,6 +1158,24 @@ fun ContentDetailScreen(
                                                         keyEvent.key == Key.DirectionDown
                                                     ) {
                                                         moveDownFromDetaylarTab()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                            } else if (isTv && isSeries && activeTab == "Bölümler") {
+                                                Modifier.onPreviewKeyEvent { keyEvent ->
+                                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                                        keyEvent.key == Key.DirectionDown
+                                                    ) {
+                                                        when {
+                                                            episodesBySeason.isNotEmpty() -> scrollAndRequestFocus(
+                                                                "episodes_header_section",
+                                                                selectedSeasonChipFocusRequester,
+                                                                16
+                                                            )
+                                                            filteredEpisodes.isNotEmpty() -> moveUpToEpisodesRow()
+                                                            else -> false
+                                                        }
                                                     } else {
                                                         false
                                                     }
@@ -1776,8 +1815,43 @@ fun ContentDetailScreen(
                                     val isSelected = season == selectedSeason
                                     val isFirst = index == 0
                                     val isLast = index == seasonList.lastIndex
+                                    val attachSeasonRequester = isSelected || (selectedSeason !in seasonList && isFirst)
                                     Surface(
                                         modifier = Modifier
+                                            .then(
+                                                if (attachSeasonRequester) {
+                                                    Modifier.focusRequester(selectedSeasonChipFocusRequester)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .then(
+                                                if (isTv) {
+                                                    Modifier.onPreviewKeyEvent { keyEvent ->
+                                                        if (keyEvent.type == KeyEventType.KeyDown) {
+                                                            when (keyEvent.key) {
+                                                                Key.DirectionUp -> moveUpToActiveTab()
+                                                                Key.DirectionDown -> {
+                                                                    if (detail.episodes.size <= 5) {
+                                                                        if (filteredEpisodes.isNotEmpty()) {
+                                                                            moveUpToEpisodesRow()
+                                                                        } else {
+                                                                            true
+                                                                        }
+                                                                    } else {
+                                                                        false
+                                                                    }
+                                                                }
+                                                                else -> false
+                                                            }
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                             .focusProperties {
                                                 if (isFirst) left = FocusRequester.Cancel
                                                 if (isLast) right = FocusRequester.Cancel
@@ -1876,6 +1950,7 @@ fun ContentDetailScreen(
                                         } else {
                                             null
                                         },
+                                        onMoveUp = moveUpFromEpisodesRow,
                                         onMoveDown = moveDownFromEpisodesRow,
                                         onClick = {
                                             if (ep.url.isNotBlank()) {
@@ -2186,7 +2261,7 @@ fun ContentDetailScreen(
             }
 
             // 6. OYUNCULAR SEKSİYONU (CAST SECTION)
-            if (activeTab == "Oyuncular" || (isSeries && activeTab == "Bölümler")) {
+            if (activeTab == "Oyuncular" || showExtraSeriesSectionsUnderEpisodes) {
                 item(key = "cast_section") {
                     Column(modifier = Modifier.padding(top = 22.dp)) {
                         Text(
@@ -2221,12 +2296,12 @@ fun ContentDetailScreen(
                                             else Modifier
                                         )
                                         .then(
-                                            if (isTv && isSeries && activeTab == "Bölümler") {
+                                            if (isTv && activeTab == "Oyuncular") {
                                                 Modifier.onPreviewKeyEvent { keyEvent ->
                                                     if (keyEvent.type == KeyEventType.KeyDown &&
                                                         keyEvent.key == Key.DirectionUp
                                                     ) {
-                                                        moveUpFromCastSection()
+                                                        moveUpToActiveTab()
                                                     } else {
                                                         false
                                                     }
@@ -2314,7 +2389,7 @@ fun ContentDetailScreen(
             }
 
             // 7. FRAGMANLAR SEKSİYONU (TRAILERS SECTION)
-            if (activeTab == "Fragmanlar" || (isSeries && activeTab == "Bölümler")) {
+            if (activeTab == "Fragmanlar" || showExtraSeriesSectionsUnderEpisodes) {
                 item(key = "trailer_section") {
                     Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp)) {
                         Row(
@@ -2466,7 +2541,7 @@ fun ContentDetailScreen(
             }
 
             // 8. DAHA FAZLA BENZER İÇERİK (MORE LIKE THIS SECTION)
-            if (activeTab == "Benzerler" || (isSeries && activeTab == "Bölümler")) {
+            if (activeTab == "Benzerler" || showExtraSeriesSectionsUnderEpisodes) {
                 item(key = "similar_content_section") {
                     Column(modifier = Modifier.padding(top = 10.dp)) {
                         Text(
@@ -2571,7 +2646,7 @@ fun ContentDetailScreen(
             }
 
             // 9. DİZİ / FİLM DETAYLARI TABLOSU (META DETAILS TABLE)
-            if (activeTab == "Detaylar" || (isSeries && activeTab == "Bölümler")) {
+            if (activeTab == "Detaylar" || showExtraSeriesSectionsUnderEpisodes) {
                 item(key = "production_details_section") {
                     val detailRows = remember(detail) {
                         val tableStatus = if (detail.status.equals("Devam Ediyor", ignoreCase = true) || 
@@ -4107,6 +4182,7 @@ private fun TvHorizontalEpisodeCard(
     ambientCardColor: Color,
     ambientBorderColor: Color,
     focusRequester: FocusRequester? = null,
+    onMoveUp: (() -> Boolean)? = null,
     onMoveDown: (() -> Boolean)? = null,
     onClick: () -> Unit
 ) {
@@ -4138,6 +4214,7 @@ private fun TvHorizontalEpisodeCard(
                     when {
                         (isFirst && keyEvent.key == Key.DirectionLeft) ||
                             (isLast && keyEvent.key == Key.DirectionRight) -> true
+                        keyEvent.key == Key.DirectionUp && onMoveUp != null -> onMoveUp()
                         keyEvent.key == Key.DirectionDown && onMoveDown != null -> onMoveDown()
                         else -> false
                     }

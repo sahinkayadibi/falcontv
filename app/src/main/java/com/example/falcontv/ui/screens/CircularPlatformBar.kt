@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -813,13 +814,29 @@ fun DiscoverAllTabContent(
     onOpenSeriesTab: () -> Unit,
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
+    onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
+    onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopChips: (() -> Boolean)? = null,
     onMoveLeftToSideRail: (() -> Boolean)? = null
 ) {
     val genresFocusRequester = remember { FocusRequester() }
     val moviesFirstFocusRequester = remember { FocusRequester() }
     val seriesFirstFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        onRegisterRestoreFocusTop?.invoke {
+            contentEntryFocusRequester.safeRequestFocus() ||
+                genresFocusRequester.safeRequestFocus() ||
+                moviesFirstFocusRequester.safeRequestFocus()
+        }
+        onRegisterRestoreFocus?.invoke {
+            contentEntryFocusRequester.safeRequestFocus() ||
+                genresFocusRequester.safeRequestFocus() ||
+                moviesFirstFocusRequester.safeRequestFocus()
+        }
+    }
 
     val quickGenres = remember(movieGenres) {
         movieGenres.filter { it.id > 0 }.take(10)
@@ -828,6 +845,7 @@ fun DiscoverAllTabContent(
     val seriesItems = (seriesCatalogState as? CatalogUiState.Success)?.items.orEmpty()
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)

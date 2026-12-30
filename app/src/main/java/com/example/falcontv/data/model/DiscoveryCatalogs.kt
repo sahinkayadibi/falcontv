@@ -820,6 +820,10 @@ object DiscoveryCatalogs {
         WatchProgressHelper.extractContentKey(url)
             .ifBlank { url.trim().lowercase(java.util.Locale.ROOT) }
 
+    fun liveTvChannelStableKey(channel: LiveTvChannel): String =
+        channel.id.trim().lowercase(java.util.Locale.ROOT)
+            .ifBlank { liveTvFavoriteKey(channel.streamUrl) }
+
     /**
      * Applies user's saved Live TV folder/category order while keeping "Tümü" pinned at index 0.
      */
