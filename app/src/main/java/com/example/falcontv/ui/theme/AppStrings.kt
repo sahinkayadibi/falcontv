@@ -64,8 +64,11 @@ data class FalconStrings(
     val systemDefault: String,
     val searchPlaceholder: String,
     val searchInListPlaceholder: String,
+    val navDiscover: String,
     val navMovies: String,
     val navSeries: String,
+    val filterMovies: String,
+    val filterSeries: String,
     val navLiveTv: String,
     val navPlatforms: String
 )
@@ -128,8 +131,11 @@ private val TurkishStrings = FalconStrings(
     systemDefault = "Sistem Varsayılanı",
     searchPlaceholder = "Film, dizi veya kanal ara...",
     searchInListPlaceholder = "Listem içinde ara...",
+    navDiscover = "Keşfet",
     navMovies = "Film",
     navSeries = "Dizi",
+    filterMovies = "Filmler",
+    filterSeries = "Diziler",
     navLiveTv = "Canlı TV",
     navPlatforms = "Platformlar"
 )
@@ -192,8 +198,11 @@ private val EnglishStrings = FalconStrings(
     systemDefault = "System Default",
     searchPlaceholder = "Search movies, series or channels...",
     searchInListPlaceholder = "Search in My List...",
+    navDiscover = "Discover",
     navMovies = "Movies",
     navSeries = "Series",
+    filterMovies = "Movies",
+    filterSeries = "Series",
     navLiveTv = "Live TV",
     navPlatforms = "Platforms"
 )

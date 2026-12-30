@@ -143,6 +143,7 @@ import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.tmdb.TmdbClient
+import com.example.falcontv.ui.theme.LocalFalconStrings
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1777,34 +1778,71 @@ fun HomeShowcaseFeed(
     onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
     onMoveDownToBottomBar: (() -> Boolean)? = null,
-    onMoveLeftToSideRail: (() -> Boolean)? = null
+    onMoveLeftToSideRail: (() -> Boolean)? = null,
+    activeHomeFilter: String = "Tümü",
+    onSelectHomeFilter: (String) -> Unit = {},
+    onOpenPlatformFromTopBar: (StreamingPlatform) -> Unit = onSelectHomePlatform,
+    onMovePlatform: (fromId: String, toId: String) -> Unit = { _, _ -> },
+    onCommitPlatformOrder: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
+    val strings = LocalFalconStrings.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    val orderedCategories = remember(homeCategoryRows) { 
-        HomeCategoryType.ORDERED_LIST.filter { it != HomeCategoryType.TOP_10_TR && homeCategoryRows.containsKey(it) } 
+    val filteredHeroItems = remember(heroItems, activeHomeFilter) {
+        when (activeHomeFilter) {
+            "Filmler", "Film" -> heroItems.filter { it.isMovie }.ifEmpty { heroItems }
+            "Diziler", "Dizi" -> heroItems.filter { !it.isMovie }.ifEmpty { heroItems }
+            else -> heroItems
+        }
     }
-    val showContinueWatchingSection = !isTv || continueWatchingItems.isNotEmpty()
+
+    val filteredContinueWatching = remember(continueWatchingItems, activeHomeFilter) {
+        when (activeHomeFilter) {
+            "Filmler", "Film" -> continueWatchingItems.filter { !it.isSeries }
+            "Diziler", "Dizi" -> continueWatchingItems.filter { it.isSeries }
+            else -> continueWatchingItems
+        }
+    }
+
+    val orderedCategories = remember(homeCategoryRows, activeHomeFilter) {
+        HomeCategoryType.ORDERED_LIST.filter { cat ->
+            cat != HomeCategoryType.TOP_10_TR &&
+                homeCategoryRows.containsKey(cat) &&
+                when (activeHomeFilter) {
+                    "Filmler", "Film" -> !cat.isSeries
+                    "Diziler", "Dizi" -> cat.isSeries
+                    else -> true
+                }
+        }
+    }
+    val hasTopPlatformsBar = orderedPlatforms.isNotEmpty()
+    val showContinueWatchingSection = !isTv || filteredContinueWatching.isNotEmpty()
     val hasActiveProviderSection = activeProvider != null && providerCatalogItems.isNotEmpty()
 
     // LazyColumn item indices for deterministic TV D-Pad vertical scrolling without skipping uncomposed sections
-    val idxHero = if (isTv) -1 else 0
-    val idxContinue = if (showContinueWatchingSection) (if (isTv) 0 else 1) else -1
-    val categoriesStartIndex = if (showContinueWatchingSection) (if (isTv) 1 else 2) else (if (isTv) 0 else 1)
+    val idxTopChips = 0
+    val idxTopPlatforms = if (hasTopPlatformsBar) 1 else -1
+    val afterTopBarsIndex = if (hasTopPlatformsBar) 2 else 1
+    val idxHero = if (isTv) -1 else afterTopBarsIndex
+    val afterHeroIndex = if (isTv) afterTopBarsIndex else (afterTopBarsIndex + 1)
+    val idxContinue = if (showContinueWatchingSection) afterHeroIndex else -1
+    val categoriesStartIndex = if (showContinueWatchingSection) (afterHeroIndex + 1) else afterHeroIndex
     val idxPlatforms = categoriesStartIndex + orderedCategories.size
     val idxLiveTv = idxPlatforms + 1
     val idxProvider = if (hasActiveProviderSection) idxLiveTv + 1 else -1
 
     val heroPlayFocusRequester = contentEntryFocusRequester
+    val topFilterChipsFocusRequester = remember { FocusRequester() }
+    val topPlatformsFocusRequester = remember { FocusRequester() }
     val continueFocusRequester = remember { FocusRequester() }
     val categoryFirstCardRequesters = remember {
-        orderedCategories.associateWith { FocusRequester() }
+        HomeCategoryType.ORDERED_LIST.associateWith { FocusRequester() }
     }
     val categorySeeAllRequesters = remember {
-        orderedCategories.associateWith { FocusRequester() }
+        HomeCategoryType.ORDERED_LIST.associateWith { FocusRequester() }
     }
     val liveTvFirstFocusRequester = remember { FocusRequester() }
     val liveTvSeeAllFocusRequester = remember { FocusRequester() }
@@ -1817,7 +1855,9 @@ fun HomeShowcaseFeed(
 
     fun focusContentFromTop(): Boolean {
         if (heroPlayFocusRequester.safeRequestFocus()) return true
-        if (showContinueWatchingSection && continueWatchingItems.isNotEmpty() && continueFocusRequester.safeRequestFocus()) {
+        if (topFilterChipsFocusRequester.safeRequestFocus()) return true
+        if (hasTopPlatformsBar && topPlatformsFocusRequester.safeRequestFocus()) return true
+        if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty() && continueFocusRequester.safeRequestFocus()) {
             return true
         }
         for (cat in orderedCategories) {
@@ -1921,6 +1961,8 @@ fun HomeShowcaseFeed(
         // Odaklanan kategori/bölüm satırının key değeri üzerinden gerçek LazyColumn indeksini bul ve offset = 0 ile en üste sabitle
         val visibleIndex = feedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == sectionKey }?.index
         val targetIndex = visibleIndex ?: when {
+            sectionKey == "home_top_filter_chips" -> idxTopChips
+            sectionKey == "home_top_platforms_bar" -> idxTopPlatforms
             sectionKey == "home_continue_watching" -> idxContinue
             sectionKey == "home_platforms" -> idxPlatforms
             sectionKey == "home_live_tv" -> idxLiveTv
@@ -2018,12 +2060,22 @@ fun HomeShowcaseFeed(
             .collectLatest { item -> debouncedShelfItem = item }
     }
 
+    val homeTopFilterChips = remember(strings) {
+        listOf(
+            "Tümü" to strings.all,
+            "Filmler" to strings.filterMovies,
+            "Diziler" to strings.filterSeries,
+            "Canlı TV" to strings.navLiveTv,
+            "Platformlar" to strings.navPlatforms
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (isTv) {
             TvCinematicHeroArea(
-                heroItems = heroItems,
+                heroItems = filteredHeroItems,
                 isHeroFocused = isHeroFocused,
-                focusedPreviewItem = debouncedShelfItem ?: heroItems.firstOrNull()?.toContentItem(),
+                focusedPreviewItem = debouncedShelfItem ?: filteredHeroItems.firstOrNull()?.toContentItem(),
                 onPlayHeroNow = onPlayHeroNow,
                 onOpenHeroDetails = onOpenHeroDetails,
                 heroPlayFocusRequester = heroPlayFocusRequester,
@@ -2031,11 +2083,13 @@ fun HomeShowcaseFeed(
                 onMoveUp = onMoveUpToTopBar,
                 onMoveDown = {
                     isHeroFocused = false
-                    if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
-                        scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = true)
-                    } else if (orderedCategories.isNotEmpty()) {
-                        focusCategoryRow(0, directionIsDown = true)
-                    } else true
+                    scrollAndFocusSection(
+                        targetIndex = idxTopChips,
+                        primaryRequester = topFilterChipsFocusRequester,
+                        fallbackRequester = if (hasTopPlatformsBar) topPlatformsFocusRequester else continueFocusRequester,
+                        directionIsDown = true,
+                        sectionKey = "home_top_filter_chips"
+                    )
                 },
                 onMoveLeft = onMoveLeftToSideRail
             )
@@ -2053,14 +2107,127 @@ fun HomeShowcaseFeed(
                     .clipToBounds(),
                 contentPadding = PaddingValues(
                     top = if (isTv) 0.dp else 4.dp,
-                    bottom = if (isTv) 240.dp else 24.dp
+                    bottom = if (isTv) 240.dp else 96.dp
                 )
             ) {
+            // 0A. Üst GlassChip Filtre Satırı (Tümü / Filmler / Diziler / Canlı TV / Platformlar)
+            item(key = "home_top_filter_chips") {
+                GlassTopFilterChipsRow(
+                    chips = homeTopFilterChips,
+                    selectedKey = activeHomeFilter,
+                    onSelect = { chipKey ->
+                        when (chipKey) {
+                            "Canlı TV" -> onOpenLiveTvTab()
+                            "Platformlar" -> {
+                                if (isTv && hasTopPlatformsBar) {
+                                    scrollAndFocusSection(
+                                        targetIndex = idxTopPlatforms,
+                                        primaryRequester = topPlatformsFocusRequester,
+                                        directionIsDown = true,
+                                        sectionKey = "home_top_platforms_bar"
+                                    )
+                                } else {
+                                    onOpenPlatformsTab()
+                                }
+                            }
+                            else -> onSelectHomeFilter(chipKey)
+                        }
+                    },
+                    isTv = isTv,
+                    firstChipFocusRequester = topFilterChipsFocusRequester,
+                    onAnyFocusChanged = { focused ->
+                        if (isTv && focused) {
+                            isHeroFocused = false
+                            focusedSectionKey = "home_top_filter_chips"
+                            snapSectionToTop(idxTopChips, "home_top_filter_chips")
+                        }
+                    },
+                    onMoveUp = {
+                        if (isTv) focusHeroFromFeed() else (onMoveUpToTopBar?.invoke() ?: false)
+                    },
+                    onMoveDown = {
+                        when {
+                            hasTopPlatformsBar -> scrollAndFocusSection(
+                                targetIndex = idxTopPlatforms,
+                                primaryRequester = topPlatformsFocusRequester,
+                                directionIsDown = true,
+                                sectionKey = "home_top_platforms_bar"
+                            )
+                            showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(
+                                targetIndex = idxContinue,
+                                primaryRequester = continueFocusRequester,
+                                directionIsDown = true,
+                                sectionKey = "home_continue_watching"
+                            )
+                            orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+                            else -> scrollAndFocusSection(
+                                targetIndex = idxPlatforms,
+                                primaryRequester = platformsChipFocusRequester,
+                                fallbackRequester = platformsSeeAllFocusRequester,
+                                directionIsDown = true,
+                                sectionKey = "home_platforms"
+                            )
+                        }
+                    },
+                    onMoveLeftToSideRail = onMoveLeftToSideRail
+                )
+            }
+
+            // 0B. Üst Yuvarlak Sıralanabilir Platform Logoları Çubuğu
+            if (hasTopPlatformsBar) {
+                item(key = "home_top_platforms_bar") {
+                    CircularReorderablePlatformBar(
+                        platforms = orderedPlatforms,
+                        selectedPlatformId = selectedHomePlatform?.id,
+                        isTv = isTv,
+                        onSelectPlatform = onOpenPlatformFromTopBar,
+                        onMovePlatform = onMovePlatform,
+                        onCommitPlatformOrder = onCommitPlatformOrder,
+                        firstItemFocusRequester = topPlatformsFocusRequester,
+                        onAnyFocusChanged = { focused ->
+                            if (isTv && focused) {
+                                isHeroFocused = false
+                                focusedSectionKey = "home_top_platforms_bar"
+                                snapSectionToTop(idxTopPlatforms, "home_top_platforms_bar")
+                            }
+                        },
+                        onMoveUp = {
+                            scrollAndFocusSection(
+                                targetIndex = idxTopChips,
+                                primaryRequester = topFilterChipsFocusRequester,
+                                directionIsDown = false,
+                                sectionKey = "home_top_filter_chips"
+                            )
+                        },
+                        onMoveDown = {
+                            when {
+                                showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(
+                                    targetIndex = idxContinue,
+                                    primaryRequester = continueFocusRequester,
+                                    directionIsDown = true,
+                                    sectionKey = "home_continue_watching"
+                                )
+                                orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+                                else -> scrollAndFocusSection(
+                                    targetIndex = idxPlatforms,
+                                    primaryRequester = platformsChipFocusRequester,
+                                    fallbackRequester = platformsSeeAllFocusRequester,
+                                    directionIsDown = true,
+                                    sectionKey = "home_platforms"
+                                )
+                            }
+                        },
+                        onMoveLeftToSideRail = onMoveLeftToSideRail
+                    )
+                    Spacer(modifier = Modifier.height(if (isTv) 4.dp else 6.dp))
+                }
+            }
+
             // 1. Trend Film Kart Şeridi
             if (!isTv) {
                 item(key = "home_hero_carousel") {
                     HeroMovieCarousel(
-                        items = heroItems,
+                        items = filteredHeroItems,
                         savedKeySet = savedKeySet,
                         onPlayNow = onPlayHeroNow,
                         onOpenDetails = onOpenHeroDetails,
@@ -2070,7 +2237,7 @@ fun HomeShowcaseFeed(
                             onMoveUpToTopBar?.invoke() ?: false
                         },
                         onMoveDownFromActions = {
-                            if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
+                            if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty()) {
                                 scrollAndFocusSection(idxContinue, continueFocusRequester)
                             } else {
                                 focusCategoryRow(0, directionIsDown = true)
@@ -2098,7 +2265,23 @@ fun HomeShowcaseFeed(
                         .onPreviewKeyEvent { ev ->
                             if (isTv && ev.type == KeyEventType.KeyDown) {
                                 when (ev.key) {
-                                    Key.DirectionUp -> focusHeroFromFeed()
+                                    Key.DirectionUp -> {
+                                        if (hasTopPlatformsBar) {
+                                            scrollAndFocusSection(
+                                                targetIndex = idxTopPlatforms,
+                                                primaryRequester = topPlatformsFocusRequester,
+                                                directionIsDown = false,
+                                                sectionKey = "home_top_platforms_bar"
+                                            )
+                                        } else {
+                                            scrollAndFocusSection(
+                                                targetIndex = idxTopChips,
+                                                primaryRequester = topFilterChipsFocusRequester,
+                                                directionIsDown = false,
+                                                sectionKey = "home_top_filter_chips"
+                                            )
+                                        }
+                                    }
                                     Key.DirectionDown -> focusCategoryRow(0, directionIsDown = true)
                                     else -> false
                                 }
@@ -2109,10 +2292,10 @@ fun HomeShowcaseFeed(
                 ) {
                     HomeSectionHeader(
                         title = "İzlemeye Devam Et",
-                        trailingLabel = if (continueWatchingItems.isNotEmpty()) "${continueWatchingItems.size} içerik" else null,
+                        trailingLabel = if (filteredContinueWatching.isNotEmpty()) "${filteredContinueWatching.size} içerik" else null,
                         onSeeAll = null
                     )
-                    if (continueWatchingItems.isEmpty()) {
+                    if (filteredContinueWatching.isEmpty()) {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2154,7 +2337,7 @@ fun HomeShowcaseFeed(
                                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
                             ) {
                                 itemsIndexed(
-                                    continueWatchingItems,
+                                    filteredContinueWatching,
                                     key = { idx, it -> "home_cw_${idx}_${it.contentKey}_${it.episodeKey}" }
                                 ) { idx, progress ->
                                     val previewContentItem = remember(progress) {
@@ -2263,10 +2446,14 @@ fun HomeShowcaseFeed(
 
                 val moveUpFromCategory: () -> Boolean = {
                     if (catIndex == 0) {
-                        if (showContinueWatchingSection && continueWatchingItems.isNotEmpty()) {
-                            scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = false)
+                        if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty()) {
+                            scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = false, sectionKey = "home_continue_watching")
                         } else if (isTv) {
-                            focusHeroFromFeed()
+                            if (hasTopPlatformsBar) {
+                                scrollAndFocusSection(idxTopPlatforms, topPlatformsFocusRequester, directionIsDown = false, sectionKey = "home_top_platforms_bar")
+                            } else {
+                                scrollAndFocusSection(idxTopChips, topFilterChipsFocusRequester, directionIsDown = false, sectionKey = "home_top_filter_chips")
+                            }
                         } else {
                             scrollAndFocusSection(idxHero, heroPlayFocusRequester, directionIsDown = false)
                         }

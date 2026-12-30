@@ -2123,6 +2123,7 @@ fun PlatformsTabContent(
     favoriteKeySet: Set<String>,
     onSelectCategory: (String) -> Unit,
     onMovePlatform: (fromId: String, toId: String) -> Unit,
+    onCommitPlatformOrder: () -> Unit = {},
     onSelectPlatform: (StreamingPlatform?) -> Unit,
     onRetryPlatformContent: () -> Unit,
     onAiHealRequested: () -> Unit = {},
@@ -2235,7 +2236,7 @@ fun PlatformsTabContent(
             }
         }
 
-        // Sürükle-bırak bilgilendirme satırı
+        // Sürükle-bırak / TV taşıma modu bilgilendirme satırı
         item(key = "platform_drag_hint") {
             Row(
                 modifier = Modifier
@@ -2246,19 +2247,23 @@ fun PlatformsTabContent(
                 Icon(
                     imageVector = Icons.Default.DragIndicator,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = com.example.falcontv.ui.theme.GlassTheme.AccentCyan,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "İçerikler için logoya dokunun • Sıralamak için basılı tutup sürükleyin",
+                    text = if (isTv) {
+                        "Açmak için OK • Sıralamak için OK tuşuna basılı tutup Sol/Sağ kullanın"
+                    } else {
+                        "İçerikler için logoya dokunun • Sıralamak için basılı tutup sürükleyin"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Sadece Logolardan Oluşan Sürüklenebilir Platform Izgarası
+        // Yuvarlak Cam Sıralanabilir Platform Logoları Çubuğu
         item(key = "platform_logo_grid") {
             if (visiblePlatforms.isEmpty()) {
                 Box(
@@ -2274,9 +2279,10 @@ fun PlatformsTabContent(
                     )
                 }
             } else {
-                DraggablePlatformLogoGrid(
+                CircularReorderablePlatformBar(
                     platforms = visiblePlatforms,
                     selectedPlatformId = selectedPlatform?.id,
+                    isTv = isTv,
                     onSelectPlatform = { platform ->
                         if (isTv) {
                             pendingFocusToFirstContent = true
@@ -2288,9 +2294,19 @@ fun PlatformsTabContent(
                         }
                     },
                     onMovePlatform = onMovePlatform,
+                    onCommitPlatformOrder = onCommitPlatformOrder,
+                    showReorderHint = false,
+                    onMoveUp = { contentEntryFocusRequester.safeRequestFocus() },
+                    onMoveDown = {
+                        if (selectedPlatform != null && platformItems.isNotEmpty()) {
+                            firstPlatformItemFocusRequester.safeRequestFocus()
+                        } else {
+                            onMoveDownToBottomBar?.invoke() ?: false
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(vertical = 4.dp)
                 )
             }
         }

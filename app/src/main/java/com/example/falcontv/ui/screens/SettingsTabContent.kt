@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -112,6 +114,8 @@ import com.example.falcontv.data.repository.AiSettingsRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.update.AppUpdateState
 import com.example.falcontv.ui.theme.LocalFalconStrings
+import com.example.falcontv.ui.theme.GlassCard
+import com.example.falcontv.ui.theme.GlassSwitch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -123,6 +127,9 @@ private data class SettingsRowModel(
     val subtitle: String? = null,
     val badgeText: String? = null,
     val isDestructive: Boolean = false,
+    val isBooleanToggle: Boolean = false,
+    val booleanValue: Boolean = false,
+    val onBooleanToggle: ((Boolean) -> Unit)? = null,
     val onClick: () -> Unit
 )
 
@@ -162,6 +169,10 @@ fun SettingsTabContent(
     onCopySourcesJson: () -> Unit = {},
     onOpenMyListSection: (MyListSection) -> Unit,
     onOpenAppSettings: (String) -> Unit,
+    onToggleSplashAnimation: (Boolean) -> Unit,
+    onToggleIntroSound: (Boolean) -> Unit,
+    onToggleAutoPlayNext: (Boolean) -> Unit,
+    onToggleSkipIntrosCredits: (Boolean) -> Unit,
     isAnyModalOpen: Boolean = false,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
     onItemFocused: (FocusRequester) -> Unit = {},
@@ -273,16 +284,20 @@ fun SettingsTabContent(
                 icon = Icons.Default.SkipNext,
                 title = strings.upNext,
                 subtitle = "Bölüm bitince sıradaki bölüme geç",
-                badgeText = if (playbackSettings.autoPlayNextEpisode) "Açık" else "Kapalı",
-                onClick = { onOpenPlaybackSettings("next") }
+                isBooleanToggle = true,
+                booleanValue = playbackSettings.autoPlayNextEpisode,
+                onBooleanToggle = onToggleAutoPlayNext,
+                onClick = { onToggleAutoPlayNext(!playbackSettings.autoPlayNextEpisode) }
             ),
             SettingsRowModel(
                 id = "playback_skip",
                 icon = Icons.Default.FastForward,
                 title = strings.skipIntrosCredits,
                 subtitle = "Giriş, özet ve jenerikleri atla",
-                badgeText = if (playbackSettings.skipIntrosAndCredits) "Açık" else "Kapalı",
-                onClick = { onOpenPlaybackSettings("skip") }
+                isBooleanToggle = true,
+                booleanValue = playbackSettings.skipIntrosAndCredits,
+                onBooleanToggle = onToggleSkipIntrosCredits,
+                onClick = { onToggleSkipIntrosCredits(!playbackSettings.skipIntrosAndCredits) }
             ),
             SettingsRowModel(
                 id = "playback_video",
@@ -453,16 +468,20 @@ fun SettingsTabContent(
                 icon = Icons.Default.AutoAwesome,
                 title = strings.splashAnimation,
                 subtitle = strings.splashAnimationDesc,
-                badgeText = if (appSettings.showSplashAnimation) strings.enabledLabel else strings.disabledLabel,
-                onClick = { onOpenAppSettings("splash") }
+                isBooleanToggle = true,
+                booleanValue = appSettings.showSplashAnimation,
+                onBooleanToggle = onToggleSplashAnimation,
+                onClick = { onToggleSplashAnimation(!appSettings.showSplashAnimation) }
             ),
             SettingsRowModel(
                 id = "app_intro_sound",
                 icon = Icons.Default.Audiotrack,
                 title = "Açılış Sesi (Intro)",
                 subtitle = "Uygulama açılışında intro sesini çal",
-                badgeText = if (appSettings.playIntroSound ?: isTv) strings.enabledLabel else strings.disabledLabel,
-                onClick = { onOpenAppSettings("intro_sound") }
+                isBooleanToggle = true,
+                booleanValue = appSettings.playIntroSound ?: isTv,
+                onBooleanToggle = onToggleIntroSound,
+                onClick = { onToggleIntroSound(!(appSettings.playIntroSound ?: isTv)) }
             ),
             SettingsRowModel(
                 id = "app_ai_healing",
@@ -510,6 +529,9 @@ fun SettingsTabContent(
             )
         )
 
+        val appearanceRows = systemRows.take(5)
+        val advancedRows = listOf(systemRows[5], systemRows[6], systemRows[7]) + sourceRows
+
         listOf(
             SettingsCategoryModel(
                 id = "cat_account",
@@ -523,29 +545,28 @@ fun SettingsTabContent(
             SettingsCategoryModel(
                 id = "cat_playback",
                 icon = Icons.Default.PlayCircle,
-                title = "Oynatma Ayarları",
+                title = "Oynatma & Video Ayarları",
                 rows = playbackRows
             ),
             SettingsCategoryModel(
-                id = "cat_sources",
-                icon = Icons.Default.Extension,
-                title = "Kaynak Yönetimi",
-                badgeText = activeProvider?.name ?: "Tüm Kaynaklar",
-                rows = sourceRows
+                id = "cat_appearance",
+                icon = Icons.Default.Palette,
+                title = "Görünüm & Arayüz",
+                rows = appearanceRows
             ),
             SettingsCategoryModel(
                 id = "cat_mylist",
                 icon = Icons.Default.Bookmark,
-                title = "Listem & Gizlenen İçerikler",
+                title = "İçeriklerim & Listem",
                 badgeText = "${savedCount + favoritesCount + downloadsCount}",
                 rows = myListRows
             ),
             SettingsCategoryModel(
-                id = "cat_system",
+                id = "cat_advanced",
                 icon = Icons.Default.Settings,
-                title = "Görünüm, Sistem & Güncelleme",
+                title = "Gelişmiş Ayarlar",
                 badgeText = "v${BuildConfig.VERSION_NAME}",
-                rows = systemRows
+                rows = advancedRows
             )
         )
     }
@@ -611,58 +632,82 @@ fun SettingsTabContent(
     ) {
         // Marka & Profil Üst Başlık Kartı
         item(key = "settings_header_banner") {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
+            GlassCard(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                Column(
+                    modifier = Modifier.padding(20.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                        contentDescription = "Falcon TV Logo",
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primary
-                            ) {
-                                Text(
-                                    text = "FALCON",
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    fontWeight = FontWeight.Black,
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    letterSpacing = 1.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Yuvarlak kullanıcı avatarı (baş harf monogramı + ince neon halka)
+                        val initials = if (userAccount.isSignedIn && userAccount.displayName.isNotBlank()) {
+                            userAccount.displayName.take(1).uppercase()
+                        } else {
+                            "?"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = strings.settings,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                fontSize = 18.sp
+                                text = initials,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = if (userAccount.isSignedIn) userAccount.displayName else "Misafir Kullanıcı",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (userAccount.isSignedIn) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f)
+                                ) {
+                                    Text(
+                                        text = if (userAccount.isSignedIn) "Bulut Hesabı" else "Standart",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            if (userAccount.isSignedIn && userAccount.email.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = userAccount.email,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
                         Text(
-                            text = if (userAccount.isSignedIn) {
-                                "${userAccount.displayName} • v${BuildConfig.VERSION_NAME}"
-                            } else {
-                                "${strings.signedOut} • v${BuildConfig.VERSION_NAME}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "$savedCount Kayıtlı  •  $favoritesCount Favori  •  $downloadsCount İndirilen",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            letterSpacing = 1.sp
                         )
                     }
                 }
@@ -695,22 +740,12 @@ fun SettingsTabContent(
                     }
                     categoryHeaderRequesters[category.id] = headerRequester
 
-                    val isExpanded = normSearch.isNotBlank() || expandedCategoryId == category.id
-
                     SettingsCategoryCard(
                         category = category,
-                        isExpanded = isExpanded,
-                        isFirstCategory = isFirstCategory,
-                        headerFocusRequester = headerRequester,
-                        isTv = isTv,
-                        onToggleExpand = {
-                            expandedCategoryId = if (expandedCategoryId == category.id) null else category.id
-                        },
                         onRowFocused = { requester ->
                             lastFocusedRowRequester = requester
                             onItemFocused(requester)
                         },
-                        onMoveUpToTopBar = onMoveUpToTopBar,
                         onMoveLeftToSideRail = onMoveLeftToSideRail
                     )
                 }
@@ -722,193 +757,156 @@ fun SettingsTabContent(
 @Composable
 private fun SettingsCategoryCard(
     category: SettingsCategoryModel,
-    isExpanded: Boolean,
-    isFirstCategory: Boolean,
-    headerFocusRequester: FocusRequester,
-    isTv: Boolean,
-    onToggleExpand: () -> Unit,
     onRowFocused: (FocusRequester) -> Unit,
-    onMoveUpToTopBar: (() -> Boolean)?,
     onMoveLeftToSideRail: (() -> Boolean)?
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF16161C),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.08f)
-        ),
+    var isCardFocused by remember { mutableStateOf(false) }
+
+    GlassCard(
+        isFocused = isCardFocused,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Odaklanılabilir / OK ile Açılıp Kapanabilen Kategori Başlığı
-            Surface(
-                shape = RoundedCornerShape(13.dp),
-                color = if (isExpanded) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                } else {
-                    Color.Transparent
-                },
+            // Static Category Header
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(headerFocusRequester)
-                    .tvFocusHighlight(
-                        shape = RoundedCornerShape(13.dp),
-                        borderColor = Color.White,
-                        borderWidth = 2.dp,
-                        scaleOnFocus = 1.015f
-                    )
-                    .onFocusChanged { if (it.isFocused) onRowFocused(headerFocusRequester) }
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown) {
-                            when (ev.key) {
-                                Key.DirectionUp -> if (isTv && isFirstCategory) onMoveUpToTopBar?.invoke() ?: false else false
-                                Key.DirectionLeft -> onMoveLeftToSideRail?.invoke() ?: false
-                                else -> false
-                            }
-                        } else {
-                            false
-                        }
-                    }
-                    .clip(RoundedCornerShape(13.dp))
-                    .clickable { onToggleExpand() }
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center
+                    Icon(
+                        imageVector = category.icon,
+                        contentDescription = category.title,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = category.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!category.badgeText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     ) {
-                        Icon(
-                            imageVector = category.icon,
-                            contentDescription = category.title,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
+                        Text(
+                            text = category.badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(11.dp))
-                    Text(
-                        text = category.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!category.badgeText.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = category.badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (isExpanded) "Kapat" else "Aç",
-                        tint = if (isExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
                 }
             }
 
-            if (isExpanded) {
-                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.1f), modifier = Modifier.padding(bottom = 4.dp))
 
-                // Kategori Satırları (yalnızca kategori açıkken görünür ve odaklanır)
-                category.rows.forEach { row ->
-                    val rowRequester = remember(row.id) { FocusRequester() }
+            // Category Rows
+            category.rows.forEach { row ->
+                val rowRequester = remember(row.id) { FocusRequester() }
 
-                    SettingsActionRow(
-                        row = row,
-                        focusRequester = rowRequester,
-                        onFocused = { onRowFocused(rowRequester) },
-                        onMoveLeftToSideRail = onMoveLeftToSideRail
-                    )
+                SettingsActionRow(
+                    row = row,
+                    focusRequester = rowRequester,
+                    onFocused = {
+                        isCardFocused = true
+                        onRowFocused(rowRequester)
+                    },
+                    onUnfocused = {
+                        isCardFocused = false
+                    },
+                    onMoveLeftToSideRail = onMoveLeftToSideRail
+                )
 
-                    // Eşleşmiş cihazlar önizlemesi (Account kategorisi)
-                    if (row.id == "account_devices" && category.pairedDevicesPreview.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            category.pairedDevicesPreview.forEach { device ->
-                                val deviceRequester = remember(device.id) { FocusRequester() }
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(deviceRequester)
-                                        .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f)
-                                        .onFocusChanged { if (it.isFocused) onRowFocused(deviceRequester) }
-                                        .onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                onMoveLeftToSideRail?.invoke() ?: false
-                                            } else {
-                                                false
-                                            }
+                // Paired devices preview
+                if (row.id == "account_devices" && category.pairedDevicesPreview.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        category.pairedDevicesPreview.forEach { device ->
+                            val deviceRequester = remember(device.id) { FocusRequester() }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(deviceRequester)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f)
+                                    .onFocusChanged { 
+                                        if (it.isFocused) {
+                                            isCardFocused = true
+                                            onRowFocused(deviceRequester)
+                                        } else {
+                                            isCardFocused = false
                                         }
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { category.onPairedDeviceClick?.invoke() }
+                                    }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                            onMoveLeftToSideRail?.invoke() ?: false
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { category.onPairedDeviceClick?.invoke() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = if (device.deviceType.contains("TV", ignoreCase = true) ||
-                                                device.deviceType.contains("Fire", ignoreCase = true)
-                                            ) {
-                                                Icons.Default.Tv
-                                            } else {
-                                                Icons.Default.PhoneAndroid
-                                            },
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = if (device.deviceType.contains("TV", ignoreCase = true) ||
+                                            device.deviceType.contains("Fire", ignoreCase = true)
+                                        ) {
+                                            Icons.Default.Tv
+                                        } else {
+                                            Icons.Default.PhoneAndroid
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = device.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (device.isCurrentDevice) {
                                         Text(
-                                            text = device.name,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            text = "Bu Cihaz",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
-                                        if (device.isCurrentDevice) {
-                                            Text(
-                                                text = "Bu Cihaz",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -925,14 +923,18 @@ private fun SettingsActionRow(
     row: SettingsRowModel,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
+    onUnfocused: () -> Unit,
     onMoveLeftToSideRail: (() -> Boolean)?
 ) {
+    var isRowFocused by remember { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(13.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        color = if (isRowFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, if (isRowFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.06f)),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .focusRequester(focusRequester)
             .tvFocusHighlight(
                 shape = RoundedCornerShape(13.dp),
@@ -940,7 +942,14 @@ private fun SettingsActionRow(
                 borderWidth = 2.dp,
                 scaleOnFocus = 1.015f
             )
-            .onFocusChanged { if (it.isFocused) onFocused() }
+            .onFocusChanged { 
+                isRowFocused = it.isFocused
+                if (it.isFocused) {
+                    onFocused()
+                } else {
+                    onUnfocused()
+                }
+            }
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
                     onMoveLeftToSideRail?.invoke() ?: false
@@ -984,30 +993,39 @@ private fun SettingsActionRow(
                     )
                 }
             }
-            if (!row.badgeText.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                ) {
-                    Text(
-                        text = row.badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
+            
+            if (row.isBooleanToggle) {
+                Spacer(modifier = Modifier.width(12.dp))
+                GlassSwitch(
+                    checked = row.booleanValue,
+                    isFocused = isRowFocused
+                )
+            } else {
+                if (!row.badgeText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = row.badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            Icon(
-                imageVector = Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.size(18.dp)
-            )
         }
     }
 }

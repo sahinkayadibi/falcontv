@@ -7,11 +7,14 @@ import java.util.concurrent.ConcurrentHashMap
 
 enum class BottomNavTab {
     HOME,
+    DISCOVER,
+    LIVE_TV,
+    MY_LIST,
+    SETTINGS,
+    // Legacy compatibility routes redirected to DISCOVER sub-filters
     MOVIES,
     SERIES,
-    PLATFORMS,
-    LIVE_TV,
-    SETTINGS
+    PLATFORMS
 }
 
 data class GenreCategory(

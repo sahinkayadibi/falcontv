@@ -432,6 +432,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeBottomTab = MutableStateFlow(BottomNavTab.HOME)
     val activeBottomTab: StateFlow<BottomNavTab> = _activeBottomTab.asStateFlow()
 
+    private val _discoverFilterTab = MutableStateFlow("Tümü")
+    val discoverFilterTab: StateFlow<String> = _discoverFilterTab.asStateFlow()
+
     private data class DiscoverQueryKey(
         val isSeries: Boolean,
         val primaryGenreId: Int,
@@ -1280,6 +1283,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openMyListSection(section: MyListSection) {
         _activeMyListSection.value = section
+        _activeBottomTab.value = BottomNavTab.MY_LIST
         setActiveMainTab("Listem")
     }
 
@@ -2016,8 +2020,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setActiveMainTab(tab: String) {
         _activeMainTab.value = tab
-        if (tab == "Tümü") {
-            _activeBottomTab.value = BottomNavTab.HOME
+        when (tab) {
+            "Listem" -> _activeBottomTab.value = BottomNavTab.MY_LIST
+            "Tümü", "Filmler", "Diziler", "Film", "Dizi" -> _activeBottomTab.value = BottomNavTab.HOME
         }
         _activeFolder.value = null
         _selectedCategory.value = "Tümü"
@@ -2027,58 +2032,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun ensureMoviesCatalogReady() {
+        val query = buildMovieQueryKey()
+        val cached = movieDiscoverCache[query]
+        if (cached == null || cached.items.isEmpty()) {
+            loadMoviesCatalog(forceRefresh = false)
+        } else {
+            _movieGenreState.value = CatalogUiState.Success(cached.items)
+            _moviePaginationState.value = CatalogPaginationState(
+                currentPage = cached.currentPage,
+                totalPages = cached.totalPages,
+                isLoadingMore = false,
+                hasMore = cached.hasMore
+            )
+        }
+    }
+
+    private fun ensureSeriesCatalogReady() {
+        val query = buildSeriesQueryKey()
+        val cached = seriesDiscoverCache[query]
+        if (cached == null || cached.items.isEmpty()) {
+            loadSeriesCatalog(forceRefresh = false)
+        } else {
+            _seriesGenreState.value = CatalogUiState.Success(cached.items)
+            _seriesPaginationState.value = CatalogPaginationState(
+                currentPage = cached.currentPage,
+                totalPages = cached.totalPages,
+                isLoadingMore = false,
+                hasMore = cached.hasMore
+            )
+        }
+    }
+
+    private fun ensurePlatformsReady() {
+        enrichPlatformLogosIfNeeded()
+        val current = _selectedPlatform.value
+        if (current != null && platformContentCache[current.id] == null) {
+            loadContentForPlatform(current)
+        }
+    }
+
+    fun setDiscoverFilterTab(filter: String) {
+        _discoverFilterTab.value = filter
+        when (filter) {
+            "Filmler", "Film" -> ensureMoviesCatalogReady()
+            "Diziler", "Dizi" -> ensureSeriesCatalogReady()
+            "Platformlar" -> ensurePlatformsReady()
+            else -> {
+                ensurePlatformsReady()
+                ensureMoviesCatalogReady()
+                ensureSeriesCatalogReady()
+            }
+        }
+    }
+
+    fun openDiscoverTab(filter: String = "Tümü") {
+        _discoverFilterTab.value = filter
+        selectBottomTab(BottomNavTab.DISCOVER)
+    }
+
+    fun openDiscoverPlatform(platform: StreamingPlatform) {
+        _discoverFilterTab.value = "Platformlar"
+        selectHomePlatform(platform)
+        selectPlatform(platform)
+        selectBottomTab(BottomNavTab.DISCOVER)
+    }
+
     fun selectBottomTab(tab: BottomNavTab) {
-        _activeBottomTab.value = tab
-        _activeMainTab.value = "Tümü"
+        val resolvedTab = when (tab) {
+            BottomNavTab.MOVIES -> {
+                _discoverFilterTab.value = "Filmler"
+                BottomNavTab.DISCOVER
+            }
+            BottomNavTab.SERIES -> {
+                _discoverFilterTab.value = "Diziler"
+                BottomNavTab.DISCOVER
+            }
+            BottomNavTab.PLATFORMS -> {
+                _discoverFilterTab.value = "Platformlar"
+                BottomNavTab.DISCOVER
+            }
+            else -> tab
+        }
+
+        _activeBottomTab.value = resolvedTab
+        _activeMainTab.value = if (resolvedTab == BottomNavTab.MY_LIST) "Listem" else "Tümü"
         _activeFolder.value = null
         _activeSeeAllCategory.value = null
         if (_searchQuery.value.isNotEmpty() || _isRemoteSearchResult.value) {
             _searchQuery.value = ""
             restoreCatalogAfterSearch()
         }
-        when (tab) {
+        when (resolvedTab) {
             BottomNavTab.HOME -> Unit
-            BottomNavTab.MOVIES -> {
-                val query = buildMovieQueryKey()
-                val cached = movieDiscoverCache[query]
-                if (cached == null || cached.items.isEmpty()) {
-                    loadMoviesCatalog(forceRefresh = false)
-                } else {
-                    _movieGenreState.value = CatalogUiState.Success(cached.items)
-                    _moviePaginationState.value = CatalogPaginationState(
-                        currentPage = cached.currentPage,
-                        totalPages = cached.totalPages,
-                        isLoadingMore = false,
-                        hasMore = cached.hasMore
-                    )
-                }
-            }
-            BottomNavTab.SERIES -> {
-                val query = buildSeriesQueryKey()
-                val cached = seriesDiscoverCache[query]
-                if (cached == null || cached.items.isEmpty()) {
-                    loadSeriesCatalog(forceRefresh = false)
-                } else {
-                    _seriesGenreState.value = CatalogUiState.Success(cached.items)
-                    _seriesPaginationState.value = CatalogPaginationState(
-                        currentPage = cached.currentPage,
-                        totalPages = cached.totalPages,
-                        isLoadingMore = false,
-                        hasMore = cached.hasMore
-                    )
-                }
+            BottomNavTab.DISCOVER -> {
+                setDiscoverFilterTab(_discoverFilterTab.value)
             }
             BottomNavTab.LIVE_TV -> {
                 syncManager.checkCloudUpdatesIfDueAsync()
             }
-            BottomNavTab.PLATFORMS -> {
-                enrichPlatformLogosIfNeeded()
-                val current = _selectedPlatform.value
-                if (current != null && platformContentCache[current.id] == null) {
-                    loadContentForPlatform(current)
-                }
-            }
+            BottomNavTab.MY_LIST -> Unit
             BottomNavTab.SETTINGS -> Unit
+            BottomNavTab.MOVIES,
+            BottomNavTab.SERIES,
+            BottomNavTab.PLATFORMS -> Unit
         }
     }
 
@@ -3142,7 +3199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPlatformCategory.value = category
     }
 
-    fun movePlatformById(fromId: String, toId: String) {
+    fun movePlatformById(fromId: String, toId: String, persistImmediately: Boolean = true) {
         if (fromId == toId) return
         val current = _orderedPlatforms.value
         val fromIdx = current.indexOfFirst { it.id == fromId }
@@ -3150,7 +3207,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (fromIdx == -1 || toIdx == -1) return
         val updated = DiscoveryCatalogs.movePlatform(current, fromIdx, toIdx)
         _orderedPlatforms.value = updated
-        repository.savePlatformOrderIds(updated.map { it.id })
+        if (persistImmediately) {
+            repository.savePlatformOrderIds(updated.map { it.id })
+        }
+    }
+
+    fun commitPlatformOrder() {
+        repository.savePlatformOrderIds(_orderedPlatforms.value.map { it.id })
     }
 
     fun selectPlatform(platform: StreamingPlatform?) {
@@ -4231,6 +4294,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (_activeBottomTab.value == BottomNavTab.LIVE_TV ||
             _activeBottomTab.value == BottomNavTab.PLATFORMS ||
+            (_activeBottomTab.value == BottomNavTab.DISCOVER && _discoverFilterTab.value == "Platformlar") ||
+            _activeBottomTab.value == BottomNavTab.MY_LIST ||
             _activeBottomTab.value == BottomNavTab.SETTINGS
         ) {
             _isRemoteSearchResult.value = false

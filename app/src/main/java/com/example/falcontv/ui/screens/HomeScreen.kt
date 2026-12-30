@@ -26,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,10 +59,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
@@ -77,12 +80,16 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Settings
@@ -145,6 +152,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.falcontv.data.model.AppThemeMode
 import com.example.falcontv.data.model.BottomNavTab
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
@@ -162,6 +170,8 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.getPlatformLogoRes
 import com.example.falcontv.data.model.resolvePlatformLogo
 import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.ui.theme.GlassCard
+import com.example.falcontv.ui.theme.GlassTheme
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import com.example.falcontv.ui.viewmodel.MainViewModel
@@ -211,6 +221,7 @@ fun HomeScreen(
     val appSettings by viewModel.appSettings.collectAsState()
     val omdbApiKey by viewModel.omdbApiKey.collectAsState()
     val activeBottomTab by viewModel.activeBottomTab.collectAsState()
+    val discoverFilterTab by viewModel.discoverFilterTab.collectAsState()
     val selectedMovieGenreId by viewModel.selectedMovieGenreId.collectAsState()
     val movieFilterState by viewModel.movieFilterState.collectAsState()
     val movieGenreState by viewModel.movieGenreState.collectAsState()
@@ -484,7 +495,9 @@ fun HomeScreen(
         }
     }
 
-    val isMyListView = activeMainTab == "Listem" || selectedCategory == "❤️ Listem"
+    val isMyListView = activeBottomTab == BottomNavTab.MY_LIST ||
+        activeMainTab == "Listem" ||
+        selectedCategory == "❤️ Listem"
     val favoriteKeySet = remember(favoriteItems) {
         buildSet(favoriteItems.size * 2) {
             for (fav in favoriteItems) {
@@ -640,12 +653,22 @@ fun HomeScreen(
         }
     }
 
+    val useGlassBackdrop = appSettings.themeMode == AppThemeMode.DARK ||
+        (appSettings.themeMode == AppThemeMode.SYSTEM && isSystemInDarkTheme())
+    val scaffoldContainerColor = if (useGlassBackdrop) Color.Transparent else MaterialTheme.colorScheme.background
+
     // Main Content Area (single-layer lightweight Scaffold without ModalNavigationDrawer)
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
             val searchPlaceholder = when {
                 isMyListView -> strings.searchInListPlaceholder
+                activeBottomTab == BottomNavTab.DISCOVER -> when (discoverFilterTab) {
+                    "Filmler", "Film" -> "Film ara..."
+                    "Diziler", "Dizi" -> "Dizi ara..."
+                    "Platformlar" -> selectedPlatform?.let { "${it.name} içinde ara..." } ?: "Platform ara..."
+                    else -> strings.searchPlaceholder
+                }
                 activeBottomTab == BottomNavTab.MOVIES -> "Film ara..."
                 activeBottomTab == BottomNavTab.SERIES -> "Dizi ara..."
                 activeBottomTab == BottomNavTab.PLATFORMS -> {
@@ -656,7 +679,7 @@ fun HomeScreen(
                 else -> strings.searchPlaceholder
             }
             Surface(
-                color = MaterialTheme.colorScheme.background,
+                color = scaffoldContainerColor,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -753,7 +776,7 @@ fun HomeScreen(
                 )
             }
         },
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = scaffoldContainerColor
     ) { innerPadding ->
         Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             if (useSideRail) {
@@ -831,6 +854,7 @@ fun HomeScreen(
 
                     // Active Provider / Folder Banner (always shown when a single site source is selected, searching, or browsing a folder)
                     val isGlobalSearchTab = activeBottomTab == BottomNavTab.HOME ||
+                        (activeBottomTab == BottomNavTab.DISCOVER && discoverFilterTab != "Platformlar") ||
                         activeBottomTab == BottomNavTab.MOVIES ||
                         activeBottomTab == BottomNavTab.SERIES
                     if (!isMyListView && isGlobalSearchTab && (activeProvider != null || searchQuery.isNotBlank() || activeFolder != null)) {
@@ -1068,6 +1092,35 @@ fun HomeScreen(
                         }
                     }
 
+                    // [Keşfet] sekmesi üst filtre çipleri (Tümü / Filmler / Diziler / Platformlar)
+                    val discoverTopChipsFocusRequester = remember { FocusRequester() }
+                    if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER) {
+                        val discoverChips = remember(strings) {
+                            listOf(
+                                "Tümü" to strings.all,
+                                "Filmler" to strings.filterMovies,
+                                "Diziler" to strings.filterSeries,
+                                "Platformlar" to strings.navPlatforms
+                            )
+                        }
+                        GlassTopFilterChipsRow(
+                            chips = discoverChips,
+                            selectedKey = discoverFilterTab,
+                            onSelect = { selectedChip ->
+                                viewModel.setDiscoverFilterTab(selectedChip)
+                            },
+                            isTv = isTv,
+                            firstChipFocusRequester = discoverTopChipsFocusRequester,
+                            onMoveUp = { topBarFocusRequester.safeRequestFocus() },
+                            onMoveDown = { activeContentFocusRequester.safeRequestFocus() },
+                            onMoveLeftToSideRail = if (useSideRail) {
+                                { sideRailActiveFocusRequester.safeRequestFocus() }
+                            } else {
+                                null
+                            }
+                        )
+                    }
+
                     // Dedicated Downloads View (Listem -> İndirdiklerim)
                     if (isMyListView && activeMyListSection == MyListSection.DOWNLOADS) {
                         val normSearch = ProviderContentMatcher.normalizeForFilter(searchQuery)
@@ -1113,6 +1166,115 @@ fun HomeScreen(
                                 }
                             }
                         }
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER && discoverFilterTab == "Platformlar") {
+                        PlatformsTabContent(
+                            categories = viewModel.platformCategories,
+                            selectedCategory = selectedPlatformCategory,
+                            orderedPlatforms = orderedPlatforms,
+                            selectedPlatform = selectedPlatform,
+                            platformContentState = visiblePlatformContentState,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            onSelectCategory = { viewModel.selectPlatformCategory(it) },
+                            onMovePlatform = { fromId, toId ->
+                                viewModel.movePlatformById(fromId, toId, persistImmediately = false)
+                            },
+                            onCommitPlatformOrder = { viewModel.commitPlatformOrder() },
+                            onSelectPlatform = { viewModel.selectPlatform(it) },
+                            onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite,
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onMoveUpToTopBar = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER && discoverFilterTab == "Filmler" && searchQuery.isBlank()) {
+                        GenrePosterTabContent(
+                            genres = viewModel.movieGenres,
+                            selectedGenreId = selectedMovieGenreId,
+                            catalogState = visibleMovieGenreState,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            emptyLabel = "Bu türde film bulunamadı.",
+                            filterState = movieFilterState,
+                            onUpdateFilter = { viewModel.updateMovieFilter(it) },
+                            onClearFilter = { viewModel.clearMovieFilter() },
+                            onSelectGenre = { viewModel.selectMovieGenre(it) },
+                            onRetry = { viewModel.loadMoviesCatalog(forceRefresh = true) },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite,
+                            isSeriesTab = false,
+                            isLoadingMore = moviePaginationState.isLoadingMore,
+                            hasMorePages = moviePaginationState.hasMore,
+                            onLoadMore = { viewModel.loadNextMoviesPage() },
+                            onApplyQuickFilter = { genreId, modifier ->
+                                viewModel.applyMovieQuickFilter(genreId, modifier)
+                            },
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onMoveUpToTopBar = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER && discoverFilterTab == "Diziler" && searchQuery.isBlank()) {
+                        GenrePosterTabContent(
+                            genres = viewModel.seriesGenres,
+                            selectedGenreId = selectedSeriesGenreId,
+                            catalogState = visibleSeriesGenreState,
+                            searchQuery = searchQuery,
+                            favoriteKeySet = favoriteKeySet,
+                            emptyLabel = "Bu türde dizi bulunamadı.",
+                            filterState = seriesFilterState,
+                            onUpdateFilter = { viewModel.updateSeriesFilter(it) },
+                            onClearFilter = { viewModel.clearSeriesFilter() },
+                            onSelectGenre = { viewModel.selectSeriesGenre(it) },
+                            onRetry = { viewModel.loadSeriesCatalog(forceRefresh = true) },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite,
+                            isSeriesTab = true,
+                            isLoadingMore = seriesPaginationState.isLoadingMore,
+                            hasMorePages = seriesPaginationState.hasMore,
+                            onLoadMore = { viewModel.loadNextSeriesPage() },
+                            onApplyQuickFilter = { genreId, modifier ->
+                                viewModel.applySeriesQuickFilter(genreId, modifier)
+                            },
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onItemFocused = { lastFocusedContentRequester = it },
+                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
+                            onMoveUpToTopBar = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
+                        )
+                    } else if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER && searchQuery.isBlank()) {
+                        DiscoverAllTabContent(
+                            orderedPlatforms = orderedPlatforms,
+                            movieGenres = viewModel.movieGenres,
+                            movieCatalogState = visibleMovieGenreState,
+                            seriesCatalogState = visibleSeriesGenreState,
+                            favoriteKeySet = favoriteKeySet,
+                            isTv = isTv,
+                            onSelectPlatform = { platform -> viewModel.openDiscoverPlatform(platform) },
+                            onMovePlatform = { fromId, toId ->
+                                viewModel.movePlatformById(fromId, toId, persistImmediately = false)
+                            },
+                            onCommitPlatformOrder = { viewModel.commitPlatformOrder() },
+                            onOpenGenreMovies = { genreId ->
+                                viewModel.selectMovieGenre(genreId)
+                                viewModel.setDiscoverFilterTab("Filmler")
+                            },
+                            onOpenMoviesTab = { viewModel.setDiscoverFilterTab("Filmler") },
+                            onOpenSeriesTab = { viewModel.setDiscoverFilterTab("Diziler") },
+                            onContentItemSelected = onContentItemSelected,
+                            onToggleFavorite = onToggleFavorite,
+                            contentEntryFocusRequester = activeContentFocusRequester,
+                            onMoveUpToTopChips = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
+                            onMoveLeftToSideRail = if (useSideRail) {
+                                { sideRailActiveFocusRequester.safeRequestFocus() }
+                            } else {
+                                null
+                            }
+                        )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.MOVIES && searchQuery.isBlank()) {
                         GenrePosterTabContent(
                             genres = viewModel.movieGenres,
@@ -1179,7 +1341,10 @@ fun HomeScreen(
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
                             onSelectCategory = { viewModel.selectPlatformCategory(it) },
-                            onMovePlatform = { fromId, toId -> viewModel.movePlatformById(fromId, toId) },
+                            onMovePlatform = { fromId, toId ->
+                                viewModel.movePlatformById(fromId, toId, persistImmediately = false)
+                            },
+                            onCommitPlatformOrder = { viewModel.commitPlatformOrder() },
                             onSelectPlatform = { viewModel.selectPlatform(it) },
                             onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
                             onContentItemSelected = onContentItemSelected,
@@ -1261,6 +1426,10 @@ fun HomeScreen(
                             },
                             onOpenMyListSection = { viewModel.openMyListSection(it) },
                             onOpenAppSettings = { viewModel.showAppSettingsDialog(it) },
+                            onToggleSplashAnimation = { viewModel.setShowSplashAnimation(it) },
+                            onToggleIntroSound = { viewModel.setPlayIntroSound(it) },
+                            onToggleAutoPlayNext = { viewModel.setAutoPlayNextEpisode(it) },
+                            onToggleSkipIntrosCredits = { viewModel.setSkipIntrosAndCredits(it) },
                             isAnyModalOpen = isAnySubSheetOpen || isLoadingDetail || isExtractingStream,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },
@@ -1374,7 +1543,7 @@ fun HomeScreen(
                                 onOpenCategorySeeAll = { viewModel.openHomeCategorySeeAll(it) },
                                 onDismissHomeItem = { viewModel.dismissHomeContentItem(it) },
                                 onOpenLiveTvTab = { viewModel.selectBottomTab(BottomNavTab.LIVE_TV) },
-                                onOpenPlatformsTab = { viewModel.selectBottomTab(BottomNavTab.PLATFORMS) },
+                                onOpenPlatformsTab = { viewModel.openDiscoverTab("Platformlar") },
                                 onSelectHomePlatform = { viewModel.selectHomePlatform(it) },
                                 onPlayLiveTvChannel = { viewModel.playLiveTvChannel(it) },
                                 onContentItemSelected = onContentItemSelected,
@@ -1394,7 +1563,14 @@ fun HomeScreen(
                                     { sideRailActiveFocusRequester.safeRequestFocus() }
                                 } else {
                                     null
-                                }
+                                },
+                                activeHomeFilter = activeMainTab,
+                                onSelectHomeFilter = { viewModel.setActiveMainTab(it) },
+                                onOpenPlatformFromTopBar = { viewModel.openDiscoverPlatform(it) },
+                                onMovePlatform = { fromId, toId ->
+                                    viewModel.movePlatformById(fromId, toId, persistImmediately = false)
+                                },
+                                onCommitPlatformOrder = { viewModel.commitPlatformOrder() }
                             )
                         }
                     } else {
@@ -1500,8 +1676,8 @@ fun HomeScreen(
                                         val catLower = item.category.lowercase()
                                         when (activeMainTab) {
                                             "Canlı TV" -> catLower.contains("tv") || catLower.contains("canlı") || catLower.contains("haber") || catLower.contains("spor") || catLower.contains("belgesel") || catLower.contains("çocuk") || catLower.contains("ulusal")
-                                            "Film" -> !catLower.contains("tv") && !catLower.contains("canlı") && !catLower.contains("dizi") && !catLower.contains("series") && !catLower.contains("sezon") && !catLower.contains("bölüm") && (catLower.contains("film") || catLower.contains("movie") || catLower.contains("sinema") || catLower.contains("vod") || catLower.contains("aksiyon") || catLower.contains("komedi") || catLower.contains("korku") || catLower.contains("belgesel") || catLower.contains("genel"))
-                                            "Dizi" -> catLower.contains("dizi") || catLower.contains("series") || catLower.contains("sezon") || catLower.contains("bölüm")
+                                            "Film", "Filmler" -> !catLower.contains("tv") && !catLower.contains("canlı") && !catLower.contains("dizi") && !catLower.contains("series") && !catLower.contains("sezon") && !catLower.contains("bölüm") && (catLower.contains("film") || catLower.contains("movie") || catLower.contains("sinema") || catLower.contains("vod") || catLower.contains("aksiyon") || catLower.contains("komedi") || catLower.contains("korku") || catLower.contains("belgesel") || catLower.contains("genel"))
+                                            "Dizi", "Diziler" -> catLower.contains("dizi") || catLower.contains("series") || catLower.contains("sezon") || catLower.contains("bölüm")
                                             else -> true
                                         }
                                     }
@@ -2079,47 +2255,54 @@ fun ChannelCard(
             .scale(scale)
             .onFocusChanged { isFocused = it.hasFocus }
             .then(
-                if (isFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(12.dp))
-                else Modifier
+                if (isFocused) Modifier.border(2.dp, Color(0xFF06B6D4), RoundedCornerShape(12.dp))
+                else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
             )
             .clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isFocused) 8.dp else 4.dp)
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A).copy(alpha = 0.6f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isFocused) 8.dp else 0.dp)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(90.dp)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                    .background(Color.DarkGray.copy(alpha = 0.5f)),
-                contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier.padding(14.dp),
+            horizontalAlignment = Alignment.Start
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                if (contentItem.posterUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = contentItem.posterUrl,
-                        contentDescription = contentItem.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Tv,
-                        contentDescription = "Kanal",
-                        modifier = Modifier.size(40.dp),
-                        tint = Color.White.copy(alpha = 0.5f)
-                    )
+                // Logo Box
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.4f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (contentItem.posterUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = contentItem.posterUrl,
+                            contentDescription = contentItem.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                        )
+                    } else {
+                        Text(
+                            text = contentItem.title.take(1).uppercase(),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
+                        )
+                    }
                 }
 
                 // Favorite Heart Button (Top Right)
                 IconButton(
                     onClick = onToggleFavorite,
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(2.dp)
                         .size(30.dp)
                         .focusProperties { canFocus = !isTv }
                 ) {
@@ -2131,16 +2314,44 @@ fun ChannelCard(
                     )
                 }
             }
+            
+            Spacer(modifier = Modifier.height(12.dp))
 
             Text(
                 text = contentItem.title,
                 fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                color = Color.White
             )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // Red/Cyan Dot
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(Color.Red)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "CANLI",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.Red
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = contentItem.category.ifBlank { "Genel" },
+                    fontSize = 10.sp,
+                    color = Color.White.copy(alpha = 0.6f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -2165,9 +2376,9 @@ fun FalconPosterCard(
         animationSpec = tween(durationMillis = 300),
         label = "scale_anim"
     )
-    val posterCorner = if (compact) 12.dp else 16.dp
-    val posterShape = RoundedCornerShape(posterCorner)
-    val overlayPad = if (compact) 4.dp else 6.dp
+    val posterShape = RoundedCornerShape(14.dp)
+    val overlayPad = 6.dp
+    val baseWidth = if (isTv) (if (compact) 148.dp else 164.dp) else (if (compact) 120.dp else 132.dp)
 
     if (showDismissMenu) {
         AlertDialog(
@@ -2190,6 +2401,7 @@ fun FalconPosterCard(
 
     Column(
         modifier = modifier
+            .width(baseWidth)
             .scale(scale)
             .onFocusChanged { isFocused = it.hasFocus }
             .then(
@@ -2217,8 +2429,8 @@ fun FalconPosterCard(
                 .clip(posterShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .then(
-                    if (isFocused) Modifier.border(if (compact) 2.dp else 2.5.dp, Color.White, posterShape)
-                    else Modifier
+                    if (isFocused) Modifier.border(2.dp, Color(0xFF06B6D4), posterShape)
+                    else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), posterShape)
                 )
         ) {
             if (contentItem.posterUrl.isNotBlank()) {
@@ -2230,31 +2442,12 @@ fun FalconPosterCard(
                 )
             }
 
-            val platformLogo = resolvePlatformLogo(
-                providerName = contentItem.providerName,
-                platformLogoUrl = contentItem.platformLogoUrl,
-                platformIds = contentItem.platforms,
-                isSquareIcon = contentItem.isPlatformLogoSquare
-            )
-            if (platformLogo != null) {
-                AsyncImage(
-                    model = platformLogo.model,
-                    contentDescription = contentItem.providerName.ifBlank { "Platform" },
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.TopStart,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(overlayPad)
-                        .sizeIn(maxWidth = 42.dp, maxHeight = 18.dp)
-                )
-            }
-
             if (contentItem.rating.isNotBlank()) {
                 PosterRatingBadge(
                     rating = contentItem.rating,
                     compact = compact,
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.TopStart)
                         .padding(overlayPad)
                 )
             }
@@ -2272,7 +2465,7 @@ fun FalconPosterCard(
                 onClick = onToggleFavorite,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(if (compact) 2.dp else 4.dp)
+                    .padding(4.dp)
                     .size(if (compact) 26.dp else 32.dp)
                     .focusProperties { canFocus = !isTv }
             ) {
@@ -2285,21 +2478,21 @@ fun FalconPosterCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(if (compact) 3.dp else 5.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = contentItem.title,
-            fontWeight = FontWeight.Bold,
-            fontSize = if (compact) 12.sp else 14.sp,
-            lineHeight = if (compact) 14.sp else 18.sp,
-            maxLines = 1,
+            fontWeight = FontWeight.Medium,
+            fontSize = if (isTv) 13.sp else if (compact) 12.sp else 12.5.sp,
+            lineHeight = 15.5.sp,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onBackground
+            color = Color(0xFFE2E8F0)
         )
     }
 }
 
-/** Posterin sol alt köşesinde gösterilen IMDb/TMDb puan rozeti. */
+/** Posterin sol üst köşesinde gösterilen IMDb/TMDb puan rozeti. */
 @Composable
 fun PosterRatingBadge(
     rating: String,
@@ -2309,22 +2502,22 @@ fun PosterRatingBadge(
     if (rating.isBlank()) return
     val textSize = if (compact) 10.sp else 11.sp
     val textLineHeight = if (compact) 13.sp else 14.sp
-    val cornerRadius = if (compact) 6.dp else 8.dp
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(horizontal = if (compact) 5.dp else 6.dp, vertical = 2.dp),
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF050814).copy(alpha = 0.72f))
+            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = "★",
-            color = Color(0xFFF5C518),
+            color = Color(0xFFFBBF24),
             fontSize = textSize,
             lineHeight = textLineHeight,
             fontWeight = FontWeight.Bold
         )
-        Spacer(modifier = Modifier.width(if (compact) 2.dp else 3.dp))
+        Spacer(modifier = Modifier.width(3.dp))
         Text(
             text = rating,
             color = Color.White,
@@ -2630,28 +2823,22 @@ fun FalconBottomBar(
     onFocusActiveMiddleContent: () -> Boolean
 ) {
     val strings = LocalFalconStrings.current
-    val navItems = listOf(
-        Triple(BottomNavTab.HOME, strings.home, Icons.Default.Home),
-        Triple(BottomNavTab.MOVIES, strings.navMovies, Icons.Default.Movie),
-        Triple(BottomNavTab.SERIES, strings.navSeries, Icons.Default.VideoLibrary),
-        Triple(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Default.Apps),
-        Triple(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Default.Tv),
-        Triple(BottomNavTab.SETTINGS, strings.settings, Icons.Default.Settings)
-    )
-    Row(
+    val navItems = remember(strings) {
+        listOf(
+            FalconRailNavItemSpec(BottomNavTab.HOME, strings.home, Icons.Rounded.Home, Icons.Outlined.Home),
+            FalconRailNavItemSpec(BottomNavTab.DISCOVER, strings.navDiscover, Icons.Rounded.Explore, Icons.Outlined.Explore),
+            FalconRailNavItemSpec(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Rounded.Tv, Icons.Outlined.Tv),
+            FalconRailNavItemSpec(BottomNavTab.MY_LIST, strings.myList, Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
+            FalconRailNavItemSpec(BottomNavTab.SETTINGS, strings.settings, Icons.Rounded.Settings, Icons.Outlined.Settings)
+        )
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF121216).copy(alpha = 0.95f))
-            .drawBehind {
-                drawLine(
-                    color = Color.White.copy(alpha = 0.08f),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, 0f),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
             .navigationBarsPadding()
             .tvSafeOverscanPadding(isTv, horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .onPreviewKeyEvent { ev ->
                 if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
                     onFocusActiveMiddleContent()
@@ -2659,44 +2846,123 @@ fun FalconBottomBar(
                     false
                 }
             }
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        navItems.forEach { (tab, label, icon) ->
-            val isSelected = !isMyListView && activeBottomTab == tab
-            Box(
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                GlassTheme.AccentCyan.copy(alpha = 0.42f),
+                                Color.White.copy(alpha = 0.25f),
+                                GlassTheme.AccentPurple.copy(alpha = 0.42f),
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(24.dp.toPx(), 0.75.dp.toPx()),
+                        end = Offset(size.width - 24.dp.toPx(), 0.75.dp.toPx()),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+        ) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .tvFocusHighlight(shape = RoundedCornerShape(50))
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                        else Color.Transparent
-                    )
-                    .clickable { onTabSelected(tab) },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 2.dp)
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                navItems.forEach { spec ->
+                    val isSelected = when (spec.tab) {
+                        BottomNavTab.MY_LIST -> isMyListView
+                        BottomNavTab.DISCOVER -> !isMyListView && (
+                            activeBottomTab == BottomNavTab.DISCOVER ||
+                                activeBottomTab == BottomNavTab.MOVIES ||
+                                activeBottomTab == BottomNavTab.SERIES ||
+                                activeBottomTab == BottomNavTab.PLATFORMS
+                            )
+                        else -> !isMyListView && activeBottomTab == spec.tab
+                    }
+
+                    val iconTint by animateColorAsState(
+                        targetValue = if (isSelected) GlassTheme.AccentCyan else GlassTheme.TextSecondary,
+                        animationSpec = tween(200),
+                        label = "bottomIconTint_${spec.tab.name}"
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        fontSize = 9.5.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) GlassTheme.AccentCyan else GlassTheme.TextSecondary,
+                        animationSpec = tween(200),
+                        label = "bottomLabelColor_${spec.tab.name}"
                     )
+                    val activePillBrush = Brush.verticalGradient(
+                        colors = listOf(
+                            GlassTheme.AccentCyan.copy(alpha = 0.18f),
+                            GlassTheme.AccentPurple.copy(alpha = 0.10f)
+                        )
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(56.dp)
+                            .tvFocusHighlight(
+                                shape = RoundedCornerShape(14.dp),
+                                borderColor = GlassTheme.AccentCyan,
+                                glowColor = GlassTheme.AccentCyan
+                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .then(
+                                if (isSelected) {
+                                    Modifier
+                                        .background(activePillBrush)
+                                        .border(
+                                            width = 0.85.dp,
+                                            brush = Brush.linearGradient(
+                                                colors = listOf(
+                                                    GlassTheme.AccentCyan.copy(alpha = 0.55f),
+                                                    GlassTheme.AccentPurple.copy(alpha = 0.35f)
+                                                )
+                                            ),
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable { onTabSelected(spec.tab) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSelected) spec.roundedIcon else spec.outlinedIcon,
+                                contentDescription = spec.label,
+                                tint = iconTint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = spec.label,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isSelected) 4.5.dp else 0.dp)
+                                    .clip(CircleShape)
+                                    .background(GlassTheme.AccentCyan)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2859,10 +3125,9 @@ fun FalconSideRail(
     val primaryNavItems = remember(strings) {
         listOf(
             FalconRailNavItemSpec(BottomNavTab.HOME, strings.home, Icons.Rounded.Home, Icons.Outlined.Home),
-            FalconRailNavItemSpec(BottomNavTab.MOVIES, strings.navMovies, Icons.Rounded.Movie, Icons.Outlined.Movie),
-            FalconRailNavItemSpec(BottomNavTab.SERIES, strings.navSeries, Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary),
-            FalconRailNavItemSpec(BottomNavTab.PLATFORMS, strings.navPlatforms, Icons.Rounded.Apps, Icons.Outlined.Apps),
-            FalconRailNavItemSpec(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Rounded.Tv, Icons.Outlined.Tv)
+            FalconRailNavItemSpec(BottomNavTab.DISCOVER, strings.navDiscover, Icons.Rounded.Explore, Icons.Outlined.Explore),
+            FalconRailNavItemSpec(BottomNavTab.LIVE_TV, strings.navLiveTv, Icons.Rounded.Tv, Icons.Outlined.Tv),
+            FalconRailNavItemSpec(BottomNavTab.MY_LIST, strings.myList, Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder)
         )
     }
     val isSettingsSelected = !isMyListView && activeBottomTab == BottomNavTab.SETTINGS
@@ -2878,10 +3143,10 @@ fun FalconSideRail(
         modifier = Modifier
             .fillMaxHeight()
             .width(expandedWidth)
-            .background(Color(0xFF121216).copy(alpha = 0.85f))
+            .background(GlassTheme.GlassSurface)
             .drawBehind {
                 drawLine(
-                    color = Color.White.copy(alpha = 0.08f),
+                    color = GlassTheme.BorderNormal,
                     start = Offset(size.width, 0f),
                     end = Offset(size.width, size.height),
                     strokeWidth = 1.dp.toPx()
@@ -2916,7 +3181,7 @@ fun FalconSideRail(
                         .height(48.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .background(
-                            if (isSearchFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            if (isSearchFocused) GlassTheme.AccentCyan.copy(alpha = 0.2f)
                             else Color.Transparent
                         )
                         .onFocusChanged { 
@@ -2931,7 +3196,7 @@ fun FalconSideRail(
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = "Ara",
-                        tint = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (isSearchFocused) GlassTheme.AccentCyan else GlassTheme.TextSecondary
                     )
                     Spacer(modifier = Modifier.width(16.dp))
                     AnimatedVisibility(
@@ -2943,7 +3208,7 @@ fun FalconSideRail(
                             text = "Ara",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isSearchFocused) GlassTheme.AccentCyan else GlassTheme.TextSecondary,
                             maxLines = 1
                         )
                     }
@@ -2952,8 +3217,17 @@ fun FalconSideRail(
             }
             
             primaryNavItems.forEach { navItem ->
-                val isSelected = !isMyListView && activeBottomTab == navItem.tab
-                val attachActiveRequester = isSelected || (isMyListView && navItem.tab == BottomNavTab.HOME)
+                val isSelected = when (navItem.tab) {
+                    BottomNavTab.MY_LIST -> isMyListView
+                    BottomNavTab.DISCOVER -> !isMyListView && (
+                        activeBottomTab == BottomNavTab.DISCOVER ||
+                            activeBottomTab == BottomNavTab.MOVIES ||
+                            activeBottomTab == BottomNavTab.SERIES ||
+                            activeBottomTab == BottomNavTab.PLATFORMS
+                        )
+                    else -> !isMyListView && activeBottomTab == navItem.tab
+                }
+                val attachActiveRequester = isSelected
                 FalconSideRailItem(
                     label = navItem.label,
                     roundedIcon = navItem.roundedIcon,

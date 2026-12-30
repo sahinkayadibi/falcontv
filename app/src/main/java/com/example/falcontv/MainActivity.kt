@@ -378,12 +378,10 @@ fun FalconTvApp(
         ProvideFalconStrings(language = appSettings.language) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = if (showSplashOverlay) Color.Black else MaterialTheme.colorScheme.background
+                color = if (showSplashOverlay) Color.Black else Color.Transparent // Let background handle it
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(if (showSplashOverlay) Color.Black else MaterialTheme.colorScheme.background)
+                com.example.falcontv.ui.theme.DeepNavyAmbientBackground(
+                    modifier = Modifier.fillMaxSize()
                 ) {
                 BackHandler(enabled = !isOverlayActive) {
                     if (!viewModel.isAtHomeRoot()) {

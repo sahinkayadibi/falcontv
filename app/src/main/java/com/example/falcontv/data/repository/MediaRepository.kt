@@ -97,6 +97,9 @@ class MediaRepository(
     private val appContext = context.applicationContext
     private val remoteConfig = RemoteConfigRepository(appContext)
     private val prefs = appContext.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
+    private val platformOrderPrefs by lazy {
+        appContext.getSharedPreferences("platform_order_prefs", Context.MODE_PRIVATE)
+    }
     private val playbackBackupPrefs by lazy {
         appContext.getSharedPreferences("falcontv_playback_backup", Context.MODE_PRIVATE)
     }
@@ -2018,17 +2021,37 @@ class MediaRepository(
     // --- PLATFORM ORDER PREFERENCE (PLATFORMLAR SIRALAMASI) ---
 
     fun getPlatformOrderIds(): List<String> {
-        val json = prefs.getString("platform_order_ids_v1", null) ?: return emptyList()
+        val rawJson = try {
+            platformOrderPrefs.getString("platform_order_ids_v1", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("platform_order_ids_v1", null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.also { legacyJson ->
+                        runCatching {
+                            platformOrderPrefs.edit()
+                                .putString("platform_order_ids_v1", legacyJson)
+                                .apply()
+                        }
+                    }
+        } catch (_: Throwable) {
+            null
+        } ?: return emptyList()
+
         return try {
-            val type = object : TypeToken<List<String>>() {}.type
-            gson.fromJson<List<String>>(json, type) ?: emptyList()
-        } catch (_: Exception) {
+            val type = object : TypeToken<List<String?>>() {}.type
+            val parsed = gson.fromJson<List<String?>>(rawJson, type) ?: emptyList()
+            parsed.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+        } catch (_: Throwable) {
             emptyList()
         }
     }
 
     fun savePlatformOrderIds(orderIds: List<String>) {
-        prefs.edit().putString("platform_order_ids_v1", gson.toJson(orderIds)).apply()
+        val cleaned = orderIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        runCatching {
+            val encoded = gson.toJson(cleaned)
+            platformOrderPrefs.edit().putString("platform_order_ids_v1", encoded).apply()
+        }
     }
 
     // --- CONTENT / SERIES 1080P SOURCE MEMORY (LRU 100) ---
