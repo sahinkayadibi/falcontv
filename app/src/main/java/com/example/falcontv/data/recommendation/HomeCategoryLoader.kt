@@ -437,7 +437,7 @@ class HomeCategoryLoader(
             val localRes = networkSemaphore.withPermit {
                 tmdbClient.discoverTvShowsPage(
                     genreIds = listOf(16, 10762),
-                    requireAllGenres = false,
+                    requireAllGenres = true,
                     withoutGenres = listOf(80, 9648, 10768),
                     withOriginCountry = "TR",
                     page = currentPage,
@@ -481,8 +481,13 @@ class HomeCategoryLoader(
             val maxPages = maxOf(localRes?.totalPages ?: 1, globalRes?.totalPages ?: 1)
             effectiveTotalPages = minOf(maxPages, HOME_CATEGORY_MAX_PAGES)
             
-            val trList = localRes?.results ?: emptyList()
-            val globalList = globalRes?.results ?: emptyList()
+            val rawTrList = localRes?.results ?: emptyList()
+            val rawGlobalList = globalRes?.results ?: emptyList()
+            val raw = rawTrList.size + rawGlobalList.size
+            val trList = rawTrList.filter { tv -> 16 in tv.genreIds.orEmpty() }
+            val globalList = rawGlobalList.filter { tv -> 16 in tv.genreIds.orEmpty() }
+            val filtered = trList.size + globalList.size
+            android.util.Log.d("KidsSeriesFilter", "önce=$raw sonra=$filtered")
 
             val allCandidates = mutableListOf<com.example.falcontv.data.tmdb.TmdbTvShow>()
             

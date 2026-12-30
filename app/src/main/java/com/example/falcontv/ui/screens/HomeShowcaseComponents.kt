@@ -2125,7 +2125,7 @@ fun HomeShowcaseFeed(
                     .clipToBounds(),
                 contentPadding = PaddingValues(
                     top = if (isTv) 0.dp else 4.dp,
-                    bottom = if (isTv) 240.dp else 96.dp
+                    bottom = if (isTv) 240.dp else 12.dp
                 )
             ) {
             // 0A. Üst GlassChip Filtre Satırı (Tümü / Filmler / Diziler / Canlı TV / Platformlar)

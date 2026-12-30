@@ -75,7 +75,7 @@ enum class HomeCategoryType(
     ),
     KIDS_ANIMATION_MOVIES(
         id = "kids_animation_movies",
-        title = "Çocuklar İçin Animasyon Filmleri",
+        title = "Çocuk Animasyon Filmleri",
         isSeries = false
     ),
     KIDS_ANIMATION_SERIES(
