@@ -445,7 +445,10 @@ enum class AppThemeMode {
     DARK,
     AMOLED,
     LIGHT,
-    SYSTEM
+    SYSTEM,
+    OCEAN,
+    CINEMA,
+    AURORA
 }
 
 enum class AppLanguage {

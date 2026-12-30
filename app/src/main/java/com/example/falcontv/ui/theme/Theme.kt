@@ -59,6 +59,54 @@ private val LightFalconColorScheme = lightColorScheme(
     onSurfaceVariant = Color(0xFF4B5563)
 )
 
+private val OceanColorScheme = darkColorScheme(
+    primary = Color(0xFF0EA5E9),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF0369A1),
+    onPrimaryContainer = Color(0xFFF0F9FF),
+    secondary = Color(0xFF38BDF8),
+    onSecondary = Color(0xFF0C4A6E),
+    secondaryContainer = Color(0xFF0284C7),
+    background = Color(0xFF080F1E),
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF111A2C),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFF94A3B8)
+)
+
+private val CinemaColorScheme = darkColorScheme(
+    primary = Color(0xFFE50914),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFB81D24),
+    onPrimaryContainer = Color(0xFFFFEBEB),
+    secondary = Color(0xFFF5F5F1),
+    onSecondary = Color(0xFF141414),
+    secondaryContainer = Color(0xFF222222),
+    background = Color(0xFF0D0D0D),
+    onBackground = Color(0xFFE5E5E5),
+    surface = Color(0xFF1A1A1A),
+    onSurface = Color(0xFFE5E5E5),
+    surfaceVariant = Color(0xFF2B2B2B),
+    onSurfaceVariant = Color(0xFFAAAAAA)
+)
+
+private val AuroraColorScheme = darkColorScheme(
+    primary = Color(0xFFA855F7),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF7E22CE),
+    onPrimaryContainer = Color(0xFFFAF5FF),
+    secondary = Color(0xFF22D3EE),
+    onSecondary = Color(0xFF083344),
+    secondaryContainer = Color(0xFF164E63),
+    background = Color(0xFF050814),
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF0F1629),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFF94A3B8)
+)
+
 @Composable
 fun FalcontvTheme(
     themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -69,6 +117,9 @@ fun FalcontvTheme(
         AppThemeMode.DARK -> FalconColorScheme
         AppThemeMode.AMOLED -> AmoledColorScheme
         AppThemeMode.LIGHT -> LightFalconColorScheme
+        AppThemeMode.OCEAN -> OceanColorScheme
+        AppThemeMode.CINEMA -> CinemaColorScheme
+        AppThemeMode.AURORA -> AuroraColorScheme
         AppThemeMode.SYSTEM -> if (systemDark) FalconColorScheme else LightFalconColorScheme
     }
 
