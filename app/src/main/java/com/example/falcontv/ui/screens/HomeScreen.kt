@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,43 +57,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tv
-import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -168,7 +153,6 @@ import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.getPlatformLogoRes
-import com.example.falcontv.data.model.resolvePlatformLogo
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.theme.GlassCard
 import com.example.falcontv.ui.theme.GlassTheme
@@ -1490,7 +1474,7 @@ fun HomeScreen(
                                     val filteredItems = rowState.items.filter { item ->
                                         seenIds.add(homeDedupKey(item))
                                     }.take(10) // Limit to 10 just in case
-                                    if (filteredItems.isNotEmpty() || rowState.isLoadingInitial || rowState.errorMessage != null) {
+                                    if (filteredItems.isNotEmpty() || !rowState.hasLoadedInitial || rowState.isLoadingInitial || rowState.errorMessage != null) {
                                         result[top10Cat] = rowState.copy(items = filteredItems)
                                     }
                                 }
@@ -1502,7 +1486,7 @@ fun HomeScreen(
                                         val filteredItems = rowState.items.filter { item ->
                                             seenIds.add(homeDedupKey(item))
                                         }
-                                        if (filteredItems.isNotEmpty() || rowState.isLoadingInitial || rowState.errorMessage != null) {
+                                        if (filteredItems.isNotEmpty() || !rowState.hasLoadedInitial || rowState.isLoadingInitial || rowState.errorMessage != null) {
                                             result[cat] = rowState.copy(items = filteredItems)
                                         }
                                     }
@@ -1515,7 +1499,7 @@ fun HomeScreen(
                                             val filteredItems = rowState.items.filter { item ->
                                                 seenIds.add(homeDedupKey(item))
                                             }
-                                            if (filteredItems.isNotEmpty() || rowState.isLoadingInitial || rowState.errorMessage != null) {
+                                            if (filteredItems.isNotEmpty() || !rowState.hasLoadedInitial || rowState.isLoadingInitial || rowState.errorMessage != null) {
                                                 result[cat] = rowState.copy(items = filteredItems)
                                             }
                                         }

@@ -1824,7 +1824,7 @@ fun HomeShowcaseFeed(
 
     // LazyColumn item indices for deterministic TV D-Pad vertical scrolling without skipping uncomposed sections
     val isTop10Drawn = filteredHeroItems.isNotEmpty()
-    val placePlatformBarAfterContinue = !isTop10Drawn && showContinueWatchingSection
+    val placePlatformBarAfterContinue = showContinueWatchingSection
 
     val idxTopChips = 0
     val idxHero = if (!isTv && isTop10Drawn) 1 else -1
@@ -1836,9 +1836,14 @@ fun HomeShowcaseFeed(
     val idxTopPlatforms2 = if (hasTopPlatformsBar && placePlatformBarAfterContinue) currentIndex++ else -1
     val idxTopPlatforms = maxOf(idxTopPlatforms1, idxTopPlatforms2)
 
+    val liveTvInsertAfterIndex = orderedCategories.indexOf(HomeCategoryType.NEW_RELEASES).let { if (it >= 0) it + 1 else 0 }
+    val preLiveTvCategories = orderedCategories.take(liveTvInsertAfterIndex)
+    val postLiveTvCategories = orderedCategories.drop(liveTvInsertAfterIndex)
     val categoriesStartIndex = currentIndex
-    val idxLiveTv = categoriesStartIndex + orderedCategories.size
-    val idxProvider = if (hasActiveProviderSection) idxLiveTv + 1 else -1
+    val idxLiveTv = categoriesStartIndex + preLiveTvCategories.size
+    val postCategoriesStartIndex = idxLiveTv + 1
+    val idxProvider = if (hasActiveProviderSection) postCategoriesStartIndex + postLiveTvCategories.size else -1
+    fun lazyIndexForCategory(catIndex: Int) = if (catIndex < liveTvInsertAfterIndex) categoriesStartIndex + catIndex else postCategoriesStartIndex + (catIndex - liveTvInsertAfterIndex)
 
     val heroPlayFocusRequester = contentEntryFocusRequester
     val topFilterChipsFocusRequester = remember { FocusRequester() }
@@ -1867,7 +1872,15 @@ fun HomeShowcaseFeed(
             return true
         }
         if (placePlatformBarAfterContinue && hasTopPlatformsBar && topPlatformsFocusRequester.safeRequestFocus()) return true
-        for (cat in orderedCategories) {
+        for (cat in preLiveTvCategories) {
+            val rowItems = homeCategoryRows[cat]?.items.orEmpty()
+            val firstReq = categoryFirstCardRequesters[cat]
+            val seeAllReq = categorySeeAllRequesters[cat]
+            if (rowItems.isNotEmpty() && firstReq?.safeRequestFocus() == true) return true
+            if (seeAllReq?.safeRequestFocus() == true) return true
+        }
+        if (liveTvChannels.isNotEmpty() && liveTvFirstFocusRequester.safeRequestFocus()) return true
+        for (cat in postLiveTvCategories) {
             val rowItems = homeCategoryRows[cat]?.items.orEmpty()
             val firstReq = categoryFirstCardRequesters[cat]
             val seeAllReq = categorySeeAllRequesters[cat]
@@ -1875,7 +1888,6 @@ fun HomeShowcaseFeed(
             if (seeAllReq?.safeRequestFocus() == true) return true
         }
         return when {
-            liveTvChannels.isNotEmpty() && liveTvFirstFocusRequester.safeRequestFocus() -> true
             orderedPlatforms.isNotEmpty() && platformsChipFocusRequester.safeRequestFocus() -> true
             hasActiveProviderSection && providerFirstFocusRequester.safeRequestFocus() -> true
             else -> false
@@ -1976,7 +1988,7 @@ fun HomeShowcaseFeed(
             (sectionKey as? String)?.startsWith("home_cat_") == true -> {
                 val catName = (sectionKey as String).removePrefix("home_cat_")
                 val catIndex = orderedCategories.indexOfFirst { it.name == catName }
-                if (catIndex >= 0) categoriesStartIndex + catIndex else -1
+                if (catIndex >= 0) lazyIndexForCategory(catIndex) else -1
             }
             else -> -1
         }
@@ -2049,7 +2061,7 @@ fun HomeShowcaseFeed(
         val catKey = "home_cat_${category.name}"
         focusedSectionKey = catKey
         return scrollAndFocusSection(
-            targetIndex = categoriesStartIndex + catIndex,
+            targetIndex = lazyIndexForCategory(catIndex),
             primaryRequester = if (hasItems) firstReq else (seeAllReq ?: firstReq),
             fallbackRequester = seeAllReq ?: firstReq,
             directionIsDown = directionIsDown,
@@ -2171,7 +2183,7 @@ fun HomeShowcaseFeed(
                                     directionIsDown = true,
                                     sectionKey = "home_platforms_bar"
                                 )
-                                orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+                                preLiveTvCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
                                 else -> scrollAndFocusSection(
                                     targetIndex = idxLiveTv,
                                     primaryRequester = liveTvFirstFocusRequester,
@@ -2204,7 +2216,7 @@ fun HomeShowcaseFeed(
                                 hasTopPlatformsBar && !placePlatformBarAfterContinue -> scrollAndFocusSection(idxTopPlatforms, topPlatformsFocusRequester, directionIsDown = true, sectionKey = "home_platforms_bar")
                                 showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = true, sectionKey = "home_continue_watching")
                                 hasTopPlatformsBar && placePlatformBarAfterContinue -> scrollAndFocusSection(idxTopPlatforms, topPlatformsFocusRequester, directionIsDown = true, sectionKey = "home_platforms_bar")
-                                orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+                                preLiveTvCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
                                 else -> scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester, directionIsDown = true, sectionKey = "home_live_tv")
                             }
                         },
@@ -2253,7 +2265,7 @@ fun HomeShowcaseFeed(
                                     directionIsDown = true,
                                     sectionKey = "home_continue_watching"
                                 )
-                                orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+                                preLiveTvCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
                                 else -> scrollAndFocusSection(
                                     targetIndex = idxLiveTv,
                                     primaryRequester = liveTvFirstFocusRequester,
@@ -2431,8 +2443,8 @@ fun HomeShowcaseFeed(
         }
 
         // 3..16. 14 Ana Sayfa Keşif ve Bana Özel Kategorisi (Tembel yükleme + sonsuz yatay sayfalama + Tümünü Gör)
-        orderedCategories.forEachIndexed { catIndex, category ->
-            val sectionIndex = categoriesStartIndex + catIndex
+        val renderCategoryRow: (Int, HomeCategoryType) -> Unit = { catIndex, category ->
+            val sectionIndex = lazyIndexForCategory(catIndex)
             item(key = "home_cat_${category.name}") {
                 val rowState = homeCategoryRows[category] ?: HomeCategoryRowState(category = category)
                 val firstCardRequester = categoryFirstCardRequesters.getValue(category)
@@ -2475,7 +2487,15 @@ fun HomeShowcaseFeed(
                 }
 
                 val moveUpFromCategory: () -> Boolean = {
-                    if (catIndex == 0) {
+                    if (catIndex == liveTvInsertAfterIndex) {
+                        scrollAndFocusSection(
+                            idxLiveTv,
+                            liveTvFirstFocusRequester,
+                            liveTvSeeAllFocusRequester,
+                            directionIsDown = false,
+                            sectionKey = "home_live_tv"
+                        )
+                    } else if (catIndex == 0) {
                         if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty()) {
                             scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = false, sectionKey = "home_continue_watching")
                         } else if (isTv) {
@@ -2493,15 +2513,25 @@ fun HomeShowcaseFeed(
                 }
 
                 val moveDownFromCategory: () -> Boolean = {
-                    if (catIndex + 1 < orderedCategories.size) {
-                        focusCategoryRow(catIndex + 1, directionIsDown = true)
-                    } else {
+                    if (catIndex + 1 == liveTvInsertAfterIndex) {
                         scrollAndFocusSection(
                             idxLiveTv,
                             liveTvFirstFocusRequester,
                             liveTvSeeAllFocusRequester,
-                            directionIsDown = true
+                            directionIsDown = true,
+                            sectionKey = "home_live_tv"
                         )
+                    } else if (catIndex + 1 < orderedCategories.size) {
+                        focusCategoryRow(catIndex + 1, directionIsDown = true)
+                    } else if (hasActiveProviderSection) {
+                        scrollAndFocusSection(
+                            idxProvider,
+                            providerFirstFocusRequester,
+                            directionIsDown = true,
+                            sectionKey = "home_active_provider_showcase"
+                        )
+                    } else {
+                        onMoveDownToBottomBar?.invoke() ?: false
                     }
                 }
 
@@ -2734,6 +2764,8 @@ fun HomeShowcaseFeed(
             }
         }
 
+        preLiveTvCategories.forEachIndexed { idx, category -> renderCategoryRow(idx, category) }
+
         // 18. Başlıca TV Kanalları (Canlı TV ile aynı sırada öncelikle favori kanallar)
         item(key = "home_live_tv") {
             val orderedLiveChannels = remember(liveTvChannels, favoriteKeySet) {
@@ -2761,6 +2793,49 @@ fun HomeShowcaseFeed(
                 }
             }
 
+            val moveUpFromLiveTv: () -> Boolean = {
+                when {
+                    preLiveTvCategories.isNotEmpty() -> focusCategoryRow(preLiveTvCategories.lastIndex, directionIsDown = false)
+                    placePlatformBarAfterContinue && hasTopPlatformsBar -> scrollAndFocusSection(
+                        idxTopPlatforms,
+                        topPlatformsFocusRequester,
+                        directionIsDown = false,
+                        sectionKey = "home_platforms_bar"
+                    )
+                    showContinueWatchingSection -> scrollAndFocusSection(
+                        idxContinue,
+                        continueFocusRequester,
+                        directionIsDown = false,
+                        sectionKey = "home_continue_watching"
+                    )
+                    hasTopPlatformsBar -> scrollAndFocusSection(
+                        idxTopPlatforms,
+                        topPlatformsFocusRequester,
+                        directionIsDown = false,
+                        sectionKey = "home_platforms_bar"
+                    )
+                    isTv -> scrollAndFocusSection(
+                        idxTopChips,
+                        topFilterChipsFocusRequester,
+                        directionIsDown = false,
+                        sectionKey = "home_top_filter_chips"
+                    )
+                    else -> scrollAndFocusSection(idxHero, heroPlayFocusRequester, directionIsDown = false)
+                }
+            }
+            val moveDownFromLiveTv: () -> Boolean = {
+                when {
+                    postLiveTvCategories.isNotEmpty() -> focusCategoryRow(liveTvInsertAfterIndex, directionIsDown = true)
+                    hasActiveProviderSection -> scrollAndFocusSection(
+                        idxProvider,
+                        providerFirstFocusRequester,
+                        directionIsDown = true,
+                        sectionKey = "home_active_provider_showcase"
+                    )
+                    else -> onMoveDownToBottomBar?.invoke() ?: false
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2777,19 +2852,13 @@ fun HomeShowcaseFeed(
                     trailingLabel = if (favoriteLiveCount > 0) "$favoriteLiveCount favori" else null,
                     onSeeAll = onOpenLiveTvTab,
                     seeAllFocusRequester = liveTvSeeAllFocusRequester,
-                    onMoveUp = {
-                        focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                    },
+                    onMoveUp = moveUpFromLiveTv,
                     onMoveDown = {
                         if (showcaseLiveChannels.isNotEmpty()) {
                             liveTvFirstFocusRequester.safeRequestFocus()
                             true
                         } else {
-                            if (hasActiveProviderSection) {
-                                scrollAndFocusSection(idxProvider, providerFirstFocusRequester, directionIsDown = true)
-                            } else {
-                                onMoveDownToBottomBar?.invoke() ?: false
-                            }
+                            moveDownFromLiveTv()
                         }
                     }
                 )
@@ -2807,14 +2876,8 @@ fun HomeShowcaseFeed(
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             if (isTv && ev.type == KeyEventType.KeyDown) {
                                 when (ev.key) {
-                                    Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                                    Key.DirectionDown -> {
-                                        if (hasActiveProviderSection) {
-                                            scrollAndFocusSection(idxProvider, providerFirstFocusRequester, directionIsDown = true)
-                                        } else {
-                                            onMoveDownToBottomBar?.invoke() ?: false
-                                        }
-                                    }
+                                    Key.DirectionUp -> moveUpFromLiveTv()
+                                    Key.DirectionDown -> moveDownFromLiveTv()
                                     else -> false
                                 }
                             } else {
@@ -2862,6 +2925,8 @@ fun HomeShowcaseFeed(
             }
         }
 
+        postLiveTvCategories.forEachIndexed { offset, category -> renderCategoryRow(liveTvInsertAfterIndex + offset, category) }
+
         // 19. Aktif Site Kaynağı Vitrini (varsa)
         if (hasActiveProviderSection && activeProvider != null) {
             item(key = "home_active_provider_showcase") {
@@ -2881,12 +2946,17 @@ fun HomeShowcaseFeed(
                         trailingLabel = "Değiştir",
                         onSeeAll = onOpenProviderManager,
                         onMoveUp = {
-                            scrollAndFocusSection(
-                                idxLiveTv,
-                                liveTvFirstFocusRequester,
-                                liveTvSeeAllFocusRequester,
-                                directionIsDown = false
-                            )
+                            if (postLiveTvCategories.isNotEmpty()) {
+                                focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
+                            } else {
+                                scrollAndFocusSection(
+                                    idxLiveTv,
+                                    liveTvFirstFocusRequester,
+                                    liveTvSeeAllFocusRequester,
+                                    directionIsDown = false,
+                                    sectionKey = "home_live_tv"
+                                )
+                            }
                         },
                         onMoveDown = {
                             providerFirstFocusRequester.safeRequestFocus()
@@ -2912,12 +2982,17 @@ fun HomeShowcaseFeed(
                             modifier = Modifier.onPreviewKeyEvent { ev ->
                                 if (isTv && ev.type == KeyEventType.KeyDown) {
                                     when (ev.key) {
-                                        Key.DirectionUp -> scrollAndFocusSection(
-                                            idxLiveTv,
-                                            liveTvFirstFocusRequester,
-                                            liveTvSeeAllFocusRequester,
-                                            directionIsDown = false
-                                        )
+                                        Key.DirectionUp -> if (postLiveTvCategories.isNotEmpty()) {
+                                            focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
+                                        } else {
+                                            scrollAndFocusSection(
+                                                idxLiveTv,
+                                                liveTvFirstFocusRequester,
+                                                liveTvSeeAllFocusRequester,
+                                                directionIsDown = false,
+                                                sectionKey = "home_live_tv"
+                                            )
+                                        }
                                         Key.DirectionDown -> onMoveDownToBottomBar?.invoke() ?: false
                                         else -> false
                                     }
