@@ -1947,6 +1947,8 @@ fun HomeShowcaseFeed(
     var focusedSectionKey by remember { mutableStateOf<Any?>(null) }
     var isHeroFocused by remember { mutableStateOf(true) }
     var sectionScrollJob by remember { mutableStateOf<Job?>(null) }
+    var focusTransitionJob by remember { mutableStateOf<Job?>(null) }
+    var pendingFocusSectionKey by remember { mutableStateOf<Any?>(null) }
 
     @OptIn(ExperimentalFoundationApi::class)
     val parentBringIntoViewSpec = LocalBringIntoViewSpec.current
@@ -1954,15 +1956,41 @@ fun HomeShowcaseFeed(
         if (isTv) NoOpBringIntoViewSpec else parentBringIntoViewSpec
     }
 
+    fun resolveSectionIndex(sectionIndex: Int, sectionKey: Any?): Int {
+        if (sectionKey != null) {
+            feedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == sectionKey }?.index?.let { return it }
+        }
+        if (sectionIndex >= 0) return sectionIndex
+        return when {
+            sectionKey == "home_top_filter_chips" -> idxTopChips
+            sectionKey == "home_platforms_bar" -> idxTopPlatforms
+            sectionKey == "home_continue_watching" -> idxContinue
+            sectionKey == "home_live_tv" -> idxLiveTv
+            sectionKey == "home_active_provider_showcase" -> idxProvider
+            (sectionKey as? String)?.startsWith("home_cat_") == true -> {
+                val catName = sectionKey.removePrefix("home_cat_")
+                val catIndex = orderedCategories.indexOfFirst { it.name == catName }
+                if (catIndex >= 0) lazyIndexForCategory(catIndex) else -1
+            }
+            else -> -1
+        }
+    }
+
     fun snapSectionToTop(sectionIndex: Int, sectionKey: Any? = null) {
-        if (!isTv || sectionIndex < 0) return
+        if (!isTv) return
+        // Programmatik yukarı/aşağı odak geçişi başka bir bölüme giderken mevcut satırın onFocusChanged olayı onu iptal etmesin
+        if (focusTransitionJob?.isActive == true && pendingFocusSectionKey != null && pendingFocusSectionKey != sectionKey) {
+            return
+        }
         if (sectionKey != null) {
             focusedSectionKey = sectionKey
         }
+        val fallbackIdx = resolveSectionIndex(sectionIndex, sectionKey)
+        if (fallbackIdx < 0) return
         sectionScrollJob?.cancel()
         sectionScrollJob = scope.launch {
             withFrameNanos { }
-            val realIndex = feedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == sectionKey }?.index ?: sectionIndex
+            val realIndex = resolveSectionIndex(fallbackIdx, sectionKey)
             if (realIndex >= 0 && (feedListState.firstVisibleItemIndex != realIndex ||
                 feedListState.firstVisibleItemScrollOffset != 0)
             ) {
@@ -1973,48 +2001,22 @@ fun HomeShowcaseFeed(
         }
     }
 
-    LaunchedEffect(focusedSectionKey) {
-        val sectionKey = focusedSectionKey ?: return@LaunchedEffect
-        if (!isTv) return@LaunchedEffect
-
-        // Odaklanan kategori/bölüm satırının key değeri üzerinden gerçek LazyColumn indeksini bul ve offset = 0 ile en üste sabitle
-        val visibleIndex = feedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == sectionKey }?.index
-        val targetIndex = visibleIndex ?: when {
-            sectionKey == "home_top_filter_chips" -> idxTopChips
-            sectionKey == "home_top_platforms_bar" -> idxTopPlatforms
-            sectionKey == "home_continue_watching" -> idxContinue
-        sectionKey == "home_live_tv" -> idxLiveTv
-            sectionKey == "home_active_provider_showcase" -> idxProvider
-            (sectionKey as? String)?.startsWith("home_cat_") == true -> {
-                val catName = (sectionKey as String).removePrefix("home_cat_")
-                val catIndex = orderedCategories.indexOfFirst { it.name == catName }
-                if (catIndex >= 0) lazyIndexForCategory(catIndex) else -1
-            }
-            else -> -1
-        }
-
-        if (targetIndex >= 0) {
-            sectionScrollJob?.cancel()
-            sectionScrollJob = scope.launch {
-                runCatching {
-                    feedListState.animateScrollToItem(index = targetIndex, scrollOffset = 0)
-                }
-            }
-        }
-    }
-
     fun focusHeroFromFeed(): Boolean {
         if (!isTv) return false
         isHeroFocused = true
         focusedSectionKey = null
+        pendingFocusSectionKey = null
         lastFocusedRequester = heroPlayFocusRequester
         onItemFocused(heroPlayFocusRequester)
+        focusTransitionJob?.cancel()
         sectionScrollJob?.cancel()
-        sectionScrollJob = scope.launch {
+        focusTransitionJob = scope.launch {
             runCatching { feedListState.animateScrollToItem(index = 0, scrollOffset = 0) }
+            withFrameNanos { }
             repeat(12) { attempt ->
-                delay(if (attempt == 0) 30L else 40L)
                 if (heroPlayFocusRequester.safeRequestFocus()) return@launch
+                withFrameNanos { }
+                delay(if (attempt == 0) 20L else 30L)
             }
         }
         return true
@@ -2025,47 +2027,212 @@ fun HomeShowcaseFeed(
         primaryRequester: FocusRequester,
         fallbackRequester: FocusRequester? = null,
         directionIsDown: Boolean = true,
-        sectionKey: Any? = null
+        sectionKey: Any? = null,
+        onFocusFailed: (() -> Boolean)? = null
     ): Boolean {
-        if (!isTv || targetIndex < 0) return false
+        if (!isTv) return false
+        val resolvedTargetIndex = resolveSectionIndex(targetIndex, sectionKey)
+        if (resolvedTargetIndex < 0) return false
         isHeroFocused = false
         if (sectionKey != null) {
             focusedSectionKey = sectionKey
         }
-        lastFocusedRequester = primaryRequester
-        onItemFocused(primaryRequester)
+        val isTargetVisible = feedListState.layoutInfo.visibleItemsInfo.any {
+            (sectionKey != null && it.key == sectionKey) || it.index == resolvedTargetIndex
+        }
         if (primaryRequester.safeRequestFocus()) {
-            snapSectionToTop(targetIndex, sectionKey)
+            focusTransitionJob?.cancel()
+            pendingFocusSectionKey = null
+            lastFocusedRequester = primaryRequester
+            onItemFocused(primaryRequester)
+            snapSectionToTop(resolvedTargetIndex, sectionKey)
             return true
         }
+        if (isTargetVisible && fallbackRequester != null && fallbackRequester.safeRequestFocus()) {
+            focusTransitionJob?.cancel()
+            pendingFocusSectionKey = null
+            lastFocusedRequester = fallbackRequester
+            onItemFocused(fallbackRequester)
+            snapSectionToTop(resolvedTargetIndex, sectionKey)
+            return true
+        }
+
+        focusTransitionJob?.cancel()
         sectionScrollJob?.cancel()
-        sectionScrollJob = scope.launch {
-            runCatching { feedListState.animateScrollToItem(index = targetIndex, scrollOffset = 0) }
-            repeat(12) { attempt ->
-                delay(if (attempt == 0) 20L else 35L)
-                if (primaryRequester.safeRequestFocus()) return@launch
-                if (fallbackRequester != null && fallbackRequester.safeRequestFocus()) return@launch
-            }
-            runCatching {
-                focusManager.moveFocus(if (directionIsDown) FocusDirection.Down else FocusDirection.Up)
+        pendingFocusSectionKey = sectionKey
+        focusTransitionJob = scope.launch {
+            try {
+                runCatching {
+                    feedListState.animateScrollToItem(index = resolvedTargetIndex, scrollOffset = 0)
+                }
+                withFrameNanos { }
+                repeat(12) { attempt ->
+                    if (primaryRequester.safeRequestFocus()) {
+                        lastFocusedRequester = primaryRequester
+                        onItemFocused(primaryRequester)
+                        pendingFocusSectionKey = null
+                        val snappedIdx = resolveSectionIndex(resolvedTargetIndex, sectionKey)
+                        if (snappedIdx >= 0 && (feedListState.firstVisibleItemIndex != snappedIdx ||
+                            feedListState.firstVisibleItemScrollOffset != 0)
+                        ) {
+                            runCatching { feedListState.animateScrollToItem(index = snappedIdx, scrollOffset = 0) }
+                        }
+                        return@launch
+                    }
+                    if (fallbackRequester != null && fallbackRequester.safeRequestFocus()) {
+                        lastFocusedRequester = fallbackRequester
+                        onItemFocused(fallbackRequester)
+                        pendingFocusSectionKey = null
+                        val snappedIdx = resolveSectionIndex(resolvedTargetIndex, sectionKey)
+                        if (snappedIdx >= 0 && (feedListState.firstVisibleItemIndex != snappedIdx ||
+                            feedListState.firstVisibleItemScrollOffset != 0)
+                        ) {
+                            runCatching { feedListState.animateScrollToItem(index = snappedIdx, scrollOffset = 0) }
+                        }
+                        return@launch
+                    }
+                    withFrameNanos { }
+                    delay(if (attempt == 0) 20L else 30L)
+                }
+                pendingFocusSectionKey = null
+                if (onFocusFailed?.invoke() == true) {
+                    return@launch
+                }
+                runCatching {
+                    focusManager.moveFocus(if (directionIsDown) FocusDirection.Down else FocusDirection.Up)
+                }
+            } finally {
+                if (pendingFocusSectionKey == sectionKey) {
+                    pendingFocusSectionKey = null
+                }
             }
         }
         return true
+    }
+
+    fun focusTopChipsRow(): Boolean = scrollAndFocusSection(
+        targetIndex = idxTopChips,
+        primaryRequester = topFilterChipsFocusRequester,
+        directionIsDown = false,
+        sectionKey = "home_top_filter_chips",
+        onFocusFailed = { focusHeroFromFeed() }
+    )
+
+    fun focusSectionAboveCategories(): Boolean = when {
+        placePlatformBarAfterContinue && hasTopPlatformsBar -> scrollAndFocusSection(
+            targetIndex = idxTopPlatforms,
+            primaryRequester = topPlatformsFocusRequester,
+            directionIsDown = false,
+            sectionKey = "home_platforms_bar",
+            onFocusFailed = {
+                if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty()) {
+                    scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = false, sectionKey = "home_continue_watching", onFocusFailed = { focusTopChipsRow() })
+                } else {
+                    focusTopChipsRow()
+                }
+            }
+        )
+        showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(
+            targetIndex = idxContinue,
+            primaryRequester = continueFocusRequester,
+            directionIsDown = false,
+            sectionKey = "home_continue_watching",
+            onFocusFailed = {
+                if (!placePlatformBarAfterContinue && hasTopPlatformsBar) {
+                    scrollAndFocusSection(idxTopPlatforms, topPlatformsFocusRequester, directionIsDown = false, sectionKey = "home_platforms_bar", onFocusFailed = { focusTopChipsRow() })
+                } else {
+                    focusTopChipsRow()
+                }
+            }
+        )
+        !placePlatformBarAfterContinue && hasTopPlatformsBar -> scrollAndFocusSection(
+            targetIndex = idxTopPlatforms,
+            primaryRequester = topPlatformsFocusRequester,
+            directionIsDown = false,
+            sectionKey = "home_platforms_bar",
+            onFocusFailed = { focusTopChipsRow() }
+        )
+        isTv -> focusTopChipsRow()
+        isTop10Drawn -> scrollAndFocusSection(idxHero, heroPlayFocusRequester, directionIsDown = false)
+        else -> focusTopChipsRow()
     }
 
     fun focusCategoryRow(catIndex: Int, directionIsDown: Boolean): Boolean {
         val category = orderedCategories.getOrNull(catIndex) ?: return false
         val firstReq = categoryFirstCardRequesters[category] ?: return false
         val seeAllReq = categorySeeAllRequesters[category]
-        val hasItems = homeCategoryRows[category]?.items?.isNotEmpty() == true
+        val rowState = homeCategoryRows[category]
+        val hasItems = rowState?.items?.isNotEmpty() == true
+        val isLoadingEmpty = rowState?.isLoadingInitial == true && !hasItems
+        val isTop10Row = category == HomeCategoryType.TOP_10_TR ||
+            category.title.contains("Top 10", ignoreCase = true) ||
+            category.title.contains("İlk 10", ignoreCase = true)
+
+        fun stepNextSection(): Boolean {
+            return if (directionIsDown) {
+                if (catIndex + 1 == liveTvInsertAfterIndex) {
+                    scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester, directionIsDown = true, sectionKey = "home_live_tv")
+                } else if (catIndex + 1 < orderedCategories.size) {
+                    focusCategoryRow(catIndex + 1, directionIsDown = true)
+                } else if (hasActiveProviderSection) {
+                    scrollAndFocusSection(idxProvider, providerFirstFocusRequester, directionIsDown = true, sectionKey = "home_active_provider_showcase")
+                } else {
+                    onMoveDownToBottomBar?.invoke() ?: false
+                }
+            } else {
+                if (catIndex == liveTvInsertAfterIndex) {
+                    scrollAndFocusSection(
+                        idxLiveTv,
+                        liveTvFirstFocusRequester,
+                        liveTvSeeAllFocusRequester,
+                        directionIsDown = false,
+                        sectionKey = "home_live_tv",
+                        onFocusFailed = {
+                            if (preLiveTvCategories.isNotEmpty()) focusCategoryRow(preLiveTvCategories.lastIndex, directionIsDown = false)
+                            else focusSectionAboveCategories()
+                        }
+                    )
+                } else if (catIndex == 0) {
+                    focusSectionAboveCategories()
+                } else {
+                    focusCategoryRow(catIndex - 1, directionIsDown = false)
+                }
+            }
+        }
+
+        // Yükleniyor durumunda ve "Tümünü Gör" butonu da yoksa odaklanabilir öğe yoktur; bir sonraki satıra geç
+        if (isLoadingEmpty && (isTop10Row || seeAllReq == null)) {
+            return stepNextSection()
+        }
+
         val catKey = "home_cat_${category.name}"
-        focusedSectionKey = catKey
+        val primary = when {
+            isLoadingEmpty -> seeAllReq ?: firstReq
+            else -> firstReq
+        }
+        val fallback = when {
+            isLoadingEmpty -> firstReq
+            !isTop10Row -> seeAllReq
+            else -> null
+        }
         return scrollAndFocusSection(
             targetIndex = lazyIndexForCategory(catIndex),
-            primaryRequester = if (hasItems) firstReq else (seeAllReq ?: firstReq),
-            fallbackRequester = seeAllReq ?: firstReq,
+            primaryRequester = primary,
+            fallbackRequester = fallback,
             directionIsDown = directionIsDown,
-            sectionKey = catKey
+            sectionKey = catKey,
+            onFocusFailed = { stepNextSection() }
+        )
+    }
+
+    fun focusSectionBelowHeaderArea(): Boolean = when {
+        preLiveTvCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+        else -> scrollAndFocusSection(
+            targetIndex = idxLiveTv,
+            primaryRequester = liveTvFirstFocusRequester,
+            fallbackRequester = liveTvSeeAllFocusRequester,
+            directionIsDown = true,
+            sectionKey = "home_live_tv"
         )
     }
 
@@ -2083,8 +2250,7 @@ fun HomeShowcaseFeed(
             "Tümü" to strings.all,
             "Filmler" to strings.filterMovies,
             "Diziler" to strings.filterSeries,
-            "Canlı TV" to strings.navLiveTv,
-            "Platformlar" to strings.navPlatforms
+            "Canlı TV" to strings.navLiveTv
         )
     }
 
@@ -2128,7 +2294,7 @@ fun HomeShowcaseFeed(
                     bottom = if (isTv) 240.dp else 12.dp
                 )
             ) {
-            // 0A. Üst GlassChip Filtre Satırı (Tümü / Filmler / Diziler / Canlı TV / Platformlar)
+            // 0A. Üst GlassChip Filtre Satırı (Tümü / Filmler / Diziler / Canlı TV)
             item(key = "home_top_filter_chips") {
                 GlassTopFilterChipsRow(
                     chips = homeTopFilterChips,
@@ -2136,18 +2302,6 @@ fun HomeShowcaseFeed(
                     onSelect = { chipKey ->
                         when (chipKey) {
                             "Canlı TV" -> onOpenLiveTvTab()
-                            "Platformlar" -> {
-                                if (hasTopPlatformsBar) {
-                                    scrollAndFocusSection(
-                                        targetIndex = idxTopPlatforms,
-                                        primaryRequester = topPlatformsFocusRequester,
-                                        directionIsDown = true,
-                                        sectionKey = "home_platforms_bar"
-                                    )
-                                } else {
-                                    onOpenPlatformsTab()
-                                }
-                            }
                             else -> onSelectHomeFilter(chipKey)
                         }
                     },
@@ -2298,7 +2452,7 @@ fun HomeShowcaseFeed(
                             if (isTv && ev.type == KeyEventType.KeyDown) {
                                 when (ev.key) {
                                     Key.DirectionUp -> {
-                                        if (hasTopPlatformsBar && placePlatformBarAfterContinue) {
+                                        if (hasTopPlatformsBar && !placePlatformBarAfterContinue) {
                                             scrollAndFocusSection(
                                                 targetIndex = idxTopPlatforms,
                                                 primaryRequester = topPlatformsFocusRequester,
@@ -2308,23 +2462,22 @@ fun HomeShowcaseFeed(
                                         } else if (!isTv && isTop10Drawn) {
                                             heroPlayFocusRequester.safeRequestFocus()
                                             true
-                                        } else if (hasTopPlatformsBar && !placePlatformBarAfterContinue) {
+                                        } else {
+                                            focusTopChipsRow()
+                                        }
+                                    }
+                                    Key.DirectionDown -> {
+                                        if (hasTopPlatformsBar && placePlatformBarAfterContinue) {
                                             scrollAndFocusSection(
                                                 targetIndex = idxTopPlatforms,
                                                 primaryRequester = topPlatformsFocusRequester,
-                                                directionIsDown = false,
+                                                directionIsDown = true,
                                                 sectionKey = "home_platforms_bar"
                                             )
                                         } else {
-                                            scrollAndFocusSection(
-                                                targetIndex = idxTopChips,
-                                                primaryRequester = topFilterChipsFocusRequester,
-                                                directionIsDown = false,
-                                                sectionKey = "home_top_filter_chips"
-                                            )
+                                            focusSectionBelowHeaderArea()
                                         }
                                     }
-                                    Key.DirectionDown -> focusCategoryRow(0, directionIsDown = true)
                                     else -> false
                                 }
                             } else {
@@ -2442,6 +2595,47 @@ fun HomeShowcaseFeed(
             }
         }
 
+        // 2B. Yuvarlak Platform Logoları (İzlemeye Devam Et bölümünün hemen altında)
+        if (hasTopPlatformsBar && placePlatformBarAfterContinue) {
+            item(key = "home_platforms_bar") {
+                CircularReorderablePlatformBar(
+                    platforms = orderedPlatforms,
+                    selectedPlatformId = selectedHomePlatform?.id,
+                    isTv = isTv,
+                    onSelectPlatform = onOpenPlatformFromTopBar,
+                    onMovePlatform = onMovePlatform,
+                    onCommitPlatformOrder = onCommitPlatformOrder,
+                    firstItemFocusRequester = topPlatformsFocusRequester,
+                    onAnyFocusChanged = { focused ->
+                        if (isTv && focused) {
+                            isHeroFocused = false
+                            focusedSectionKey = "home_platforms_bar"
+                            snapSectionToTop(idxTopPlatforms, "home_platforms_bar")
+                        }
+                    },
+                    onMoveUp = {
+                        when {
+                            showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(
+                                targetIndex = idxContinue,
+                                primaryRequester = continueFocusRequester,
+                                directionIsDown = false,
+                                sectionKey = "home_continue_watching",
+                                onFocusFailed = { focusTopChipsRow() }
+                            )
+                            !isTv && isTop10Drawn -> {
+                                heroPlayFocusRequester.safeRequestFocus()
+                                true
+                            }
+                            else -> focusTopChipsRow()
+                        }
+                    },
+                    onMoveDown = { focusSectionBelowHeaderArea() },
+                    onMoveLeftToSideRail = onMoveLeftToSideRail
+                )
+                Spacer(modifier = Modifier.height(if (isTv) 4.dp else 6.dp))
+            }
+        }
+
         // 3..16. 14 Ana Sayfa Keşif ve Bana Özel Kategorisi (Tembel yükleme + sonsuz yatay sayfalama + Tümünü Gör)
         val renderCategoryRow: (Int, HomeCategoryType) -> Unit = { catIndex, category ->
             val sectionIndex = lazyIndexForCategory(catIndex)
@@ -2493,20 +2687,17 @@ fun HomeShowcaseFeed(
                             liveTvFirstFocusRequester,
                             liveTvSeeAllFocusRequester,
                             directionIsDown = false,
-                            sectionKey = "home_live_tv"
+                            sectionKey = "home_live_tv",
+                            onFocusFailed = {
+                                if (preLiveTvCategories.isNotEmpty()) {
+                                    focusCategoryRow(preLiveTvCategories.lastIndex, directionIsDown = false)
+                                } else {
+                                    focusSectionAboveCategories()
+                                }
+                            }
                         )
                     } else if (catIndex == 0) {
-                        if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty()) {
-                            scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = false, sectionKey = "home_continue_watching")
-                        } else if (isTv) {
-                            if (hasTopPlatformsBar) {
-                                scrollAndFocusSection(idxTopPlatforms, topPlatformsFocusRequester, directionIsDown = false, sectionKey = "home_top_platforms_bar")
-                            } else {
-                                scrollAndFocusSection(idxTopChips, topFilterChipsFocusRequester, directionIsDown = false, sectionKey = "home_top_filter_chips")
-                            }
-                        } else {
-                            scrollAndFocusSection(idxHero, heroPlayFocusRequester, directionIsDown = false)
-                        }
+                        focusSectionAboveCategories()
                     } else {
                         focusCategoryRow(catIndex - 1, directionIsDown = false)
                     }
@@ -2794,33 +2985,10 @@ fun HomeShowcaseFeed(
             }
 
             val moveUpFromLiveTv: () -> Boolean = {
-                when {
-                    preLiveTvCategories.isNotEmpty() -> focusCategoryRow(preLiveTvCategories.lastIndex, directionIsDown = false)
-                    placePlatformBarAfterContinue && hasTopPlatformsBar -> scrollAndFocusSection(
-                        idxTopPlatforms,
-                        topPlatformsFocusRequester,
-                        directionIsDown = false,
-                        sectionKey = "home_platforms_bar"
-                    )
-                    showContinueWatchingSection -> scrollAndFocusSection(
-                        idxContinue,
-                        continueFocusRequester,
-                        directionIsDown = false,
-                        sectionKey = "home_continue_watching"
-                    )
-                    hasTopPlatformsBar -> scrollAndFocusSection(
-                        idxTopPlatforms,
-                        topPlatformsFocusRequester,
-                        directionIsDown = false,
-                        sectionKey = "home_platforms_bar"
-                    )
-                    isTv -> scrollAndFocusSection(
-                        idxTopChips,
-                        topFilterChipsFocusRequester,
-                        directionIsDown = false,
-                        sectionKey = "home_top_filter_chips"
-                    )
-                    else -> scrollAndFocusSection(idxHero, heroPlayFocusRequester, directionIsDown = false)
+                if (preLiveTvCategories.isNotEmpty()) {
+                    focusCategoryRow(preLiveTvCategories.lastIndex, directionIsDown = false)
+                } else {
+                    focusSectionAboveCategories()
                 }
             }
             val moveDownFromLiveTv: () -> Boolean = {
@@ -3064,6 +3232,7 @@ fun HomeCategorySeeAllGrid(
     favoriteKeySet: Set<String>,
     onClose: () -> Unit,
     onRetry: () -> Unit,
+    onEnsureLoaded: () -> Unit = onRetry,
     onLoadMore: () -> Unit,
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
@@ -3094,10 +3263,10 @@ fun HomeCategorySeeAllGrid(
         onRegisterRestoreFocus?.invoke { focusGridTopAction() }
     }
 
-    // Açıldığında liste boşsa veya az öğe varsa ek sayfa getir
+    // Açıldığında liste boşsa (gerçek aktif iş yoksa) otomatik yüklemeyi tetikle, az öğe varsa ek sayfa getir
     LaunchedEffect(category) {
-        if (rowState.items.isEmpty() && !rowState.isLoadingInitial) {
-            onRetry()
+        if (rowState.items.isEmpty()) {
+            onEnsureLoaded()
         } else if (rowState.items.size < 20 && rowState.hasMore && !rowState.isLoadingMore && !rowState.isLoadingInitial) {
             onLoadMore()
         }

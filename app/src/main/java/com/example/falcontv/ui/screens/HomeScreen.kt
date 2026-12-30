@@ -650,7 +650,6 @@ fun HomeScreen(
                 activeBottomTab == BottomNavTab.DISCOVER -> when (discoverFilterTab) {
                     "Filmler", "Film" -> "Film ara..."
                     "Diziler", "Dizi" -> "Dizi ara..."
-                    "Platformlar" -> selectedPlatform?.let { "${it.name} içinde ara..." } ?: "Platform ara..."
                     else -> strings.searchPlaceholder
                 }
                 activeBottomTab == BottomNavTab.MOVIES -> "Film ara..."
@@ -838,7 +837,7 @@ fun HomeScreen(
 
                     // Active Provider / Folder Banner (always shown when a single site source is selected, searching, or browsing a folder)
                     val isGlobalSearchTab = activeBottomTab == BottomNavTab.HOME ||
-                        (activeBottomTab == BottomNavTab.DISCOVER && discoverFilterTab != "Platformlar") ||
+                        activeBottomTab == BottomNavTab.DISCOVER ||
                         activeBottomTab == BottomNavTab.MOVIES ||
                         activeBottomTab == BottomNavTab.SERIES
                     if (!isMyListView && isGlobalSearchTab && (activeProvider != null || searchQuery.isNotBlank() || activeFolder != null)) {
@@ -1076,20 +1075,19 @@ fun HomeScreen(
                         }
                     }
 
-                    // [Keşfet] sekmesi üst filtre çipleri (Tümü / Filmler / Diziler / Platformlar)
+                    // [Keşfet] sekmesi üst filtre çipleri (Tümü / Filmler / Diziler)
                     val discoverTopChipsFocusRequester = remember { FocusRequester() }
                     if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER) {
                         val discoverChips = remember(strings) {
                             listOf(
                                 "Tümü" to strings.all,
                                 "Filmler" to strings.filterMovies,
-                                "Diziler" to strings.filterSeries,
-                                "Platformlar" to strings.navPlatforms
+                                "Diziler" to strings.filterSeries
                             )
                         }
                         GlassTopFilterChipsRow(
                             chips = discoverChips,
-                            selectedKey = discoverFilterTab,
+                            selectedKey = if (discoverFilterTab == "Platformlar") "Tümü" else discoverFilterTab,
                             onSelect = { selectedChip ->
                                 viewModel.setDiscoverFilterTab(selectedChip)
                             },
@@ -1150,30 +1148,6 @@ fun HomeScreen(
                                 }
                             }
                         }
-                    } else if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER && discoverFilterTab == "Platformlar") {
-                        PlatformsTabContent(
-                            categories = viewModel.platformCategories,
-                            selectedCategory = selectedPlatformCategory,
-                            orderedPlatforms = orderedPlatforms,
-                            selectedPlatform = selectedPlatform,
-                            platformContentState = visiblePlatformContentState,
-                            searchQuery = searchQuery,
-                            favoriteKeySet = favoriteKeySet,
-                            onSelectCategory = { viewModel.selectPlatformCategory(it) },
-                            onMovePlatform = { fromId, toId ->
-                                viewModel.movePlatformById(fromId, toId, persistImmediately = false)
-                            },
-                            onCommitPlatformOrder = { viewModel.commitPlatformOrder() },
-                            onSelectPlatform = { viewModel.selectPlatform(it) },
-                            onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
-                            onContentItemSelected = onContentItemSelected,
-                            onToggleFavorite = onToggleFavorite,
-                            contentEntryFocusRequester = activeContentFocusRequester,
-                            onItemFocused = { lastFocusedContentRequester = it },
-                            onRegisterRestoreFocus = { restoreTabContentFocus = it },
-                            onMoveUpToTopBar = { discoverTopChipsFocusRequester.safeRequestFocus() || topBarFocusRequester.safeRequestFocus() },
-                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
-                        )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.DISCOVER && discoverFilterTab == "Filmler" && searchQuery.isBlank()) {
                         GenrePosterTabContent(
                             genres = viewModel.movieGenres,
@@ -1438,6 +1412,7 @@ fun HomeScreen(
                                     returnToHomeCategory = seeAllCat
                                     viewModel.closeHomeCategorySeeAll()
                                 },
+                                onEnsureLoaded = { viewModel.ensureHomeCategoryLoaded(seeAllCat) },
                                 onRetry = { viewModel.ensureHomeCategoryLoaded(seeAllCat, forceRefresh = true) },
                                 onLoadMore = { viewModel.loadMoreHomeCategory(seeAllCat) },
                                 onContentItemSelected = onContentItemSelected,
@@ -1540,7 +1515,7 @@ fun HomeScreen(
                                 onOpenCategorySeeAll = { viewModel.openHomeCategorySeeAll(it) },
                                 onDismissHomeItem = { viewModel.dismissHomeContentItem(it) },
                                 onOpenLiveTvTab = { viewModel.selectBottomTab(BottomNavTab.LIVE_TV) },
-                                onOpenPlatformsTab = { viewModel.openDiscoverTab("Platformlar") },
+                                onOpenPlatformsTab = { viewModel.selectBottomTab(BottomNavTab.PLATFORMS) },
                                 onSelectHomePlatform = { viewModel.selectHomePlatform(it) },
                                 onPlayLiveTvChannel = { viewModel.playLiveTvChannel(it) },
                                 onContentItemSelected = onContentItemSelected,

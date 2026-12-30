@@ -438,6 +438,7 @@ fun ContentDetailScreen(
     val hasAnyRatedEpisode = remember(episodesBySeason) {
         episodesBySeason.values.any { seasonEps -> seasonEps.any { it.voteAverage > 0.0 } }
     }
+    val showEpisodeRatingMap = !isTv && hasAnyRatedEpisode
     var selectedRatingPreviewEpisode by remember(detail.title, selectedSeason) {
         mutableStateOf<Episode?>(null)
     }
@@ -464,7 +465,7 @@ fun ContentDetailScreen(
         isTv,
         selectedSeason,
         filteredEpisodes.size,
-        hasAnyRatedEpisode,
+        showEpisodeRatingMap,
         ratingMapChunkedEpisodes.size,
         currentSeasonRatedEpisodes.isNotEmpty(),
         selectedRatingPreviewEpisode != null,
@@ -489,7 +490,7 @@ fun ContentDetailScreen(
                         repeat(filteredEpisodes.size) { idx -> add("__mobile_ep_$idx") }
                     }
                 }
-                if (hasAnyRatedEpisode) {
+                if (showEpisodeRatingMap) {
                     add("episode_rating_map_header")
                     repeat(ratingMapChunkedEpisodes.size) { rowIdx ->
                         add("episode_rating_map_row_$rowIdx")
@@ -637,7 +638,7 @@ fun ContentDetailScreen(
         }
     }
     val moveDownFromEpisodesRow: () -> Boolean = {
-        if (hasAnyRatedEpisode) {
+        if (showEpisodeRatingMap) {
             val targetKey = if (episodesBySeason.size > 1) {
                 "episode_rating_map_header"
             } else if (ratingMapFirstRatedRowIndex >= 0) {
@@ -687,7 +688,7 @@ fun ContentDetailScreen(
         }
     }
     val moveUpFromCastSection: () -> Boolean = {
-        if (hasAnyRatedEpisode) {
+        if (showEpisodeRatingMap) {
             when {
                 currentSeasonRatedEpisodes.isNotEmpty() && selectedRatingPreviewEpisode != null -> {
                     scrollAndRequestFocus("episode_rating_map_preview", ratingMapPreviewPlayFocusRequester, 24)
@@ -2155,7 +2156,7 @@ fun ContentDetailScreen(
                     }
                 }
 
-                if (hasAnyRatedEpisode) {
+                if (showEpisodeRatingMap) {
                     episodeRatingMapItems(
                         episodes = currentSeasonEpisodes,
                         selectedSeason = selectedSeason,

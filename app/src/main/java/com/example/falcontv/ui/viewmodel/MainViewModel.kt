@@ -98,6 +98,7 @@ import com.example.falcontv.ui.player.PlayerPlaybackHelper
 import com.example.falcontv.ui.player.QualityUpgradeDecision
 import com.google.gson.GsonBuilder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2073,11 +2074,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDiscoverFilterTab(filter: String) {
-        _discoverFilterTab.value = filter
-        when (filter) {
+        val normalized = if (filter == "Platformlar") "Tümü" else filter
+        _discoverFilterTab.value = normalized
+        when (normalized) {
             "Filmler", "Film" -> ensureMoviesCatalogReady()
             "Diziler", "Dizi" -> ensureSeriesCatalogReady()
-            "Platformlar" -> ensurePlatformsReady()
             else -> {
                 ensurePlatformsReady()
                 ensureMoviesCatalogReady()
@@ -2087,15 +2088,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openDiscoverTab(filter: String = "Tümü") {
-        _discoverFilterTab.value = filter
+        _discoverFilterTab.value = if (filter == "Platformlar") "Tümü" else filter
         selectBottomTab(BottomNavTab.DISCOVER)
     }
 
     fun openDiscoverPlatform(platform: StreamingPlatform) {
-        _discoverFilterTab.value = "Platformlar"
         selectHomePlatform(platform)
         selectPlatform(platform)
-        selectBottomTab(BottomNavTab.DISCOVER)
+        selectBottomTab(BottomNavTab.PLATFORMS)
     }
 
     fun selectBottomTab(tab: BottomNavTab) {
@@ -2108,10 +2108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _discoverFilterTab.value = "Diziler"
                 BottomNavTab.DISCOVER
             }
-            BottomNavTab.PLATFORMS -> {
-                _discoverFilterTab.value = "Platformlar"
-                BottomNavTab.DISCOVER
-            }
+            BottomNavTab.PLATFORMS -> BottomNavTab.PLATFORMS
             else -> tab
         }
 
@@ -2134,8 +2131,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             BottomNavTab.MY_LIST -> Unit
             BottomNavTab.SETTINGS -> Unit
             BottomNavTab.MOVIES,
-            BottomNavTab.SERIES,
-            BottomNavTab.PLATFORMS -> Unit
+            BottomNavTab.SERIES -> Unit
+            BottomNavTab.PLATFORMS -> ensurePlatformsReady()
         }
     }
 
@@ -3771,96 +3768,167 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun ensureHomeCategoryLoaded(category: HomeCategoryType, forceRefresh: Boolean = false) {
         val current = _homeCategoryRows.value[category] ?: HomeCategoryRowState(category = category)
-        if (!forceRefresh && (current.isLoadingInitial || current.isLoadingMore || current.isCacheFresh())) {
-            return
+        val existingJob = homeCategoryJobs[category]
+        val hasActiveJob = existingJob?.isActive == true
+        if (!forceRefresh) {
+            if (current.isCacheFresh()) return
+            if ((current.isLoadingInitial || current.isLoadingMore) && hasActiveJob) return
         }
-        homeCategoryJobs[category]?.cancel()
+        existingJob?.cancel()
         _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
             put(
                 category,
                 current.copy(
                     isLoadingInitial = true,
+                    isLoadingMore = false,
                     errorMessage = null,
                     items = if (forceRefresh) emptyList() else current.items,
                     nextPageToLoad = if (forceRefresh) 1 else current.nextPageToLoad
                 )
             )
         }
-        homeCategoryJobs[category] = viewModelScope.launch {
-            val result = homeCategoryLoader.fetchCategoryPage(
-                category = category,
-                startPage = 1,
-                existingIds = emptySet()
-            )
-            val resolvedItems = applyCachedPlatformLogos(result.items)
-            val now = System.currentTimeMillis()
-            _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
-                val latest = this[category] ?: HomeCategoryRowState(category = category)
-                put(
-                    category,
-                    latest.copy(
-                        items = resolvedItems,
-                        nextPageToLoad = result.nextPageToLoad,
-                        totalPages = result.totalPages,
-                        isLoadingInitial = false,
-                        isLoadingMore = false,
-                        hasLoadedInitial = true,
-                        hasMore = result.hasMore,
-                        loadedAtMs = if (resolvedItems.isNotEmpty()) now else latest.loadedAtMs,
-                        errorMessage = result.errorMessage
-                    )
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = homeCategoryLoader.fetchCategoryPage(
+                    category = category,
+                    startPage = 1,
+                    existingIds = emptySet()
                 )
-            }
-            if (resolvedItems.isNotEmpty()) {
-                enrichPlatformLogosForItems(resolvedItems, maxItems = 10)
+                val resolvedItems = applyCachedPlatformLogos(result.items)
+                val now = System.currentTimeMillis()
+                if (homeCategoryJobs[category] === job) {
+                    _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                        val latest = this[category] ?: HomeCategoryRowState(category = category)
+                        put(
+                            category,
+                            latest.copy(
+                                items = resolvedItems,
+                                nextPageToLoad = result.nextPageToLoad,
+                                totalPages = result.totalPages,
+                                isLoadingInitial = false,
+                                isLoadingMore = false,
+                                hasLoadedInitial = resolvedItems.isNotEmpty(),
+                                hasMore = result.hasMore,
+                                loadedAtMs = if (resolvedItems.isNotEmpty()) now else 0L,
+                                errorMessage = result.errorMessage
+                            )
+                        )
+                    }
+                    if (resolvedItems.isNotEmpty()) {
+                        enrichPlatformLogosForItems(resolvedItems, maxItems = 10)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (homeCategoryJobs[category] === job) {
+                    _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                        val latest = this[category] ?: HomeCategoryRowState(category = category)
+                        put(
+                            category,
+                            latest.copy(
+                                isLoadingInitial = false,
+                                isLoadingMore = false,
+                                errorMessage = t.message?.takeIf { it.isNotBlank() } ?: "İçerikler yüklenemedi."
+                            )
+                        )
+                    }
+                }
+            } finally {
+                if (homeCategoryJobs[category] === job) {
+                    homeCategoryJobs.remove(category, job)
+                    _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                        val latest = this[category]
+                        if (latest != null && (latest.isLoadingInitial || latest.isLoadingMore)) {
+                            put(category, latest.copy(isLoadingInitial = false, isLoadingMore = false))
+                        }
+                    }
+                }
             }
         }
+        homeCategoryJobs[category] = job
+        job.start()
     }
 
     fun loadMoreHomeCategory(category: HomeCategoryType) {
         val current = _homeCategoryRows.value[category] ?: return
-        if (current.isLoadingInitial || current.isLoadingMore || !current.hasMore) return
-        if (current.nextPageToLoad > HOME_CATEGORY_MAX_PAGES) return
-        if (!current.hasLoadedInitial) {
+        val hasActiveJob = homeCategoryJobs[category]?.isActive == true
+        if ((current.isLoadingInitial || current.isLoadingMore) && hasActiveJob) return
+        if (current.items.isEmpty() || !current.hasLoadedInitial) {
             ensureHomeCategoryLoaded(category)
             return
         }
+        if (!current.hasMore) return
+        if (current.nextPageToLoad > HOME_CATEGORY_MAX_PAGES) return
 
         _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
-            put(category, current.copy(isLoadingMore = true, errorMessage = null))
+            put(category, current.copy(isLoadingInitial = false, isLoadingMore = true, errorMessage = null))
         }
-        homeCategoryJobs[category] = viewModelScope.launch {
-            val existingIds = current.items.mapTo(HashSet(current.items.size)) { it.id }
-            val result = homeCategoryLoader.fetchCategoryPage(
-                category = category,
-                startPage = current.nextPageToLoad,
-                existingIds = existingIds
-            )
-            val resolvedNewItems = applyCachedPlatformLogos(result.items)
-            _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
-                val latest = this[category] ?: current
-                val merged = if (resolvedNewItems.isEmpty()) {
-                    latest.items
-                } else {
-                    val seen = latest.items.mapTo(HashSet(latest.items.size + resolvedNewItems.size)) { it.id }
-                    latest.items + resolvedNewItems.filter { seen.add(it.id) }
-                }
-                put(
-                    category,
-                    latest.copy(
-                        items = merged,
-                        nextPageToLoad = result.nextPageToLoad,
-                        totalPages = result.totalPages,
-                        isLoadingMore = false,
-                        hasMore = result.hasMore,
-                        errorMessage = result.errorMessage
-                    )
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val existingIds = current.items.mapTo(HashSet(current.items.size)) { it.id }
+                val result = homeCategoryLoader.fetchCategoryPage(
+                    category = category,
+                    startPage = current.nextPageToLoad,
+                    existingIds = existingIds
                 )
-            }
-            if (resolvedNewItems.isNotEmpty()) {
-                enrichPlatformLogosForItems(resolvedNewItems, maxItems = 8)
+                val resolvedNewItems = applyCachedPlatformLogos(result.items)
+                if (homeCategoryJobs[category] === job) {
+                    _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                        val latest = this[category] ?: current
+                        val merged = if (resolvedNewItems.isEmpty()) {
+                            latest.items
+                        } else {
+                            val seen = latest.items.mapTo(HashSet(latest.items.size + resolvedNewItems.size)) { it.id }
+                            latest.items + resolvedNewItems.filter { seen.add(it.id) }
+                        }
+                        put(
+                            category,
+                            latest.copy(
+                                items = merged,
+                                nextPageToLoad = result.nextPageToLoad,
+                                totalPages = result.totalPages,
+                                isLoadingMore = false,
+                                hasMore = result.hasMore,
+                                errorMessage = result.errorMessage
+                            )
+                        )
+                    }
+                    if (resolvedNewItems.isNotEmpty()) {
+                        enrichPlatformLogosForItems(resolvedNewItems, maxItems = 8)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (homeCategoryJobs[category] === job) {
+                    _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                        val latest = this[category] ?: current
+                        put(
+                            category,
+                            latest.copy(
+                                isLoadingMore = false,
+                                errorMessage = t.message?.takeIf { it.isNotBlank() } ?: latest.errorMessage
+                            )
+                        )
+                    }
+                }
+            } finally {
+                if (homeCategoryJobs[category] === job) {
+                    homeCategoryJobs.remove(category, job)
+                    _homeCategoryRows.value = _homeCategoryRows.value.toMutableMap().apply {
+                        val latest = this[category]
+                        if (latest != null && latest.isLoadingMore) {
+                            put(category, latest.copy(isLoadingMore = false))
+                        }
+                    }
+                }
             }
         }
+        homeCategoryJobs[category] = job
+        job.start()
     }
 
     fun openHomeCategorySeeAll(category: HomeCategoryType) {
@@ -4294,7 +4362,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (_activeBottomTab.value == BottomNavTab.LIVE_TV ||
             _activeBottomTab.value == BottomNavTab.PLATFORMS ||
-            (_activeBottomTab.value == BottomNavTab.DISCOVER && _discoverFilterTab.value == "Platformlar") ||
             _activeBottomTab.value == BottomNavTab.MY_LIST ||
             _activeBottomTab.value == BottomNavTab.SETTINGS
         ) {

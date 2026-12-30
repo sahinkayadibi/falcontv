@@ -993,7 +993,7 @@ fun VideoPlayerScreen(
             showFillLoadingOverlay = true
         } else if (showFillLoadingOverlay) {
             // Keep overlay briefly while progress completes smoothly to 100% before fading out
-            delay(360L)
+            delay(180L)
             showFillLoadingOverlay = false
         }
     }
@@ -5999,7 +5999,7 @@ fun VideoPlayerScreen(
         AnimatedVisibility(
             visible = isFillLoadingVisible,
             enter = fadeIn(animationSpec = tween(durationMillis = 150)),
-            exit = fadeOut(animationSpec = tween(durationMillis = 360)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 240)),
             modifier = Modifier.fillMaxSize()
         ) {
             val effectiveLogoUrl = remember(
@@ -6017,6 +6017,24 @@ fun VideoPlayerScreen(
                         null
                     }
             }
+            val showOpeningBackdrop = remember(fillLoadingSessionId) {
+                resolvedStreamUrl.isBlank() || !hasRenderedFirstFrame || isSwitchingSource
+            }
+            val loadingBackdropImageUrl = remember(
+                isLiveTv,
+                showOpeningBackdrop,
+                pausedContentInfo?.backdropUrl,
+                pausedContentInfo?.posterUrl,
+                mediaItem.posterUrl
+            ) {
+                if (isLiveTv || !showOpeningBackdrop) {
+                    null
+                } else {
+                    pausedContentInfo?.backdropUrl?.takeIf { it.isNotBlank() }
+                        ?: pausedContentInfo?.posterUrl?.takeIf { it.isNotBlank() }
+                        ?: mediaItem.posterUrl.takeIf { it.isNotBlank() }
+                }
+            }
             val displayTitle = remember(pausedContentInfo?.title, mediaItem.title) {
                 pausedContentInfo?.title?.trim()?.takeIf { it.isNotBlank() }
                     ?: mediaItem.title.substringBefore(" - ").trim().ifBlank { mediaItem.title.trim() }
@@ -6029,6 +6047,7 @@ fun VideoPlayerScreen(
             }
             PlayerFillLoadingOverlay(
                 logoUrl = effectiveLogoUrl,
+                backdropImageUrl = loadingBackdropImageUrl,
                 title = displayTitle,
                 loadingStage = effectiveLoadingStage,
                 sessionId = fillLoadingSessionId,
@@ -6891,6 +6910,7 @@ fun VideoPlayerScreen(
 @Composable
 private fun PlayerFillLoadingOverlay(
     logoUrl: String?,
+    backdropImageUrl: String? = null,
     title: String,
     loadingStage: PlayerLoadingStage,
     sessionId: Int,
@@ -6985,7 +7005,9 @@ private fun PlayerFillLoadingOverlay(
     val amplitudePx = with(density) { 3.5.dp.toPx() }
 
     var logoLoadFailed by remember(logoUrl) { mutableStateOf(false) }
+    var backdropLoadFailed by remember(backdropImageUrl) { mutableStateOf(false) }
     val showLogo = !logoUrl.isNullOrBlank() && !logoLoadFailed
+    val showBackdropImage = !backdropImageUrl.isNullOrBlank() && !backdropLoadFailed
     val primaryColor = MaterialTheme.colorScheme.primary
     val vividBrush = remember(primaryColor) {
         Brush.verticalGradient(
@@ -6997,7 +7019,16 @@ private fun PlayerFillLoadingOverlay(
         )
     }
 
-    val backdropColor = Color(0xFF0A0A0F)
+    val backdropColor = Color(0xFF0B0B12)
+    val backdropScrimBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF0B0B12).copy(alpha = 0.78f),
+                Color(0xFF0B0B12).copy(alpha = 0.70f),
+                Color(0xFF0B0B12).copy(alpha = 0.78f)
+            )
+        )
+    }
 
     Box(
         modifier = modifier
@@ -7013,6 +7044,22 @@ private fun PlayerFillLoadingOverlay(
             },
         contentAlignment = Alignment.Center
     ) {
+        if (showBackdropImage) {
+            AsyncImage(
+                model = backdropImageUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onError = { backdropLoadFailed = true },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0.28f)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(backdropScrimBrush)
+            )
+        }
         if (onBackClick != null) {
             IconButton(
                 onClick = onBackClick,
