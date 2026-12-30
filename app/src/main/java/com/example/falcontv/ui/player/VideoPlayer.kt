@@ -23,7 +23,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -890,6 +895,22 @@ fun VideoPlayerScreen(
     var expandedActorId by remember { mutableIntStateOf(-1) }
     var expandedActorDetail by remember { mutableStateOf<com.example.falcontv.data.tmdb.TmdbPersonDetailResponse?>(null) }
     var isActorDetailLoading by remember { mutableStateOf(false) }
+    var actorDetailError by remember { mutableStateOf(false) }
+    val actorDetailCache = remember(mediaItem.id) {
+        mutableMapOf<Int, com.example.falcontv.data.tmdb.TmdbPersonDetailResponse>()
+    }
+    val actorCardBoundsMap = remember(mediaItem.id) { mutableMapOf<Int, Rect>() }
+    var selectedOverlayActor by remember(mediaItem.id) {
+        mutableStateOf<com.example.falcontv.data.tmdb.TmdbCastMember?>(null)
+    }
+    var selectedOverlayActorStartBounds by remember(mediaItem.id) { mutableStateOf<Rect?>(null) }
+    var isOverlayActorClosing by remember(mediaItem.id) { mutableStateOf(false) }
+    var lastOverlayActorIdForFocusReturn by remember(mediaItem.id) { mutableIntStateOf(-1) }
+    var selectedOverlayActorFocusReturnNonce by remember(mediaItem.id) { mutableIntStateOf(0) }
+    val actorOverlayAnimatable = remember { Animatable(0f) }
+    var actorOverlayAnimJob by remember { mutableStateOf<Job?>(null) }
+    var rootContainerSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val isActorOverlayOpen = selectedOverlayActor != null
 
     val mobileCastListState = rememberLazyListState()
     var mobileCastStripBounds by remember { mutableStateOf<Rect?>(null) }
@@ -909,13 +930,29 @@ fun VideoPlayerScreen(
 
     val playerTmdbClient = remember { com.example.falcontv.data.tmdb.TmdbClient("b449f32abc0c4d9b7178470eb59fd20e") }
 
-    LaunchedEffect(expandedActorId) {
-        if (expandedActorId > 0) {
-            isActorDetailLoading = true
-            expandedActorDetail = playerTmdbClient.getPersonDetail(expandedActorId).getOrNull()
-            isActorDetailLoading = false
+    val activeActorDetailId = selectedOverlayActor?.id ?: expandedActorId
+    LaunchedEffect(activeActorDetailId) {
+        if (activeActorDetailId > 0) {
+            actorDetailError = false
+            val cached = actorDetailCache[activeActorDetailId]
+            if (cached != null) {
+                expandedActorDetail = cached
+                isActorDetailLoading = false
+            } else {
+                isActorDetailLoading = true
+                val detail = playerTmdbClient.getPersonDetail(activeActorDetailId).getOrNull()
+                expandedActorDetail = detail
+                if (detail != null) {
+                    actorDetailCache[activeActorDetailId] = detail
+                } else {
+                    actorDetailError = true
+                }
+                isActorDetailLoading = false
+            }
         } else {
             expandedActorDetail = null
+            isActorDetailLoading = false
+            actorDetailError = false
         }
     }
 
@@ -2403,6 +2440,7 @@ fun VideoPlayerScreen(
         activeModal,
         isEpisodeDrawerOpen,
         isXRayPanelOpen,
+        isActorOverlayOpen,
         controlsInteractionNonce,
         isChannelListScrolling,
         isMobileCastScrolling,
@@ -2414,6 +2452,7 @@ fun VideoPlayerScreen(
             activeModal == PlayerSettingsModal.NONE &&
             !isEpisodeDrawerOpen &&
             !isXRayPanelOpen &&
+            !isActorOverlayOpen &&
             !isChannelListScrolling &&
             !isMobileCastScrolling &&
             !isScrubbingActive
@@ -2470,6 +2509,7 @@ fun VideoPlayerScreen(
         activeModal,
         isEpisodeDrawerOpen,
         isXRayPanelOpen,
+        isActorOverlayOpen,
         errorMessage,
         controlsInteractionNonce,
         isScrubbingActive
@@ -2480,6 +2520,7 @@ fun VideoPlayerScreen(
             activeModal == PlayerSettingsModal.NONE &&
             !isEpisodeDrawerOpen &&
             !isXRayPanelOpen &&
+            !isActorOverlayOpen &&
             errorMessage == null &&
             !isScrubbingActive
 
@@ -2640,6 +2681,88 @@ fun VideoPlayerScreen(
     }
 
     var consumeNextBackKeyUpForXRay by remember { mutableStateOf(false) }
+    var consumeNextBackKeyUpForActorOverlay by remember { mutableStateOf(false) }
+    var consumeNextPlayKeyUpForActorOverlay by remember { mutableStateOf(false) }
+
+    fun openActorDetailOverlay(actor: com.example.falcontv.data.tmdb.TmdbCastMember) {
+        if (isLiveTv || errorMessage != null) return
+        actorOverlayAnimJob?.cancel()
+        selectedOverlayActorStartBounds = actorCardBoundsMap[actor.id]
+        lastOverlayActorIdForFocusReturn = actor.id
+        isOverlayActorClosing = false
+        selectedOverlayActor = actor
+        ambientStage = PauseAmbientStage.NONE
+        controlsInteractionNonce++
+        actorOverlayAnimJob = recoveryScope.launch {
+            actorOverlayAnimatable.snapTo(0f)
+            actorOverlayAnimatable.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = 420,
+                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                )
+            )
+        }
+    }
+
+    fun closeActorDetailOverlay(animate: Boolean = true) {
+        val currentActor = selectedOverlayActor ?: return
+        actorCardBoundsMap[currentActor.id]?.let { latestBounds ->
+            selectedOverlayActorStartBounds = latestBounds
+        }
+        if (!animate) {
+            actorOverlayAnimJob?.cancel()
+            actorOverlayAnimJob = recoveryScope.launch { actorOverlayAnimatable.snapTo(0f) }
+            selectedOverlayActor = null
+            selectedOverlayActorStartBounds = null
+            isOverlayActorClosing = false
+            controlsInteractionNonce++
+            return
+        }
+        if (isOverlayActorClosing) return
+        isOverlayActorClosing = true
+        actorOverlayAnimJob?.cancel()
+        actorOverlayAnimJob = recoveryScope.launch {
+            try {
+                actorOverlayAnimatable.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                )
+            } finally {
+                val closedActorId = currentActor.id
+                selectedOverlayActor = null
+                selectedOverlayActorStartBounds = null
+                isOverlayActorClosing = false
+                controlsInteractionNonce++
+                if (isTv && closedActorId > 0) {
+                    lastOverlayActorIdForFocusReturn = closedActorId
+                    selectedOverlayActorFocusReturnNonce++
+                }
+            }
+        }
+    }
+
+    fun dismissActorOverlayToCleanPlayback() {
+        actorOverlayAnimJob?.cancel()
+        actorOverlayAnimJob = recoveryScope.launch { actorOverlayAnimatable.snapTo(0f) }
+        selectedOverlayActor = null
+        selectedOverlayActorStartBounds = null
+        isOverlayActorClosing = false
+        if (isXRayPanelOpen) {
+            expandedActorId = -1
+            isXRayPanelOpen = false
+        }
+        areControlsVisible = false
+        ambientStage = PauseAmbientStage.NONE
+        val player = activeExoPlayer
+        if (player != null) {
+            player.playWhenReady = true
+            if (!player.isPlaying) {
+                player.play()
+            }
+        }
+        runCatching { playerRootFocusRequester.requestFocus() }
+    }
 
     fun openXRayPanel() {
         if (isLiveTv || errorMessage != null || activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen) return
@@ -2651,6 +2774,9 @@ fun VideoPlayerScreen(
     }
 
     fun closeXRayPanel() {
+        if (selectedOverlayActor != null) {
+            closeActorDetailOverlay(animate = false)
+        }
         expandedActorId = -1
         expandedActorDetail = null
         isXRayPanelOpen = false
@@ -2667,11 +2793,15 @@ fun VideoPlayerScreen(
     }
 
     // Layered Back Button flow:
+    // 0) Close gliding actor detail overlay ->
     // 1) Close open episode switcher panel -> 2) Close X-Ray / settings modal ->
     // 3) Exit ambient logo overlay -> 4) Exit immediately if still loading initial stream ->
     // 5) Close visible HUD controls -> 6) Exit player
     BackHandler(enabled = true) {
         when {
+            selectedOverlayActor != null -> {
+                closeActorDetailOverlay(animate = true)
+            }
             isEpisodeDrawerOpen -> {
                 isEpisodeDrawerOpen = false
                 controlsInteractionNonce++
@@ -2742,12 +2872,13 @@ fun VideoPlayerScreen(
     LaunchedEffect(
         areControlsVisible,
         isXRayPanelOpen,
+        isActorOverlayOpen,
         isEpisodeDrawerOpen,
         activeModal,
         errorMessage,
         isFillLoadingVisible
     ) {
-        if (activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen || isXRayPanelOpen) return@LaunchedEffect
+        if (activeModal != PlayerSettingsModal.NONE || isEpisodeDrawerOpen || isXRayPanelOpen || isActorOverlayOpen) return@LaunchedEffect
         delay(60L)
         when {
             errorMessage != null -> retryButtonFocusRequester.safeRequestFocus()
@@ -3231,6 +3362,7 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { rootContainerSizePx = it }
             .onPreviewKeyEvent { keyEvent ->
                 val nativeEvent = keyEvent.nativeKeyEvent
                 val nativeKeyCode = nativeEvent.keyCode
@@ -3257,9 +3389,21 @@ fun VideoPlayerScreen(
                     keyEvent.key == Key.Escape ||
                     nativeKeyCode == android.view.KeyEvent.KEYCODE_BACK ||
                     nativeKeyCode == android.view.KeyEvent.KEYCODE_ESCAPE
+                val isPlayOrPlayPauseKey = keyEvent.key == Key.MediaPlay ||
+                    keyEvent.key == Key.MediaPlayPause ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
 
-                // KeyUp handling for X-Ray Back consumption, D-Pad scrubbing, and MediaFastForward
+                // KeyUp handling for actor overlay, X-Ray Back consumption, D-Pad scrubbing, and MediaFastForward
                 if (isKeyUp) {
+                    if (consumeNextPlayKeyUpForActorOverlay && isPlayOrPlayPauseKey) {
+                        consumeNextPlayKeyUpForActorOverlay = false
+                        return@onPreviewKeyEvent true
+                    }
+                    if (consumeNextBackKeyUpForActorOverlay && isBackKey) {
+                        consumeNextBackKeyUpForActorOverlay = false
+                        return@onPreviewKeyEvent true
+                    }
                     if (consumeNextBackKeyUpForXRay && isBackKey) {
                         consumeNextBackKeyUpForXRay = false
                         return@onPreviewKeyEvent true
@@ -3304,10 +3448,29 @@ fun VideoPlayerScreen(
                 }
 
                 if (!isKeyDown) return@onPreviewKeyEvent false
+                if (consumeNextBackKeyUpForActorOverlay && isBackKey && nativeEvent.repeatCount > 0) {
+                    return@onPreviewKeyEvent true
+                }
+                consumeNextBackKeyUpForActorOverlay = false
                 if (consumeNextBackKeyUpForXRay && isBackKey && nativeEvent.repeatCount > 0) {
                     return@onPreviewKeyEvent true
                 }
                 consumeNextBackKeyUpForXRay = false
+
+                if (selectedOverlayActor != null) {
+                    if (isPlayOrPlayPauseKey) {
+                        consumeNextPlayKeyUpForActorOverlay = true
+                        dismissActorOverlayToCleanPlayback()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isBackKey) {
+                        consumeNextBackKeyUpForActorOverlay = true
+                        closeActorDetailOverlay(animate = true)
+                        return@onPreviewKeyEvent true
+                    }
+                    // Let focused GlidingActorDetailOverlay handle DPAD_UP/DOWN bio scrolling
+                    return@onPreviewKeyEvent false
+                }
 
                 if (isEpisodeDrawerOpen || isXRayPanelOpen || activeModal != PlayerSettingsModal.NONE) {
                     if (isXRayPanelOpen && isBackKey) {
@@ -3654,6 +3817,12 @@ fun VideoPlayerScreen(
             .focusRequester(playerRootFocusRequester)
             .focusable()
     ) {
+        val actorOverlayProgress = if (selectedOverlayActor != null) {
+            actorOverlayAnimatable.value.coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
         val showMobileCastStrip = !isTv &&
             !isLiveTv &&
             areControlsVisible &&
@@ -3685,11 +3854,12 @@ fun VideoPlayerScreen(
                 isLiveTv,
                 isEpisodeDrawerOpen,
                 isXRayPanelOpen,
+                isActorOverlayOpen,
                 showMobileCastStrip
             ) {
                 detectTapGestures(
                     onTap = { offset ->
-                        if (isEpisodeDrawerOpen || isXRayPanelOpen) return@detectTapGestures
+                        if (isEpisodeDrawerOpen || isXRayPanelOpen || isActorOverlayOpen) return@detectTapGestures
                         val quickRect = if (isQuickChannelStripVisible && showLiveChannelDrawer) {
                             quickChannelStripBounds
                         } else {
@@ -3731,6 +3901,7 @@ fun VideoPlayerScreen(
                             isFillLoadingVisible ||
                             isEpisodeDrawerOpen ||
                             isXRayPanelOpen ||
+                            isActorOverlayOpen ||
                             isAmbientModeActive
                         ) {
                             return@detectTapGestures
@@ -3796,13 +3967,14 @@ fun VideoPlayerScreen(
                         isTv,
                         isEpisodeDrawerOpen,
                         isXRayPanelOpen,
+                        isActorOverlayOpen,
                         showMobileCastStrip
                     ) {
                         val topControlsGuardPx = with(density) { 64.dp.toPx() }
                         val bottomControlsGuardPx = with(density) { 108.dp.toPx() }
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = true)
-                            if (isEpisodeDrawerOpen || isXRayPanelOpen) {
+                            if (isEpisodeDrawerOpen || isXRayPanelOpen || isActorOverlayOpen) {
                                 return@awaitEachGesture
                             }
                             val downPos = down.position
@@ -4188,6 +4360,7 @@ fun VideoPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = (1f - actorOverlayProgress * 0.90f).coerceIn(0.10f, 1f) }
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
                 // Top Header
@@ -4267,12 +4440,18 @@ fun VideoPlayerScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xCC11131D),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                                modifier = Modifier.clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
-                                    controlsInteractionNonce++
-                                }
+                                modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        actorCardBoundsMap[actor.id] = coords.boundsInRoot()
+                                    }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        enabled = !isActorOverlayOpen
+                                    ) {
+                                        controlsInteractionNonce++
+                                        openActorDetailOverlay(actor)
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -4642,14 +4821,20 @@ fun VideoPlayerScreen(
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .tvSafeOverscanPadding(isTv = isTv, horizontal = 22.dp, vertical = 12.dp)
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)
                 ) {
                     val displayedPositionMs = scrubPositionMs ?: currentPositionMs
 
                     if (!isLiveTv) {
+                        // Material Slider keeps a 48.dp touch target around the 4-6.dp track (~21.dp transparent top area).
+                        // Nudge timestamps down 14.dp so they sit ~3-4.dp above the visible bar/thumb without shrinking Slider touch area.
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp)
+                                .offset(y = if (totalDurationMs > 0) 14.dp else 0.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = formatTime(displayedPositionMs),
@@ -4852,7 +5037,9 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        if (isTv) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                        }
                     }
 
                     // Minimalist Bottom Bar (left side clean; Live TV channel prev/next when applicable)
@@ -5144,13 +5331,13 @@ fun VideoPlayerScreen(
             showMobileCastStrip -> 108.dp
             else -> 64.dp
         }
-        val pausedCardBottomClearance = if (isTv) 124.dp else 108.dp
+        val pausedCardBottomClearance = if (isTv) 124.dp else 120.dp
         val pausedCardAvailableHeight = (screenHeightDp - pausedCardTopClearance - pausedCardBottomClearance)
-            .coerceAtLeast(160.dp)
+            .coerceAtLeast(if (isTv) 160.dp else 112.dp)
         val pausedCardMaxHeight = when {
             isTv -> (screenHeightDp * 0.56f).coerceIn(320.dp, 440.dp)
-            isLandscape -> (screenHeightDp * 0.48f).coerceIn(190.dp, 310.dp)
-            else -> (screenHeightDp * 0.42f).coerceIn(240.dp, 360.dp)
+            isLandscape -> (screenHeightDp * 0.44f).coerceIn(148.dp, 260.dp)
+            else -> (screenHeightDp * 0.38f).coerceIn(200.dp, 320.dp)
         }.coerceAtMost(pausedCardAvailableHeight)
         AnimatedVisibility(
             visible = showPausedContentOverlay,
@@ -5192,6 +5379,7 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .wrapContentHeight()
                         .heightIn(max = pausedCardMaxHeight)
+                        .graphicsLayer { alpha = (1f - actorOverlayProgress * 0.92f).coerceIn(0.08f, 1f) }
                 )
             }
         }
@@ -5240,6 +5428,7 @@ fun VideoPlayerScreen(
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
+                .graphicsLayer { alpha = (1f - actorOverlayProgress * 0.90f).coerceIn(0.10f, 1f) }
                 .statusBarsPadding()
                 .tvSafeOverscanPadding(isTv = isTv, horizontal = 20.dp, vertical = 4.dp)
                 .padding(top = 6.dp, end = 14.dp),
@@ -6555,7 +6744,16 @@ fun VideoPlayerScreen(
                 expandedActorId = if (expandedActorId == id) -1 else id
             },
             expandedActorDetail = expandedActorDetail,
-            isActorDetailLoading = isActorDetailLoading
+            isActorDetailLoading = isActorDetailLoading,
+            dimProgress = actorOverlayProgress,
+            focusReturnActorId = lastOverlayActorIdForFocusReturn,
+            focusReturnNonce = selectedOverlayActorFocusReturnNonce,
+            onRegisterActorBounds = { actorId, bounds ->
+                actorCardBoundsMap[actorId] = bounds
+            },
+            onActorSelect = { actor ->
+                openActorDetailOverlay(actor)
+            }
         )
 
         if (hasSeriesEpisodeSwitcher) {
@@ -6586,6 +6784,24 @@ fun VideoPlayerScreen(
                     isEpisodeDrawerOpen = false
                     controlsInteractionNonce++
                 }
+            )
+        }
+
+        val activeOverlayActor = selectedOverlayActor
+        if (activeOverlayActor != null) {
+            GlidingActorDetailOverlay(
+                actor = activeOverlayActor,
+                actorDetail = expandedActorDetail,
+                isLoading = isActorDetailLoading,
+                hasError = actorDetailError,
+                isTv = isTv,
+                isLandscape = isLandscape,
+                startBounds = selectedOverlayActorStartBounds,
+                rootSizePx = rootContainerSizePx,
+                progress = actorOverlayProgress,
+                isClosing = isOverlayActorClosing,
+                onClose = { closeActorDetailOverlay(animate = true) },
+                onPlayKeyDismiss = { dismissActorOverlayToCleanPlayback() }
             )
         }
     }
@@ -8855,8 +9071,8 @@ private fun PausedContentSideCard(
                         lineHeight = if (isTv) 17.sp else 14.5.sp,
                         maxLines = when {
                             isTv -> 10
-                            isCompactHorizontal -> 8
-                            else -> 6
+                            isCompactHorizontal -> 6
+                            else -> 4
                         },
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -8910,6 +9126,11 @@ private fun XRayCastPanel(
     onActorClick: (Int) -> Unit,
     expandedActorDetail: com.example.falcontv.data.tmdb.TmdbPersonDetailResponse?,
     isActorDetailLoading: Boolean,
+    dimProgress: Float = 0f,
+    focusReturnActorId: Int = -1,
+    focusReturnNonce: Int = 0,
+    onRegisterActorBounds: (Int, Rect) -> Unit = { _, _ -> },
+    onActorSelect: ((com.example.falcontv.data.tmdb.TmdbCastMember) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (!isOpen) return
@@ -8932,6 +9153,16 @@ private fun XRayCastPanel(
         } else if (isLoading || castList.isEmpty()) {
             delay(80L)
             closeButtonFocusRequester.safeRequestFocus()
+        }
+    }
+
+    LaunchedEffect(focusReturnNonce) {
+        if (isTv && isOpen && focusReturnNonce > 0 && focusReturnActorId > 0) {
+            val targetIdx = castList.indexOfFirst { it.id == focusReturnActorId }
+            if (targetIdx >= 0) {
+                delay(50L)
+                itemFocusRequesters[focusReturnActorId]?.safeRequestFocus()
+            }
         }
     }
 
@@ -8958,6 +9189,7 @@ private fun XRayCastPanel(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer { alpha = (1f - dimProgress * 0.92f).coerceIn(0.08f, 1f) }
             .background(
                 Brush.horizontalGradient(
                     colorStops = arrayOf(
@@ -9080,13 +9312,20 @@ private fun XRayCastPanel(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        onRegisterActorBounds(actor.id, coords.boundsInRoot())
+                                    }
                                     .focusRequester(itemFocusRequester)
                                     .tvFocusHighlight(
                                         shape = RoundedCornerShape(12.dp),
                                         scaleOnFocus = 1.02f
                                     )
-                                    .clickable {
-                                        onActorClick(actor.id)
+                                    .clickable(enabled = dimProgress <= 0.05f) {
+                                        if (onActorSelect != null) {
+                                            onActorSelect(actor)
+                                        } else {
+                                            onActorClick(actor.id)
+                                        }
                                     }
                             ) {
                                 Column(

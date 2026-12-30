@@ -1823,15 +1823,21 @@ fun HomeShowcaseFeed(
     val hasActiveProviderSection = activeProvider != null && providerCatalogItems.isNotEmpty()
 
     // LazyColumn item indices for deterministic TV D-Pad vertical scrolling without skipping uncomposed sections
+    val isTop10Drawn = filteredHeroItems.isNotEmpty()
+    val placePlatformBarAfterContinue = !isTop10Drawn && showContinueWatchingSection
+
     val idxTopChips = 0
-    val idxTopPlatforms = if (hasTopPlatformsBar) 1 else -1
-    val afterTopBarsIndex = if (hasTopPlatformsBar) 2 else 1
-    val idxHero = if (isTv) -1 else afterTopBarsIndex
-    val afterHeroIndex = if (isTv) afterTopBarsIndex else (afterTopBarsIndex + 1)
-    val idxContinue = if (showContinueWatchingSection) afterHeroIndex else -1
-    val categoriesStartIndex = if (showContinueWatchingSection) (afterHeroIndex + 1) else afterHeroIndex
-    val idxPlatforms = categoriesStartIndex + orderedCategories.size
-    val idxLiveTv = idxPlatforms + 1
+    val idxHero = if (!isTv && isTop10Drawn) 1 else -1
+
+    var currentIndex = if (idxHero != -1) 2 else 1
+
+    val idxTopPlatforms1 = if (hasTopPlatformsBar && !placePlatformBarAfterContinue) currentIndex++ else -1
+    val idxContinue = if (showContinueWatchingSection) currentIndex++ else -1
+    val idxTopPlatforms2 = if (hasTopPlatformsBar && placePlatformBarAfterContinue) currentIndex++ else -1
+    val idxTopPlatforms = maxOf(idxTopPlatforms1, idxTopPlatforms2)
+
+    val categoriesStartIndex = currentIndex
+    val idxLiveTv = categoriesStartIndex + orderedCategories.size
     val idxProvider = if (hasActiveProviderSection) idxLiveTv + 1 else -1
 
     val heroPlayFocusRequester = contentEntryFocusRequester
@@ -1856,10 +1862,11 @@ fun HomeShowcaseFeed(
     fun focusContentFromTop(): Boolean {
         if (heroPlayFocusRequester.safeRequestFocus()) return true
         if (topFilterChipsFocusRequester.safeRequestFocus()) return true
-        if (hasTopPlatformsBar && topPlatformsFocusRequester.safeRequestFocus()) return true
+        if (!placePlatformBarAfterContinue && hasTopPlatformsBar && topPlatformsFocusRequester.safeRequestFocus()) return true
         if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty() && continueFocusRequester.safeRequestFocus()) {
             return true
         }
+        if (placePlatformBarAfterContinue && hasTopPlatformsBar && topPlatformsFocusRequester.safeRequestFocus()) return true
         for (cat in orderedCategories) {
             val rowItems = homeCategoryRows[cat]?.items.orEmpty()
             val firstReq = categoryFirstCardRequesters[cat]
@@ -1964,8 +1971,7 @@ fun HomeShowcaseFeed(
             sectionKey == "home_top_filter_chips" -> idxTopChips
             sectionKey == "home_top_platforms_bar" -> idxTopPlatforms
             sectionKey == "home_continue_watching" -> idxContinue
-            sectionKey == "home_platforms" -> idxPlatforms
-            sectionKey == "home_live_tv" -> idxLiveTv
+        sectionKey == "home_live_tv" -> idxLiveTv
             sectionKey == "home_active_provider_showcase" -> idxProvider
             (sectionKey as? String)?.startsWith("home_cat_") == true -> {
                 val catName = (sectionKey as String).removePrefix("home_cat_")
@@ -2086,7 +2092,7 @@ fun HomeShowcaseFeed(
                     scrollAndFocusSection(
                         targetIndex = idxTopChips,
                         primaryRequester = topFilterChipsFocusRequester,
-                        fallbackRequester = if (hasTopPlatformsBar) topPlatformsFocusRequester else continueFocusRequester,
+                        fallbackRequester = if (hasTopPlatformsBar && !placePlatformBarAfterContinue) topPlatformsFocusRequester else continueFocusRequester,
                         directionIsDown = true,
                         sectionKey = "home_top_filter_chips"
                     )
@@ -2119,12 +2125,12 @@ fun HomeShowcaseFeed(
                         when (chipKey) {
                             "Canlı TV" -> onOpenLiveTvTab()
                             "Platformlar" -> {
-                                if (isTv && hasTopPlatformsBar) {
+                                if (hasTopPlatformsBar) {
                                     scrollAndFocusSection(
                                         targetIndex = idxTopPlatforms,
                                         primaryRequester = topPlatformsFocusRequester,
                                         directionIsDown = true,
-                                        sectionKey = "home_top_platforms_bar"
+                                        sectionKey = "home_platforms_bar"
                                     )
                                 } else {
                                     onOpenPlatformsTab()
@@ -2147,35 +2153,70 @@ fun HomeShowcaseFeed(
                     },
                     onMoveDown = {
                         when {
-                            hasTopPlatformsBar -> scrollAndFocusSection(
-                                targetIndex = idxTopPlatforms,
-                                primaryRequester = topPlatformsFocusRequester,
-                                directionIsDown = true,
-                                sectionKey = "home_top_platforms_bar"
-                            )
-                            showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(
-                                targetIndex = idxContinue,
-                                primaryRequester = continueFocusRequester,
-                                directionIsDown = true,
-                                sectionKey = "home_continue_watching"
-                            )
-                            orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
-                            else -> scrollAndFocusSection(
-                                targetIndex = idxPlatforms,
-                                primaryRequester = platformsChipFocusRequester,
-                                fallbackRequester = platformsSeeAllFocusRequester,
-                                directionIsDown = true,
-                                sectionKey = "home_platforms"
-                            )
-                        }
+                                !placePlatformBarAfterContinue && hasTopPlatformsBar -> scrollAndFocusSection(
+                                    targetIndex = idxTopPlatforms,
+                                    primaryRequester = topPlatformsFocusRequester,
+                                    directionIsDown = true,
+                                    sectionKey = "home_platforms_bar"
+                                )
+                                showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(
+                                    targetIndex = idxContinue,
+                                    primaryRequester = continueFocusRequester,
+                                    directionIsDown = true,
+                                    sectionKey = "home_continue_watching"
+                                )
+                                placePlatformBarAfterContinue && hasTopPlatformsBar -> scrollAndFocusSection(
+                                    targetIndex = idxTopPlatforms,
+                                    primaryRequester = topPlatformsFocusRequester,
+                                    directionIsDown = true,
+                                    sectionKey = "home_platforms_bar"
+                                )
+                                orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+                                else -> scrollAndFocusSection(
+                                    targetIndex = idxLiveTv,
+                                    primaryRequester = liveTvFirstFocusRequester,
+                                    fallbackRequester = liveTvSeeAllFocusRequester,
+                                    directionIsDown = true,
+                                    sectionKey = "home_live_tv"
+                                )
+                            }
                     },
                     onMoveLeftToSideRail = onMoveLeftToSideRail
                 )
             }
 
-            // 0B. Üst Yuvarlak Sıralanabilir Platform Logoları Çubuğu
-            if (hasTopPlatformsBar) {
-                item(key = "home_top_platforms_bar") {
+            // 1. Trend Film Kart Şeridi (Hero)
+            if (!isTv && isTop10Drawn) {
+                item(key = "home_hero_carousel") {
+                    HeroMovieCarousel(
+                        items = filteredHeroItems,
+                        savedKeySet = savedKeySet,
+                        onPlayNow = onPlayHeroNow,
+                        onOpenDetails = onOpenHeroDetails,
+                        onToggleSave = onToggleSaveHero,
+                        playButtonFocusRequester = heroPlayFocusRequester,
+                        onMoveUpFromActions = {
+                            scrollAndFocusSection(idxTopChips, topFilterChipsFocusRequester, directionIsDown = false, sectionKey = "home_top_filter_chips")
+                            true
+                        },
+                        onMoveDownFromActions = {
+                            when {
+                                hasTopPlatformsBar && !placePlatformBarAfterContinue -> scrollAndFocusSection(idxTopPlatforms, topPlatformsFocusRequester, directionIsDown = true, sectionKey = "home_platforms_bar")
+                                showContinueWatchingSection && filteredContinueWatching.isNotEmpty() -> scrollAndFocusSection(idxContinue, continueFocusRequester, directionIsDown = true, sectionKey = "home_continue_watching")
+                                hasTopPlatformsBar && placePlatformBarAfterContinue -> scrollAndFocusSection(idxTopPlatforms, topPlatformsFocusRequester, directionIsDown = true, sectionKey = "home_platforms_bar")
+                                orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
+                                else -> scrollAndFocusSection(idxLiveTv, liveTvFirstFocusRequester, liveTvSeeAllFocusRequester, directionIsDown = true, sectionKey = "home_live_tv")
+                            }
+                        },
+                        onMoveLeftToSideRail = onMoveLeftToSideRail
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
+
+            // 1B. Yuvarlak Platform Logoları (Eğer Top10 çiziliyorsa veya ContinueWatching yoksa)
+            if (hasTopPlatformsBar && !placePlatformBarAfterContinue) {
+                item(key = "home_platforms_bar") {
                     CircularReorderablePlatformBar(
                         platforms = orderedPlatforms,
                         selectedPlatformId = selectedHomePlatform?.id,
@@ -2187,17 +2228,22 @@ fun HomeShowcaseFeed(
                         onAnyFocusChanged = { focused ->
                             if (isTv && focused) {
                                 isHeroFocused = false
-                                focusedSectionKey = "home_top_platforms_bar"
-                                snapSectionToTop(idxTopPlatforms, "home_top_platforms_bar")
+                                focusedSectionKey = "home_platforms_bar"
+                                snapSectionToTop(idxTopPlatforms, "home_platforms_bar")
                             }
                         },
                         onMoveUp = {
-                            scrollAndFocusSection(
-                                targetIndex = idxTopChips,
-                                primaryRequester = topFilterChipsFocusRequester,
-                                directionIsDown = false,
-                                sectionKey = "home_top_filter_chips"
-                            )
+                            if (isTop10Drawn && !isTv) {
+                                heroPlayFocusRequester.safeRequestFocus()
+                                true
+                            } else {
+                                scrollAndFocusSection(
+                                    targetIndex = idxTopChips,
+                                    primaryRequester = topFilterChipsFocusRequester,
+                                    directionIsDown = false,
+                                    sectionKey = "home_top_filter_chips"
+                                )
+                            }
                         },
                         onMoveDown = {
                             when {
@@ -2209,43 +2255,17 @@ fun HomeShowcaseFeed(
                                 )
                                 orderedCategories.isNotEmpty() -> focusCategoryRow(0, directionIsDown = true)
                                 else -> scrollAndFocusSection(
-                                    targetIndex = idxPlatforms,
-                                    primaryRequester = platformsChipFocusRequester,
-                                    fallbackRequester = platformsSeeAllFocusRequester,
+                                    targetIndex = idxLiveTv,
+                                    primaryRequester = liveTvFirstFocusRequester,
+                                    fallbackRequester = liveTvSeeAllFocusRequester,
                                     directionIsDown = true,
-                                    sectionKey = "home_platforms"
+                                    sectionKey = "home_live_tv"
                                 )
                             }
                         },
                         onMoveLeftToSideRail = onMoveLeftToSideRail
                     )
                     Spacer(modifier = Modifier.height(if (isTv) 4.dp else 6.dp))
-                }
-            }
-
-            // 1. Trend Film Kart Şeridi
-            if (!isTv) {
-                item(key = "home_hero_carousel") {
-                    HeroMovieCarousel(
-                        items = filteredHeroItems,
-                        savedKeySet = savedKeySet,
-                        onPlayNow = onPlayHeroNow,
-                        onOpenDetails = onOpenHeroDetails,
-                        onToggleSave = onToggleSaveHero,
-                        playButtonFocusRequester = heroPlayFocusRequester,
-                        onMoveUpFromActions = {
-                            onMoveUpToTopBar?.invoke() ?: false
-                        },
-                        onMoveDownFromActions = {
-                            if (showContinueWatchingSection && filteredContinueWatching.isNotEmpty()) {
-                                scrollAndFocusSection(idxContinue, continueFocusRequester)
-                            } else {
-                                focusCategoryRow(0, directionIsDown = true)
-                            }
-                        },
-                        onMoveLeftToSideRail = onMoveLeftToSideRail
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
                 }
             }
 
@@ -2266,12 +2286,22 @@ fun HomeShowcaseFeed(
                             if (isTv && ev.type == KeyEventType.KeyDown) {
                                 when (ev.key) {
                                     Key.DirectionUp -> {
-                                        if (hasTopPlatformsBar) {
+                                        if (hasTopPlatformsBar && placePlatformBarAfterContinue) {
                                             scrollAndFocusSection(
                                                 targetIndex = idxTopPlatforms,
                                                 primaryRequester = topPlatformsFocusRequester,
                                                 directionIsDown = false,
-                                                sectionKey = "home_top_platforms_bar"
+                                                sectionKey = "home_platforms_bar"
+                                            )
+                                        } else if (!isTv && isTop10Drawn) {
+                                            heroPlayFocusRequester.safeRequestFocus()
+                                            true
+                                        } else if (hasTopPlatformsBar && !placePlatformBarAfterContinue) {
+                                            scrollAndFocusSection(
+                                                targetIndex = idxTopPlatforms,
+                                                primaryRequester = topPlatformsFocusRequester,
+                                                directionIsDown = false,
+                                                sectionKey = "home_platforms_bar"
                                             )
                                         } else {
                                             scrollAndFocusSection(
@@ -2467,9 +2497,9 @@ fun HomeShowcaseFeed(
                         focusCategoryRow(catIndex + 1, directionIsDown = true)
                     } else {
                         scrollAndFocusSection(
-                            idxPlatforms,
-                            platformsChipFocusRequester,
-                            platformsSeeAllFocusRequester,
+                            idxLiveTv,
+                            liveTvFirstFocusRequester,
+                            liveTvSeeAllFocusRequester,
                             directionIsDown = true
                         )
                     }
@@ -2702,221 +2732,6 @@ fun HomeShowcaseFeed(
             }
         }
 
-        // 17. Platform İçerikleri
-        item(key = "home_platforms") {
-            val selectedPlatformId = selectedHomePlatform?.id
-            val firstPlatformItemKey = homePlatformItems.firstOrNull()?.let { "${it.id}_${it.detailUrl}" }
-            val firstPlatformItemFocusRequester = platformsPosterFocusRequester
-            var pendingFocusToFirstContent by remember { mutableStateOf(false) }
-
-            LaunchedEffect(selectedPlatformId, firstPlatformItemKey, isHomePlatformLoading) {
-                if (pendingFocusToFirstContent && !isHomePlatformLoading) {
-                    if (homePlatformItems.isNotEmpty()) {
-                        delay(80L)
-                        runCatching {
-                            firstPlatformItemFocusRequester.requestFocus()
-                        }
-                    }
-                    pendingFocusToFirstContent = false
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { state ->
-                        if (isTv && state.hasFocus) {
-                            isHeroFocused = false
-                            focusedSectionKey = "home_platforms"
-                            snapSectionToTop(idxPlatforms, "home_platforms")
-                        }
-                    }
-            ) {
-                HomeSectionHeader(
-                    title = "Platform İçerikleri",
-                    onSeeAll = onOpenPlatformsTab,
-                    seeAllFocusRequester = platformsSeeAllFocusRequester,
-                    onMoveUp = {
-                        focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                    },
-                    onMoveDown = {
-                        platformsChipFocusRequester.safeRequestFocus()
-                        true
-                    }
-                )
-                @OptIn(ExperimentalFoundationApi::class)
-                CompositionLocalProvider(
-                    LocalBringIntoViewSpec provides parentBringIntoViewSpec
-                ) {
-                    LazyRow(
-                        contentPadding = PaddingValues(
-                            horizontal = 16.dp,
-                            vertical = if (isTv) 4.dp else 12.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (isTv && ev.type == KeyEventType.KeyDown) {
-                                when (ev.key) {
-                                    Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
-                                    Key.DirectionDown -> {
-                                        when {
-                                            !isHomePlatformLoading && homePlatformItems.isNotEmpty() -> {
-                                                platformsPosterFocusRequester.safeRequestFocus()
-                                                true
-                                            }
-                                            else -> {
-                                                scrollAndFocusSection(
-                                                    idxLiveTv,
-                                                    liveTvFirstFocusRequester,
-                                                    liveTvSeeAllFocusRequester,
-                                                    directionIsDown = true
-                                                )
-                                            }
-                                        }
-                                    }
-                                    else -> false
-                                }
-                            } else {
-                                false
-                            }
-                        }
-                    ) {
-                        itemsIndexed(orderedPlatforms, key = { _, it -> "hplat_${it.id}" }) { idx, platform ->
-                            val isSelected = selectedHomePlatform?.id == platform.id
-                            val shouldHoldChipRequester = isSelected || (selectedHomePlatform == null && idx == 0)
-                            HomePlatformLogoChip(
-                                platform = platform,
-                                isSelected = isSelected,
-                                onClick = {
-                                    if (isTv) {
-                                        pendingFocusToFirstContent = true
-                                    }
-                                    onSelectHomePlatform(platform)
-                                },
-                                modifier = Modifier
-                                    .onPreviewKeyEvent { ev ->
-                                        if (isTv && ev.type == KeyEventType.KeyDown) {
-                                            when (ev.key) {
-                                                Key.DirectionDown -> {
-                                                    if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                                        platformsPosterFocusRequester.safeRequestFocus()
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
-                                                }
-                                                Key.DirectionLeft -> {
-                                                    if (idx == 0 && onMoveLeftToSideRail != null) {
-                                                        onMoveLeftToSideRail()
-                                                    } else {
-                                                        false
-                                                    }
-                                                }
-                                                else -> false
-                                            }
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .then(
-                                        if (shouldHoldChipRequester) {
-                                            Modifier.focusRequester(platformsChipFocusRequester)
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 12.dp))
-
-                if (isHomePlatformLoading) {
-                    HomeRowLoadingPlaceholder()
-                } else if (homePlatformItems.isNotEmpty()) {
-                    val platformItemsRowState = rememberLazyListState()
-                    @OptIn(ExperimentalFoundationApi::class)
-                    CompositionLocalProvider(
-                        LocalBringIntoViewSpec provides parentBringIntoViewSpec
-                    ) {
-                        LazyRow(
-                            state = platformItemsRowState,
-                            contentPadding = PaddingValues(
-                                horizontal = 16.dp,
-                                vertical = if (isTv) 4.dp else 12.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
-                            modifier = Modifier.onPreviewKeyEvent { ev ->
-                                if (isTv && ev.type == KeyEventType.KeyDown) {
-                                    when (ev.key) {
-                                        Key.DirectionUp -> {
-                                            platformsChipFocusRequester.safeRequestFocus()
-                                            true
-                                        }
-                                        Key.DirectionDown -> {
-                                            scrollAndFocusSection(
-                                                idxLiveTv,
-                                                liveTvFirstFocusRequester,
-                                                liveTvSeeAllFocusRequester,
-                                                directionIsDown = true
-                                            )
-                                        }
-                                        else -> false
-                                    }
-                                } else {
-                                    false
-                                }
-                            }
-                        ) {
-                            itemsIndexed(
-                                homePlatformItems.take(16),
-                                key = { idx, it -> "hpi_${idx}_${it.id}_${it.detailUrl}" }
-                            ) { idx, item ->
-                                val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
-                                FalconPosterCard(
-                                    contentItem = item,
-                                    isFavorite = isFav,
-                                    onClick = { onContentItemSelected(item) },
-                                    onToggleFavorite = { onToggleFavorite(item) },
-                                    compact = isTv,
-                                    modifier = Modifier
-                                        .width(if (isTv) 96.dp else 115.dp)
-                                        .stackedDeckScrollEffect(platformItemsRowState, idx)
-                                        .onFocusChanged { state ->
-                                            if (state.hasFocus) {
-                                                activeShelfItemFlow.value = item
-                                            }
-                                        }
-                                        .then(
-                                            if (idx == 0) {
-                                                Modifier
-                                                    .focusRequester(platformsPosterFocusRequester)
-                                                    .then(
-                                                        if (onMoveLeftToSideRail != null) {
-                                                            Modifier.onPreviewKeyEvent { ev ->
-                                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                                                    onMoveLeftToSideRail()
-                                                                } else {
-                                                                    false
-                                                                }
-                                                            }
-                                                        } else {
-                                                            Modifier
-                                                        }
-                                                    )
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(if (isTv) 2.dp else 10.dp))
-            }
-        }
-
         // 18. Başlıca TV Kanalları (Canlı TV ile aynı sırada öncelikle favori kanallar)
         item(key = "home_live_tv") {
             val orderedLiveChannels = remember(liveTvChannels, favoriteKeySet) {
@@ -2961,16 +2776,7 @@ fun HomeShowcaseFeed(
                     onSeeAll = onOpenLiveTvTab,
                     seeAllFocusRequester = liveTvSeeAllFocusRequester,
                     onMoveUp = {
-                        scrollAndFocusSection(
-                            idxPlatforms,
-                            if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                platformsPosterFocusRequester
-                            } else {
-                                platformsChipFocusRequester
-                            },
-                            platformsChipFocusRequester,
-                            directionIsDown = false
-                        )
+                        focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
                     },
                     onMoveDown = {
                         if (showcaseLiveChannels.isNotEmpty()) {
@@ -2999,16 +2805,7 @@ fun HomeShowcaseFeed(
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             if (isTv && ev.type == KeyEventType.KeyDown) {
                                 when (ev.key) {
-                                    Key.DirectionUp -> scrollAndFocusSection(
-                                        idxPlatforms,
-                                        if (!isHomePlatformLoading && homePlatformItems.isNotEmpty()) {
-                                            platformsPosterFocusRequester
-                                        } else {
-                                            platformsChipFocusRequester
-                                        },
-                                        platformsChipFocusRequester,
-                                        directionIsDown = false
-                                    )
+                                    Key.DirectionUp -> focusCategoryRow(orderedCategories.lastIndex, directionIsDown = false)
                                     Key.DirectionDown -> {
                                         if (hasActiveProviderSection) {
                                             scrollAndFocusSection(idxProvider, providerFirstFocusRequester, directionIsDown = true)

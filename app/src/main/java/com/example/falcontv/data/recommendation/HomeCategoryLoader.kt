@@ -72,6 +72,8 @@ class HomeCategoryLoader(
     ): HomeCategoryPageFetchResult {
         return if (category == HomeCategoryType.TOP_10_TR) {
             fetchTop10TrPage(existingIds)
+        } else if (category == HomeCategoryType.KIDS_ANIMATION_SERIES) {
+            fetchKidsAnimationSeriesPage(category, startPage, existingIds)
         } else if (category.isPersonalized) {
             fetchPersonalizedPage(category, startPage, existingIds)
         } else {
@@ -115,11 +117,6 @@ class HomeCategoryLoader(
                 withGenres.addAll(listOf(16, 10751))
                 requireAllGenres = true
                 withoutGenres.addAll(listOf(27, 53, 80, 10752))
-            }
-            HomeCategoryType.KIDS_ANIMATION_SERIES -> {
-                withGenres.addAll(listOf(16, 10762))
-                requireAllGenres = true
-                withoutGenres.addAll(listOf(80, 10768, 9648))
             }
             HomeCategoryType.FAMILY_ADVENTURE_MOVIES -> {
                 withGenres.addAll(listOf(10751, 12))
@@ -289,6 +286,138 @@ class HomeCategoryLoader(
             nextPageToLoad = currentPage,
             totalPages = effectiveTotalPages,
             hasMore = hasMore,
+            errorMessage = if (collected.isEmpty()) lastError else null
+        )
+    }
+
+    private suspend fun fetchKidsAnimationSeriesPage(
+        category: HomeCategoryType,
+        startPage: Int,
+        existingIds: Set<String>
+    ): HomeCategoryPageFetchResult = withContext(Dispatchers.IO) {
+        val (hiddenItems, dismissedItems) = readFilterListsIo()
+        val dismissedKeys = dismissedItems.mapNotNull { WatchProgressHelper.extractContentKey(it.detailUrl) }.toSet()
+        val seenIds = HashSet<String>().apply { addAll(existingIds) }
+
+        var currentPage = startPage
+        var effectiveTotalPages = HOME_CATEGORY_MAX_PAGES
+        val collected = mutableListOf<ContentItem>()
+        var lastError: String? = null
+        
+        while (collected.size < 12 && currentPage <= effectiveTotalPages && currentPage <= HOME_CATEGORY_MAX_PAGES) {
+            val localRes = networkSemaphore.withPermit {
+                tmdbClient.discoverTvShowsPage(
+                    genreIds = listOf(16, 10762),
+                    requireAllGenres = false,
+                    withoutGenres = listOf(80, 9648, 10768),
+                    withOriginCountry = "TR",
+                    page = currentPage,
+                    sortBy = "popularity.desc"
+                )
+            }.getOrNull()
+            
+            var globalRes = networkSemaphore.withPermit {
+                tmdbClient.discoverTvShowsPage(
+                    genreIds = listOf(16, 10762),
+                    requireAllGenres = true,
+                    withoutGenres = listOf(80, 9648, 10768),
+                    watchRegion = "TR",
+                    withWatchMonetizationTypes = "flatrate|free",
+                    voteCountGte = 20,
+                    page = currentPage,
+                    sortBy = "popularity.desc"
+                )
+            }.getOrNull()
+            
+            if (currentPage == 1 && (globalRes == null || globalRes.results.size < 8)) {
+                globalRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverTvShowsPage(
+                        genreIds = listOf(16, 10762),
+                        requireAllGenres = true,
+                        withoutGenres = listOf(80, 9648, 10768),
+                        watchRegion = "TR",
+                        withWatchMonetizationTypes = "flatrate|free",
+                        voteCountGte = null,
+                        page = currentPage,
+                        sortBy = "popularity.desc"
+                    )
+                }.getOrNull()
+            }
+
+            if (localRes == null && globalRes == null) {
+                if (currentPage == startPage) lastError = "Failed to load kids series"
+                break
+            }
+            
+            val maxPages = maxOf(localRes?.totalPages ?: 1, globalRes?.totalPages ?: 1)
+            effectiveTotalPages = minOf(maxPages, HOME_CATEGORY_MAX_PAGES)
+            
+            val trList = localRes?.results ?: emptyList()
+            val globalList = globalRes?.results ?: emptyList()
+
+            val asianCyrillicRegex = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}\\p{IsCyrillic}]")
+            val allCandidates = mutableListOf<com.example.falcontv.data.tmdb.TmdbTvShow>()
+            
+            fun processList(list: List<com.example.falcontv.data.tmdb.TmdbTvShow>, isLocal: Boolean) {
+                for (tv in list) {
+                    if (tv.name.isBlank() || tv.posterPath.isNullOrBlank()) continue
+                    if (!isLocal && asianCyrillicRegex.containsMatchIn(tv.name)) continue
+                    if (!isLocal && isTurkishTv(tv)) continue
+                    allCandidates.add(tv)
+                }
+            }
+            
+            processList(trList, true)
+            processList(globalList, false)
+
+            val (withOverview, noOverview) = allCandidates.partition { !it.overview.isNullOrBlank() }
+            val prioritizedCandidates = if (withOverview.size >= 10) withOverview else (withOverview + noOverview)
+
+            val deduplicated = mutableMapOf<String, com.example.falcontv.data.tmdb.TmdbTvShow>()
+            for (tv in prioritizedCandidates) {
+                val normTitle = tv.name.trim().lowercase(java.util.Locale("tr", "TR"))
+                val existing = deduplicated[normTitle]
+                if (existing == null) {
+                    deduplicated[normTitle] = tv
+                } else {
+                    val tvYear = tv.firstAirDate?.take(4)?.toIntOrNull() ?: 0
+                    val existingYear = existing.firstAirDate?.take(4)?.toIntOrNull() ?: 0
+                    if (tvYear > existingYear || (tvYear == existingYear && tv.voteAverage > existing.voteAverage)) {
+                        deduplicated[normTitle] = tv
+                    }
+                }
+            }
+
+            val finalLocal = deduplicated.values.filter { tv -> trList.any { it.id == tv.id } }
+            val finalGlobal = deduplicated.values.filter { tv -> globalList.any { it.id == tv.id } }
+            
+            val mergedCandidates = mutableListOf<com.example.falcontv.data.tmdb.TmdbTvShow>()
+            var l = 0
+            var g = 0
+            while (l < finalLocal.size || g < finalGlobal.size) {
+                if (l < finalLocal.size) mergedCandidates.add(finalLocal[l++])
+                if (g < finalGlobal.size) mergedCandidates.add(finalGlobal[g++])
+            }
+            
+            android.util.Log.d("KidsRow", "yerli=${finalLocal.size} globalTR=${finalGlobal.size} final=${mergedCandidates.size} ilk5=${mergedCandidates.take(5).joinToString { it.name }}")
+
+            for (tv in mergedCandidates) {
+                val item = tv.toHomeContentItem()
+                if (!seenIds.add(item.id)) continue
+                val contentKey = WatchProgressHelper.extractContentKey(item.detailUrl)
+                if (contentKey in dismissedKeys) continue
+                if (HiddenContentHelper.isHidden(item, hiddenItems)) continue
+                collected.add(item)
+            }
+            
+            currentPage++
+        }
+        
+        HomeCategoryPageFetchResult(
+            items = collected,
+            nextPageToLoad = currentPage,
+            totalPages = effectiveTotalPages,
+            hasMore = currentPage <= effectiveTotalPages && currentPage <= HOME_CATEGORY_MAX_PAGES,
             errorMessage = if (collected.isEmpty()) lastError else null
         )
     }

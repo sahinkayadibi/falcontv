@@ -194,6 +194,7 @@ class TmdbClient(private val apiKey: String) {
         networkIds: List<Int> = emptyList(),
         watchRegion: String? = null,
         withWatchMonetizationTypes: String? = null,
+        withOriginCountry: String? = null,
         withOriginalLanguage: String? = null,
         withoutOriginalLanguage: String? = null,
         firstAirDateGte: String? = null,
@@ -233,6 +234,9 @@ class TmdbClient(private val apiKey: String) {
             }
             if (!withWatchMonetizationTypes.isNullOrBlank()) {
                 append("&with_watch_monetization_types=${encodeQuery(withWatchMonetizationTypes)}")
+            }
+            if (!withOriginCountry.isNullOrBlank()) {
+                append("&with_origin_country=${encodeQuery(withOriginCountry)}")
             }
             if (validNetworks.isNotEmpty()) {
                 append("&with_networks=${validNetworks.joinToString("|")}")
@@ -287,6 +291,10 @@ class TmdbClient(private val apiKey: String) {
         watchProviderId: Int? = null,
         networkId: Int? = null,
         watchRegion: String = "TR",
+        forceWatchRegion: Boolean = false,
+        withWatchMonetizationTypes: String? = null,
+        withOriginCountry: String? = null,
+        voteCountGte: Int? = null,
         page: Int = 1,
         sortBy: String = "popularity.desc"
     ): Result<List<TmdbTvShow>> = discoverTvShowsPage(
@@ -296,7 +304,10 @@ class TmdbClient(private val apiKey: String) {
         withoutGenres = withoutGenres,
         watchProviderId = watchProviderId,
         networkId = networkId,
-        watchRegion = if (watchProviderId != null && watchProviderId > 0) watchRegion else null,
+        watchRegion = if (forceWatchRegion || (watchProviderId != null && watchProviderId > 0)) watchRegion else null,
+        withWatchMonetizationTypes = withWatchMonetizationTypes,
+        withOriginCountry = withOriginCountry,
+        voteCountGte = voteCountGte,
         page = page,
         sortBy = sortBy
     ).map { it.results }
@@ -429,9 +440,28 @@ class TmdbClient(private val apiKey: String) {
 
     suspend fun getPersonDetail(personId: Int): Result<TmdbPersonDetailResponse> = withContext(Dispatchers.IO) {
         if (personId <= 0) return@withContext Result.failure(Exception("Geçersiz oyuncu ID"))
-        fetchData<TmdbPersonDetailResponse>(
+        val primaryResult = fetchData<TmdbPersonDetailResponse>(
             "$baseUrl/person/$personId?api_key=$apiKey&language=$defaultLanguage&append_to_response=combined_credits"
         )
+        val primary = primaryResult.getOrNull() ?: return@withContext primaryResult
+        if (!primary.biography.isNullOrBlank()) {
+            return@withContext primaryResult
+        }
+        val englishFallback = fetchData<TmdbPersonDetailResponse>(
+            "$baseUrl/person/$personId?api_key=$apiKey&language=en-US"
+        ).getOrNull()
+        if (englishFallback != null && !englishFallback.biography.isNullOrBlank()) {
+            Result.success(
+                primary.copy(
+                    biography = englishFallback.biography,
+                    birthday = primary.birthday?.takeIf { it.isNotBlank() } ?: englishFallback.birthday,
+                    placeOfBirth = primary.placeOfBirth?.takeIf { it.isNotBlank() } ?: englishFallback.placeOfBirth,
+                    knownForDepartment = primary.knownForDepartment?.takeIf { it.isNotBlank() } ?: englishFallback.knownForDepartment
+                )
+            )
+        } else {
+            primaryResult
+        }
     }
 
     private inline fun <reified T> fetchData(url: String): Result<T> {

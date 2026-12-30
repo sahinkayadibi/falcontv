@@ -659,6 +659,8 @@ data class TmdbPersonDetailResponse(
     @SerializedName("birthday") val birthday: String?,
     @SerializedName("place_of_birth") val placeOfBirth: String?,
     @SerializedName("profile_path") val profilePath: String?,
+    @SerializedName("biography") val biography: String? = null,
+    @SerializedName("known_for_department") val knownForDepartment: String? = null,
     @SerializedName("combined_credits") val combinedCredits: TmdbPersonCombinedCreditsResponse?
 ) {
     val fullProfileUrl: String
