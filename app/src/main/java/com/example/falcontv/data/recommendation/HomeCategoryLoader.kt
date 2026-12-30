@@ -53,6 +53,8 @@ class HomeCategoryLoader(
     private val seedEnrichmentCache = ConcurrentHashMap<String, SeedEnrichment>()
     private val seedRecommendationsCache = ConcurrentHashMap<String, CachedSeedRecs>()
     private val relaxedVoteThresholdCategories = ConcurrentHashMap.newKeySet<HomeCategoryType>()
+    
+    private val asianCyrillicRegex = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}\\p{IsCyrillic}]")
 
     fun clearTransientRecommendationCache() {
         // Seed enrichments (genre/cast/language/season) rarely change; keep them bounded
@@ -76,6 +78,8 @@ class HomeCategoryLoader(
             fetchKidsAnimationSeriesPage(category, startPage, existingIds)
         } else if (category.isPersonalized) {
             fetchPersonalizedPage(category, startPage, existingIds)
+        } else if (category.isMixed) {
+            fetchMixedDiscoverPage(category, startPage, existingIds)
         } else {
             fetchStandardDiscoverPage(category, startPage, existingIds)
         }
@@ -117,29 +121,6 @@ class HomeCategoryLoader(
                 withGenres.addAll(listOf(16, 10751))
                 requireAllGenres = true
                 withoutGenres.addAll(listOf(27, 53, 80, 10752))
-            }
-            HomeCategoryType.FAMILY_ADVENTURE_MOVIES -> {
-                withGenres.addAll(listOf(10751, 12))
-                withoutGenres.addAll(listOf(16, 27))
-            }
-            HomeCategoryType.SCIFI_THRILLER_MOVIES -> {
-                withGenres.addAll(listOf(878))
-                withoutGenres.addAll(listOf(16, 10751))
-            }
-            HomeCategoryType.CRIME_MYSTERY_SERIES -> {
-                withGenres.addAll(listOf(80, 9648))
-                withoutGenres.addAll(listOf(16, 10762))
-            }
-            HomeCategoryType.COMEDY_MOVIES -> {
-                withGenres.addAll(listOf(35))
-                withoutGenres.addAll(listOf(16, 10751, 27))
-            }
-            HomeCategoryType.HORROR_MOVIES -> {
-                withGenres.addAll(listOf(27))
-                withoutGenres.addAll(listOf(16, 10751))
-            }
-            HomeCategoryType.DOCUMENTARY_MOVIES -> {
-                withGenres.addAll(listOf(99))
             }
             else -> {}
         }
@@ -289,6 +270,154 @@ class HomeCategoryLoader(
             errorMessage = if (collected.isEmpty()) lastError else null
         )
     }
+    
+    private suspend fun fetchMixedDiscoverPage(
+        category: HomeCategoryType,
+        startPage: Int,
+        existingIds: Set<String>
+    ): HomeCategoryPageFetchResult = withContext(Dispatchers.IO) {
+        if (startPage > HOME_CATEGORY_MAX_PAGES) {
+            return@withContext HomeCategoryPageFetchResult(emptyList(), startPage, HOME_CATEGORY_MAX_PAGES, false)
+        }
+        val (hiddenItems, dismissedItems) = readFilterListsIo()
+        val dismissedKeys = dismissedItems.mapNotNull { WatchProgressHelper.extractContentKey(it.detailUrl) }.toSet()
+        val seenIds = HashSet<String>().apply { addAll(existingIds) }
+        
+        var currentPage = startPage
+        var effectiveTotalPages = HOME_CATEGORY_MAX_PAGES
+        val collected = mutableListOf<ContentItem>()
+        var lastError: String? = null
+        val targetMinItems = 12
+        
+        val today = if (category.isNewRelease) HomeCategoryDateHelper.todayIso() else null
+        val fromDate = if (category.isNewRelease) HomeCategoryDateHelper.monthsAgoIso(category.newReleaseWindowMonths) else null
+        
+        val isPopTR = category == HomeCategoryType.POPULAR_TR_ALL
+        val isPopForeign = category == HomeCategoryType.POPULAR_FOREIGN_ALL
+        val isHighRated = category == HomeCategoryType.HIGH_RATED_8_PLUS
+        
+        while (collected.size < targetMinItems && currentPage <= effectiveTotalPages && currentPage <= HOME_CATEGORY_MAX_PAGES) {
+            var mRawResults: List<com.example.falcontv.data.tmdb.TmdbMovie> = emptyList()
+            var tRawResults: List<com.example.falcontv.data.tmdb.TmdbTvShow> = emptyList()
+            
+            if (isPopTR) {
+                val mRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverMoviesPage(withOriginCountry = "TR", voteCountGte = 10, page = currentPage, sortBy = "popularity.desc")
+                }.getOrNull()
+                val tRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverTvShowsPage(withOriginCountry = "TR", voteCountGte = 10, page = currentPage, sortBy = "popularity.desc")
+                }.getOrNull()
+                if (mRes != null) mRawResults = mRes.results
+                if (tRes != null) tRawResults = tRes.results
+                effectiveTotalPages = minOf((mRes?.totalPages ?: 1).coerceAtLeast(tRes?.totalPages ?: 1), HOME_CATEGORY_MAX_PAGES)
+                
+            } else if (isHighRated) {
+                val mRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverMoviesPage(voteAverageGte = 8.0, voteCountGte = 500, page = currentPage, sortBy = "vote_average.desc")
+                }.getOrNull()
+                val tRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverTvShowsPage(voteAverageGte = 8.0, voteCountGte = 300, page = currentPage, sortBy = "vote_average.desc")
+                }.getOrNull()
+                if (mRes != null) mRawResults = mRes.results
+                if (tRes != null) tRawResults = tRes.results
+                effectiveTotalPages = minOf((mRes?.totalPages ?: 1).coerceAtLeast(tRes?.totalPages ?: 1), HOME_CATEGORY_MAX_PAGES)
+                
+            } else if (isPopForeign) {
+                var mRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverMoviesPage(watchRegion = "TR", withWatchMonetizationTypes = "flatrate|free", voteCountGte = 50, page = currentPage, sortBy = "popularity.desc")
+                }.getOrNull()
+                var tRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverTvShowsPage(watchRegion = "TR", withWatchMonetizationTypes = "flatrate|free", voteCountGte = 30, page = currentPage, sortBy = "popularity.desc")
+                }.getOrNull()
+                
+                if (currentPage == 1 && ((mRes?.results?.size ?: 0) + (tRes?.results?.size ?: 0) < 12)) {
+                    mRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverMoviesPage(watchRegion = "TR", voteCountGte = null, page = currentPage, sortBy = "popularity.desc")
+                    }.getOrNull()
+                    tRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverTvShowsPage(watchRegion = "TR", voteCountGte = null, page = currentPage, sortBy = "popularity.desc")
+                    }.getOrNull()
+                }
+                if (mRes != null) mRawResults = mRes.results
+                if (tRes != null) tRawResults = tRes.results
+                effectiveTotalPages = minOf((mRes?.totalPages ?: 1).coerceAtLeast(tRes?.totalPages ?: 1), HOME_CATEGORY_MAX_PAGES)
+                
+            } else if (category.isNewRelease) {
+                var mRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverMoviesPage(primaryReleaseDateGte = fromDate, primaryReleaseDateLte = today, voteCountGte = 2, page = currentPage, sortBy = "popularity.desc")
+                }.getOrNull()
+                var tRes = networkSemaphore.withPermit {
+                    tmdbClient.discoverTvShowsPage(firstAirDateGte = fromDate, firstAirDateLte = today, voteCountGte = 2, page = currentPage, sortBy = "popularity.desc")
+                }.getOrNull()
+                
+                if (currentPage == 1 && ((mRes?.results?.size ?: 0) + (tRes?.results?.size ?: 0) < 10)) {
+                    val extendedFrom = HomeCategoryDateHelper.monthsAgoIso(6)
+                    mRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverMoviesPage(primaryReleaseDateGte = extendedFrom, primaryReleaseDateLte = today, voteCountGte = 2, page = currentPage, sortBy = "popularity.desc")
+                    }.getOrNull()
+                    tRes = networkSemaphore.withPermit {
+                        tmdbClient.discoverTvShowsPage(firstAirDateGte = extendedFrom, firstAirDateLte = today, voteCountGte = 2, page = currentPage, sortBy = "popularity.desc")
+                    }.getOrNull()
+                }
+                if (mRes != null) mRawResults = mRes.results
+                if (tRes != null) tRawResults = tRes.results
+                effectiveTotalPages = minOf((mRes?.totalPages ?: 1).coerceAtLeast(tRes?.totalPages ?: 1), HOME_CATEGORY_MAX_PAGES)
+            }
+            
+            // Clean up pop foreign TR content + cyrillic/asian without overview
+            if (isPopForeign) {
+                mRawResults = mRawResults.filter { m ->
+                    m.originalLanguage != "tr" && m.originCountry?.contains("TR") != true &&
+                    !(asianCyrillicRegex.containsMatchIn(m.title) && m.overview.isNullOrBlank())
+                }
+                tRawResults = tRawResults.filter { t ->
+                    t.originalLanguage != "tr" && t.originCountry?.contains("TR") != true &&
+                    !(asianCyrillicRegex.containsMatchIn(t.name) && t.overview.isNullOrBlank())
+                }
+                
+                // Sort with confirmed local dubs first if provider logic allows it (not doing it strictly here as we don't have direct provider access, but can be added if needed)
+            }
+            
+            // Mix them 1 by 1
+            val maxLen = maxOf(mRawResults.size, tRawResults.size)
+            for (i in 0 until maxLen) {
+                if (i < mRawResults.size) {
+                    val m = mRawResults[i]
+                    if (m.title.isNotBlank() && !m.posterPath.isNullOrBlank()) {
+                        val item = m.toHomeContentItem()
+                        if (seenIds.add(item.id) && WatchProgressHelper.extractContentKey(item.detailUrl) !in dismissedKeys && !HiddenContentHelper.isHidden(item, hiddenItems)) {
+                            collected.add(item)
+                        }
+                    }
+                }
+                if (i < tRawResults.size) {
+                    val t = tRawResults[i]
+                    if (t.name.isNotBlank() && !t.posterPath.isNullOrBlank()) {
+                        val item = t.toHomeContentItem()
+                        if (seenIds.add(item.id) && WatchProgressHelper.extractContentKey(item.detailUrl) !in dismissedKeys && !HiddenContentHelper.isHidden(item, hiddenItems)) {
+                            collected.add(item)
+                        }
+                    }
+                }
+            }
+            
+            currentPage++
+        }
+        
+        val hasMore = currentPage <= effectiveTotalPages && currentPage <= HOME_CATEGORY_MAX_PAGES && collected.isNotEmpty()
+        
+        if (isPopForeign) {
+            android.util.Log.d("ForeignRow", "film=\${mRawResults?.size ?: 0} dizi=\${tRawResults?.size ?: 0} final=\${collected.size} ilk5=\${collected.take(5).joinToString { it.title }}")
+        }
+
+        HomeCategoryPageFetchResult(
+            items = collected,
+            nextPageToLoad = currentPage,
+            totalPages = effectiveTotalPages,
+            hasMore = hasMore,
+            errorMessage = if (collected.isEmpty()) lastError else null
+        )
+    }
 
     private suspend fun fetchKidsAnimationSeriesPage(
         category: HomeCategoryType,
@@ -355,7 +484,6 @@ class HomeCategoryLoader(
             val trList = localRes?.results ?: emptyList()
             val globalList = globalRes?.results ?: emptyList()
 
-            val asianCyrillicRegex = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}\\p{IsCyrillic}]")
             val allCandidates = mutableListOf<com.example.falcontv.data.tmdb.TmdbTvShow>()
             
             fun processList(list: List<com.example.falcontv.data.tmdb.TmdbTvShow>, isLocal: Boolean) {

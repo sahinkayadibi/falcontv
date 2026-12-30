@@ -15,7 +15,8 @@ const val HOME_FOREIGN_MAX_BACKFILL_PAGES = 3
 enum class HomeCategoryType(
     val id: String,
     val title: String,
-    val isSeries: Boolean,
+    val isSeries: Boolean = false,
+    val isMixed: Boolean = false,
     val isPersonalized: Boolean = false,
     val isDomestic: Boolean = false,
     val isForeign: Boolean = false,
@@ -32,15 +33,13 @@ enum class HomeCategoryType(
         isPlatformPopular = true,
         minVoteCount = 3
     ),
-    KIDS_ANIMATION_MOVIES(
-        id = "kids_animation_movies",
-        title = "Çocuklar İçin Animasyon Filmleri",
-        isSeries = false
-    ),
-    KIDS_ANIMATION_SERIES(
-        id = "kids_animation_series",
-        title = "Çizgi Filmler & Çocuk Dizileri",
-        isSeries = true
+    NEW_RELEASES(
+        id = "new_releases",
+        title = "Yeni Eklenenler",
+        isMixed = true,
+        isNewRelease = true,
+        minVoteCount = 2,
+        newReleaseWindowMonths = 3 // ~90 days
     ),
     FOR_YOU_SERIES(
         id = "for_you_series",
@@ -54,83 +53,35 @@ enum class HomeCategoryType(
         isSeries = false,
         isPersonalized = true
     ),
-    POPULAR_TR_SERIES(
-        id = "popular_tr_series",
-        title = "Popüler Yerli Diziler",
-        isSeries = true,
-        isDomestic = true,
-        minVoteCount = 5
-    ),
-    NEW_TR_SERIES(
-        id = "new_tr_series",
-        title = "Yeni Yerli Diziler",
-        isSeries = true,
-        isDomestic = true,
-        isNewRelease = true,
-        minVoteCount = 2,
-        newReleaseWindowMonths = 10
-    ),
-    POPULAR_TR_MOVIES(
-        id = "popular_tr_movies",
-        title = "Popüler Yerli Filmler",
-        isSeries = false,
+    POPULAR_TR_ALL(
+        id = "popular_tr_all",
+        title = "Popüler Yerli Yapımlar",
+        isMixed = true,
         isDomestic = true,
         minVoteCount = 10
     ),
-    POPULAR_FOREIGN_SERIES(
-        id = "popular_foreign_series",
-        title = "Popüler Yabancı Diziler",
-        isSeries = true,
+    POPULAR_FOREIGN_ALL(
+        id = "popular_foreign_all",
+        title = "Popüler Yabancı Yapımlar",
+        isMixed = true,
         isForeign = true,
-        minVoteCount = 50
+        minVoteCount = 50 // Will be overridden or used as base
     ),
-    NEW_FOREIGN_SERIES(
-        id = "new_foreign_series",
-        title = "Yeni Yabancı Diziler",
-        isSeries = true,
-        isForeign = true,
-        isNewRelease = true,
-        minVoteCount = 15,
-        newReleaseWindowMonths = 9
+    HIGH_RATED_8_PLUS(
+        id = "high_rated_8_plus",
+        title = "IMDb 8.0+ Seçkisi",
+        isMixed = true,
+        minVoteCount = 500 // Will be overridden internally for tv/movie
     ),
-    NEW_FOREIGN_MOVIES(
-        id = "new_foreign_movies",
-        title = "Yeni Yabancı Filmler",
-        isSeries = false,
-        isForeign = true,
-        isNewRelease = true,
-        minVoteCount = 25,
-        newReleaseWindowMonths = 9
-    ),
-    FAMILY_ADVENTURE_MOVIES(
-        id = "family_adventure_movies",
-        title = "Aile & Macera Filmleri",
+    KIDS_ANIMATION_MOVIES(
+        id = "kids_animation_movies",
+        title = "Çocuklar İçin Animasyon Filmleri",
         isSeries = false
     ),
-    SCIFI_THRILLER_MOVIES(
-        id = "scifi_thriller_movies",
-        title = "Bilim-Kurgu & Gerilim",
-        isSeries = false
-    ),
-    CRIME_MYSTERY_SERIES(
-        id = "crime_mystery_series",
-        title = "Suç, Polisiye & Gizem Dizileri",
+    KIDS_ANIMATION_SERIES(
+        id = "kids_animation_series",
+        title = "Çizgi Filmler & Çocuk Dizileri",
         isSeries = true
-    ),
-    COMEDY_MOVIES(
-        id = "comedy_movies",
-        title = "Komedi Filmleri",
-        isSeries = false
-    ),
-    HORROR_MOVIES(
-        id = "horror_movies",
-        title = "Korku Filmleri",
-        isSeries = false
-    ),
-    DOCUMENTARY_MOVIES(
-        id = "documentary_movies",
-        title = "Belgeseller",
-        isSeries = false
     );
 
     companion object {

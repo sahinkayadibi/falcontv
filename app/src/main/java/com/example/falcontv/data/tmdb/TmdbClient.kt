@@ -122,6 +122,7 @@ class TmdbClient(private val apiKey: String) {
         withWatchMonetizationTypes: String? = null,
         withOriginalLanguage: String? = null,
         withoutOriginalLanguage: String? = null,
+        withOriginCountry: String? = null,
         primaryReleaseDateGte: String? = null,
         primaryReleaseDateLte: String? = null,
         withCast: List<Int> = emptyList(),
@@ -157,6 +158,9 @@ class TmdbClient(private val apiKey: String) {
             }
             if (!withWatchMonetizationTypes.isNullOrBlank()) {
                 append("&with_watch_monetization_types=${encodeQuery(withWatchMonetizationTypes)}")
+            }
+            if (!withOriginCountry.isNullOrBlank()) {
+                append("&with_origin_country=${encodeQuery(withOriginCountry)}")
             }
             if (!withOriginalLanguage.isNullOrBlank()) {
                 append("&with_original_language=${encodeQuery(withOriginalLanguage)}")

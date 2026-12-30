@@ -1812,8 +1812,8 @@ fun HomeShowcaseFeed(
             cat != HomeCategoryType.TOP_10_TR &&
                 homeCategoryRows.containsKey(cat) &&
                 when (activeHomeFilter) {
-                    "Filmler", "Film" -> !cat.isSeries
-                    "Diziler", "Dizi" -> cat.isSeries
+                    "Filmler", "Film" -> cat.isMixed || !cat.isSeries
+                    "Diziler", "Dizi" -> cat.isMixed || cat.isSeries
                     else -> true
                 }
         }
@@ -2673,6 +2673,8 @@ fun HomeShowcaseFeed(
                                                 onToggleFavorite = { onToggleFavorite(item) },
                                                 onDismiss = { onDismissHomeItem(item) },
                                                 compact = isTv,
+                                                badgeText = if (category == HomeCategoryType.NEW_RELEASES) "YENİ" else null,
+                                                isGoldenBadge = category == HomeCategoryType.HIGH_RATED_8_PLUS,
                                                 modifier = Modifier
                                                     .width(if (isTv) 96.dp else 115.dp)
                                                     .stackedDeckScrollEffect(rowListState, idx)

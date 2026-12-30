@@ -4242,6 +4242,87 @@ fun VideoPlayerScreen(
             }
         }
 
+        // --- PAUSE FULL-SCREEN DARK SCRIM ---
+        val showPauseScrim = !isPlaying && pausedContentInfo != null && !isXRayPanelOpen && areControlsVisible
+        val pauseScrimAlpha by animateFloatAsState(
+            targetValue = if (showPauseScrim) 1f else 0f,
+            animationSpec = tween(durationMillis = 260, easing = LinearEasing),
+            label = "PauseScrimAlpha"
+        )
+        if (pauseScrimAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = pauseScrimAlpha }
+            ) {
+                // Background Poster Texture
+                val scrimUrl = pausedContentInfo?.posterUrl ?: ""
+                if (scrimUrl.isNotBlank()) {
+                    coil.compose.AsyncImage(
+                        model = scrimUrl,
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(0.12f)
+                    )
+                }
+
+                // Deep Navy Horizontal Gradient Scrim
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF050814).copy(alpha = 0.86f),
+                                    Color(0xFF070C1C).copy(alpha = 0.76f),
+                                    Color(0xFF0A0F24).copy(alpha = 0.68f)
+                                )
+                            )
+                        )
+                )
+
+                // Top / Bottom Vignette for readability
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                0.0f to Color(0xFF050814).copy(alpha = 0.40f),
+                                0.16f to Color.Transparent,
+                                0.80f to Color.Transparent,
+                                1.0f to Color(0xFF050814).copy(alpha = 0.40f)
+                            )
+                        )
+                )
+
+                // Ambient glow Top-Left
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                0.0f to Color(0xFF8B5CF6).copy(alpha = 0.10f),
+                                0.4f to Color.Transparent
+                            )
+                        )
+                )
+                // Ambient glow Bottom-Right
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                0.0f to Color.Transparent,
+                                0.6f to Color.Transparent,
+                                1.0f to Color(0xFF06B6D4).copy(alpha = 0.07f)
+                            )
+                        )
+                )
+            }
+        }
+
         // Mobile Double-Tap Left/Right Edge Seek Visual Feedback (non-interactive overlay)
         if (!isTv && !isLiveTv) {
             AnimatedVisibility(
@@ -4657,17 +4738,10 @@ fun VideoPlayerScreen(
                         errorMessage == null &&
                         activeModal == PlayerSettingsModal.NONE &&
                         !isFillLoadingVisible
-                    val pausedSideOffset = if (showPausedSideCard && (isLandscape || isTv)) {
-                        val cardW = if (isTv) 304.dp else 264.dp
-                        (cardW / 2) + 10.dp
-                    } else {
-                        0.dp
-                    }
                     val showEpisodeTransport = isSeries || hasPreviousEpisode || hasNextEpisode
                     Row(
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .offset(x = pausedSideOffset),
+                            .align(Alignment.Center),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(
                             if (showEpisodeTransport) {
@@ -5339,6 +5413,13 @@ fun VideoPlayerScreen(
             isLandscape -> (screenHeightDp * 0.44f).coerceIn(148.dp, 260.dp)
             else -> (screenHeightDp * 0.38f).coerceIn(200.dp, 320.dp)
         }.coerceAtMost(pausedCardAvailableHeight)
+
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+        val transportGroupHalfWidth = 140.dp
+        val safeCardWidth = (screenWidthDp / 2f) - transportGroupHalfWidth - 14.dp - 16.dp
+        val defaultCardWidth = if (isTv) 344.dp else 304.dp
+        val finalCardWidth = androidx.compose.ui.unit.min(defaultCardWidth, safeCardWidth).coerceAtLeast(200.dp)
+
         AnimatedVisibility(
             visible = showPausedContentOverlay,
             enter = fadeIn() + slideInHorizontally(initialOffsetX = { -it / 3 }),
@@ -5354,7 +5435,7 @@ fun VideoPlayerScreen(
                         top = pausedCardTopClearance,
                         bottom = pausedCardBottomClearance
                     )
-                    .width(if (isTv) 344.dp else 304.dp)
+                    .width(finalCardWidth)
                     .wrapContentHeight()
             } else {
                 Modifier
@@ -8916,19 +8997,19 @@ private fun PausedContentSideCard(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF0A0E1A).copy(alpha = 0.62f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF0B1022).copy(alpha = 0.42f),
+        border = BorderStroke(0.85.dp, Color.White.copy(alpha = 0.10f))
     ) {
         Box {
             if (info.posterUrl.isNotBlank()) {
-                AsyncImage(
+                coil.compose.AsyncImage(
                     model = info.posterUrl,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier
                         .matchParentSize()
-                        .alpha(0.20f)
+                        .alpha(0.12f)
                 )
             }
             Column(

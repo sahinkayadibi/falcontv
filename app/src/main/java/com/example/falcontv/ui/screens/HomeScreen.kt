@@ -1484,6 +1484,18 @@ fun HomeScreen(
                                     else "${item.title.lowercase().trim()}_${item.year}"
                                 }
 
+                                // 1. TOP_10_TR gets first priority
+                                val top10Cat = HomeCategoryType.TOP_10_TR
+                                visibleHomeCategoryRows[top10Cat]?.let { rowState ->
+                                    val filteredItems = rowState.items.filter { item ->
+                                        seenIds.add(homeDedupKey(item))
+                                    }.take(10) // Limit to 10 just in case
+                                    if (filteredItems.isNotEmpty() || rowState.isLoadingInitial || rowState.errorMessage != null) {
+                                        result[top10Cat] = rowState.copy(items = filteredItems)
+                                    }
+                                }
+
+                                // 2. Kids categories get second priority
                                 val priorityCats = listOf(HomeCategoryType.KIDS_ANIMATION_MOVIES, HomeCategoryType.KIDS_ANIMATION_SERIES)
                                 priorityCats.forEach { cat ->
                                     visibleHomeCategoryRows[cat]?.let { rowState ->
@@ -1496,8 +1508,9 @@ fun HomeScreen(
                                     }
                                 }
                                 
+                                // 3. The rest in order
                                 HomeCategoryType.ORDERED_LIST.forEach { cat ->
-                                    if (cat !in priorityCats) {
+                                    if (cat != top10Cat && cat !in priorityCats) {
                                         visibleHomeCategoryRows[cat]?.let { rowState ->
                                             val filteredItems = rowState.items.filter { item ->
                                                 seenIds.add(homeDedupKey(item))
@@ -2365,7 +2378,9 @@ fun FalconPosterCard(
     onToggleFavorite: () -> Unit,
     onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    badgeText: String? = null,
+    isGoldenBadge: Boolean = false
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
@@ -2446,9 +2461,24 @@ fun FalconPosterCard(
                 PosterRatingBadge(
                     rating = contentItem.rating,
                     compact = compact,
+                    isGolden = isGoldenBadge,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(overlayPad)
+                )
+            }
+            
+            if (badgeText != null) {
+                Text(
+                    text = badgeText,
+                    color = Color.White,
+                    fontSize = if (compact) 9.sp else 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(overlayPad)
+                        .background(Color(0xFF0D9488), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
                 )
             }
 
@@ -2497,7 +2527,8 @@ fun FalconPosterCard(
 fun PosterRatingBadge(
     rating: String,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    isGolden: Boolean = false
 ) {
     if (rating.isBlank()) return
     val textSize = if (compact) 10.sp else 11.sp
@@ -2505,8 +2536,8 @@ fun PosterRatingBadge(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF050814).copy(alpha = 0.72f))
-            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(6.dp))
+            .background(if (isGolden) Color(0xFFFBBF24).copy(alpha = 0.2f) else Color(0xFF050814).copy(alpha = 0.72f))
+            .border(1.dp, if (isGolden) Color(0xFFFBBF24).copy(alpha = 0.6f) else Color.White.copy(alpha = 0.1f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

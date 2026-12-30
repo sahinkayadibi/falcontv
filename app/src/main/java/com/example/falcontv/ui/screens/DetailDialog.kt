@@ -2573,8 +2573,10 @@ fun ContentDetailScreen(
             if (activeTab == "Detaylar" || (isSeries && activeTab == "Bölümler")) {
                 item(key = "production_details_section") {
                     val detailRows = remember(detail) {
+                        val tableStatus = if (detail.status.equals("Devam Ediyor", ignoreCase = true) || 
+                            detail.status.equals("Returning Series", ignoreCase = true)) "Sürüyor" else detail.status
                         listOf(
-                            "Yayın Durumu" to detail.status,
+                            "Yayın Durumu" to tableStatus,
                             "Yayın Yılı" to detail.year,
                             "Süre" to detail.duration,
                             "Yönetmen" to detail.director,
@@ -3879,26 +3881,6 @@ private fun buildDetailTechnicalBadges(
         textColor = Color(0xFFEDE9FE)
     )
 
-    // Dil / Altyazı rozetleri (TR Dublaj / TR Altyazı)
-    val isTurkishOrigin = detail.country.contains("türkiye", ignoreCase = true) ||
-        detail.country.contains("turkey", ignoreCase = true)
-    val mentionsDual = combinedText.contains("çift dil") ||
-        combinedText.contains("cift dil") ||
-        combinedText.contains("dual")
-    val mentionsDub = mentionsDual ||
-        combinedText.contains("dublaj") ||
-        combinedText.contains("tr dub")
-    val mentionsSub = mentionsDual ||
-        combinedText.contains("altyaz") ||
-        combinedText.contains("alt yaz")
-
-    if (mentionsDub || isTurkishOrigin) {
-        badges += DetailTechBadge(label = "TR Dublaj")
-    }
-    if (mentionsSub || (!mentionsDub && !isTurkishOrigin)) {
-        badges += DetailTechBadge(label = "TR Altyazı")
-    }
-
     return badges
 }
 
@@ -4079,13 +4061,16 @@ private fun DetailQualityAndRatingsRow(
         }
 
         if (statusText.isNotBlank()) {
+            val displayStatus = statusText.trim().uppercase().let { s ->
+                if (s == "DEVAM EDİYOR" || s == "RETURNING SERIES") "SÜRÜYOR" else s
+            }
             Surface(
                 color = Color(0xFF10B981).copy(alpha = 0.15f),
                 shape = RoundedCornerShape(6.dp),
                 border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.55f))
             ) {
                 Text(
-                    text = statusText.trim().uppercase(),
+                    text = displayStatus,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 10.sp,
                     color = Color(0xFF34D399),
