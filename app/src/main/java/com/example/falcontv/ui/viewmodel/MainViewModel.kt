@@ -1502,6 +1502,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetSubtitleStyle() =
         updatePlaybackSettings { it.resetSubtitleStyle() }
 
+    fun updateAppSettings(transform: (AppSettings) -> AppSettings) {
+        val updated = transform(_appSettings.value)
+        repository.saveAppSettings(updated)
+        _appSettings.value = updated
+    }
+
     fun showAppSettingsDialog(focusSection: String?) {
         _appSettingsSection.value = focusSection
     }
@@ -1526,6 +1532,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPlayIntroSound(enabled: Boolean) {
         val updated = _appSettings.value.copy(playIntroSound = enabled)
+        repository.saveAppSettings(updated)
+        _appSettings.value = updated
+    }
+
+    fun toggleHomeCategoryVisibility(categoryId: String, isVisible: Boolean) {
+        val currentHidden = _appSettings.value.hiddenHomeCategoryIds
+        val newHidden = if (isVisible) currentHidden - categoryId else currentHidden + categoryId
+        val updated = _appSettings.value.copy(hiddenHomeCategoryIds = newHidden)
         repository.saveAppSettings(updated)
         _appSettings.value = updated
     }

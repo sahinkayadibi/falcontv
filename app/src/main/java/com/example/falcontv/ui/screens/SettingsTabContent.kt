@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.HorizontalDivider
@@ -101,6 +104,7 @@ import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AppSettings
 import com.example.falcontv.data.model.AppThemeMode
 import com.example.falcontv.data.model.AudioLanguagePreference
+import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.PlaybackSettings
@@ -130,6 +134,10 @@ private data class SettingsRowModel(
     val isBooleanToggle: Boolean = false,
     val booleanValue: Boolean = false,
     val onBooleanToggle: ((Boolean) -> Unit)? = null,
+    val isInlineChoice: Boolean = false,
+    val inlineChoices: List<String> = emptyList(),
+    val inlineSelectedIndex: Int = 0,
+    val onInlineChoiceSelected: ((Int) -> Unit)? = null,
     val onClick: () -> Unit
 )
 
@@ -173,6 +181,13 @@ fun SettingsTabContent(
     onToggleIntroSound: (Boolean) -> Unit,
     onToggleAutoPlayNext: (Boolean) -> Unit,
     onToggleSkipIntrosCredits: (Boolean) -> Unit,
+    onSetVideoQuality: (VideoQualityPreference) -> Unit,
+    onSetAudioLanguage: (AudioLanguagePreference) -> Unit,
+    onSetSourceSelectionMode: (SourceSelectionMode) -> Unit,
+    onSetAppLanguage: (AppLanguage) -> Unit,
+    onSetAppThemeMode: (AppThemeMode) -> Unit,
+    onSetAppOrientationMode: (AppOrientationMode) -> Unit,
+    onToggleHomeCategoryVisibility: (String, Boolean) -> Unit,
     isAnyModalOpen: Boolean = false,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
     onItemFocused: (FocusRequester) -> Unit = {},
@@ -277,7 +292,14 @@ fun SettingsTabContent(
                 } else {
                     "Son bağlantı"
                 },
-                onClick = { onOpenPlaybackSettings("source") }
+                isInlineChoice = true,
+                inlineChoices = listOf(strings.automatic, "Son bağlantı"),
+                inlineSelectedIndex = if (playbackSettings.sourceSelectionMode == SourceSelectionMode.AUTOMATIC) 0 else 1,
+                onInlineChoiceSelected = { index ->
+                    val mode = if (index == 0) SourceSelectionMode.AUTOMATIC else SourceSelectionMode.LAST_CONNECTION
+                    onSetSourceSelectionMode(mode)
+                },
+                onClick = {}
             ),
             SettingsRowModel(
                 id = "playback_next",
@@ -302,14 +324,29 @@ fun SettingsTabContent(
             SettingsRowModel(
                 id = "playback_video",
                 icon = Icons.Default.HighQuality,
-                title = strings.video,
+                title = "Video Kalitesi",
                 subtitle = "Varsayılan video çözünürlüğü tercihi",
                 badgeText = when (playbackSettings.videoQuality) {
                     VideoQualityPreference.AUTO -> strings.automatic
-                    VideoQualityPreference.HIGHEST -> "Yüksek"
-                    VideoQualityPreference.LOW -> strings.lowQuality
+                    VideoQualityPreference.HIGHEST -> "En Yüksek"
+                    VideoQualityPreference.LOW -> "Düşük"
                 },
-                onClick = { onOpenPlaybackSettings("video") }
+                isInlineChoice = true,
+                inlineChoices = listOf(strings.automatic, "En Yüksek", "Düşük"),
+                inlineSelectedIndex = when (playbackSettings.videoQuality) {
+                    VideoQualityPreference.AUTO -> 0
+                    VideoQualityPreference.HIGHEST -> 1
+                    VideoQualityPreference.LOW -> 2
+                },
+                onInlineChoiceSelected = { index ->
+                    val quality = when (index) {
+                        1 -> VideoQualityPreference.HIGHEST
+                        2 -> VideoQualityPreference.LOW
+                        else -> VideoQualityPreference.AUTO
+                    }
+                    onSetVideoQuality(quality)
+                },
+                onClick = {}
             ),
             SettingsRowModel(
                 id = "playback_audio",
@@ -321,27 +358,26 @@ fun SettingsTabContent(
                 } else {
                     strings.original
                 },
-                onClick = { onOpenPlaybackSettings("audio") }
+                isInlineChoice = true,
+                inlineChoices = listOf(strings.turkish, strings.original),
+                inlineSelectedIndex = if (playbackSettings.preferredAudioLanguage == AudioLanguagePreference.TURKISH) 0 else 1,
+                onInlineChoiceSelected = { index ->
+                    val lang = if (index == 0) AudioLanguagePreference.TURKISH else AudioLanguagePreference.ORIGINAL
+                    onSetAudioLanguage(lang)
+                },
+                onClick = {}
             ),
             SettingsRowModel(
                 id = "playback_subtitle",
                 icon = Icons.Default.Subtitles,
                 title = strings.subtitle,
-                subtitle = "Varsayılan altyazı dili",
+                subtitle = "Altyazı tercihleri, boyutu, rengi ve arka planı",
                 badgeText = if (playbackSettings.preferredSubtitleLanguage == SubtitleLanguagePreference.TURKISH) {
                     strings.turkish
                 } else {
                     strings.original
                 },
                 onClick = { onOpenPlaybackSettings("subtitle") }
-            ),
-            SettingsRowModel(
-                id = "playback_ext_sub",
-                icon = Icons.Default.ClosedCaption,
-                title = strings.externalSubtitle,
-                subtitle = "Harici altyazı boyutu, rengi ve arka planı",
-                badgeText = "%${(playbackSettings.subtitleTextSizeScale * 100f).roundToInt()} • ${SubtitleStyleDefaults.colorNameTr(playbackSettings.subtitleTextColorHex)}",
-                onClick = { onOpenPlaybackSettings("external_subtitle") }
             )
         )
 
@@ -390,40 +426,64 @@ fun SettingsTabContent(
             )
         )
 
-        val myListRows = listOf(
-            SettingsRowModel(
-                id = "mylist_saved",
-                icon = Icons.Default.BookmarkBorder,
-                title = strings.savedItems,
-                subtitle = "Daha sonra izlemek için kaydettiğiniz içerikler",
-                badgeText = "$savedCount",
-                onClick = { onOpenMyListSection(MyListSection.SAVED) }
-            ),
-            SettingsRowModel(
-                id = "mylist_favorites",
-                icon = Icons.Default.FavoriteBorder,
-                title = strings.favorites,
-                subtitle = "Beğendiğiniz film, dizi ve canlı TV kanalları",
-                badgeText = "$favoritesCount",
-                onClick = { onOpenMyListSection(MyListSection.FAVORITES) }
-            ),
-            SettingsRowModel(
-                id = "mylist_downloads",
-                icon = Icons.Default.FileDownload,
-                title = strings.downloads,
-                subtitle = "Cihaza kaydedilmiş çevrimdışı içerikler",
-                badgeText = "$downloadsCount",
-                onClick = { onOpenMyListSection(MyListSection.DOWNLOADS) }
-            ),
-            SettingsRowModel(
-                id = "mylist_hidden",
-                icon = Icons.Default.VisibilityOff,
-                title = strings.hiddenItems,
-                subtitle = "Gizlediğiniz içerikleri görüntüleyin veya tekrar görünür yapın",
-                badgeText = "$hiddenCount",
-                onClick = { onOpenMyListSection(MyListSection.HIDDEN) }
+        val myListRows = buildList {
+            add(
+                SettingsRowModel(
+                    id = "mylist_saved",
+                    icon = Icons.Default.BookmarkBorder,
+                    title = strings.savedItems,
+                    subtitle = "Daha sonra izlemek için kaydettiğiniz içerikler",
+                    badgeText = "$savedCount",
+                    onClick = { onOpenMyListSection(MyListSection.SAVED) }
+                )
             )
-        )
+            add(
+                SettingsRowModel(
+                    id = "mylist_favorites",
+                    icon = Icons.Default.FavoriteBorder,
+                    title = strings.favorites,
+                    subtitle = "Beğendiğiniz film, dizi ve canlı TV kanalları",
+                    badgeText = "$favoritesCount",
+                    onClick = { onOpenMyListSection(MyListSection.FAVORITES) }
+                )
+            )
+            add(
+                SettingsRowModel(
+                    id = "mylist_downloads",
+                    icon = Icons.Default.FileDownload,
+                    title = strings.downloads,
+                    subtitle = "Cihaza kaydedilmiş çevrimdışı içerikler",
+                    badgeText = "$downloadsCount",
+                    onClick = { onOpenMyListSection(MyListSection.DOWNLOADS) }
+                )
+            )
+            add(
+                SettingsRowModel(
+                    id = "mylist_hidden",
+                    icon = Icons.Default.VisibilityOff,
+                    title = strings.hiddenItems,
+                    subtitle = "Gizlediğiniz içerikleri görüntüleyin veya tekrar görünür yapın",
+                    badgeText = "$hiddenCount",
+                    onClick = { onOpenMyListSection(MyListSection.HIDDEN) }
+                )
+            )
+            
+            HomeCategoryType.ORDERED_LIST.forEach { cat ->
+                val isVisible = !appSettings.hiddenHomeCategoryIds.contains(cat.id)
+                add(
+                    SettingsRowModel(
+                        id = "home_cat_${cat.id}",
+                        icon = Icons.Default.Visibility,
+                        title = cat.title,
+                        subtitle = "Ana Sayfada Göster",
+                        isBooleanToggle = true,
+                        booleanValue = isVisible,
+                        onBooleanToggle = { onToggleHomeCategoryVisibility(cat.id, it) },
+                        onClick = { onToggleHomeCategoryVisibility(cat.id, !isVisible) }
+                    )
+                )
+            }
+        }
 
         val systemRows = listOf(
             SettingsRowModel(
@@ -440,7 +500,30 @@ fun SettingsTabContent(
                     AppThemeMode.AURORA -> "Aurora"
                     AppThemeMode.SYSTEM -> "Sistem"
                 },
-                onClick = { onOpenAppSettings("theme") }
+                isInlineChoice = true,
+                inlineChoices = listOf("Koyu", "AMOLED", "Açık", "Okyanus", "Sinema", "Aurora", "Sistem"),
+                inlineSelectedIndex = when (appSettings.themeMode) {
+                    AppThemeMode.DARK -> 0
+                    AppThemeMode.AMOLED -> 1
+                    AppThemeMode.LIGHT -> 2
+                    AppThemeMode.OCEAN -> 3
+                    AppThemeMode.CINEMA -> 4
+                    AppThemeMode.AURORA -> 5
+                    AppThemeMode.SYSTEM -> 6
+                },
+                onInlineChoiceSelected = { index ->
+                    val mode = when (index) {
+                        0 -> AppThemeMode.DARK
+                        1 -> AppThemeMode.AMOLED
+                        2 -> AppThemeMode.LIGHT
+                        3 -> AppThemeMode.OCEAN
+                        4 -> AppThemeMode.CINEMA
+                        5 -> AppThemeMode.AURORA
+                        else -> AppThemeMode.SYSTEM
+                    }
+                    onSetAppThemeMode(mode)
+                },
+                onClick = {}
             ),
             SettingsRowModel(
                 id = "app_language",
@@ -452,7 +535,22 @@ fun SettingsTabContent(
                     AppLanguage.ENGLISH -> "EN"
                     AppLanguage.SYSTEM -> "Sistem"
                 },
-                onClick = { onOpenAppSettings("language") }
+                isInlineChoice = true,
+                inlineChoices = listOf("TR", "EN", "Sistem"),
+                inlineSelectedIndex = when (appSettings.language) {
+                    AppLanguage.TURKISH -> 0
+                    AppLanguage.ENGLISH -> 1
+                    AppLanguage.SYSTEM -> 2
+                },
+                onInlineChoiceSelected = { index ->
+                    val lang = when (index) {
+                        0 -> AppLanguage.TURKISH
+                        1 -> AppLanguage.ENGLISH
+                        else -> AppLanguage.SYSTEM
+                    }
+                    onSetAppLanguage(lang)
+                },
+                onClick = {}
             ),
             SettingsRowModel(
                 id = "app_orientation",
@@ -464,7 +562,22 @@ fun SettingsTabContent(
                     AppOrientationMode.LANDSCAPE -> strings.orientationLandscape
                     AppOrientationMode.AUTO -> strings.orientationAuto
                 },
-                onClick = { onOpenAppSettings("orientation") }
+                isInlineChoice = true,
+                inlineChoices = listOf(strings.orientationAuto, strings.orientationPortrait, strings.orientationLandscape),
+                inlineSelectedIndex = when (appSettings.orientationMode) {
+                    AppOrientationMode.AUTO -> 0
+                    AppOrientationMode.PORTRAIT -> 1
+                    AppOrientationMode.LANDSCAPE -> 2
+                },
+                onInlineChoiceSelected = { index ->
+                    val mode = when (index) {
+                        1 -> AppOrientationMode.PORTRAIT
+                        2 -> AppOrientationMode.LANDSCAPE
+                        else -> AppOrientationMode.AUTO
+                    }
+                    onSetAppOrientationMode(mode)
+                },
+                onClick = {}
             ),
             SettingsRowModel(
                 id = "app_splash",
@@ -745,6 +858,10 @@ fun SettingsTabContent(
 
                     SettingsCategoryCard(
                         category = category,
+                        isExpanded = expandedCategoryId == category.id,
+                        onToggleExpand = {
+                            expandedCategoryId = if (expandedCategoryId == category.id) null else category.id
+                        },
                         onRowFocused = { requester ->
                             lastFocusedRowRequester = requester
                             onItemFocused(requester)
@@ -760,6 +877,8 @@ fun SettingsTabContent(
 @Composable
 private fun SettingsCategoryCard(
     category: SettingsCategoryModel,
+    isExpanded: Boolean,
+    onToggleExpand: () -> Unit,
     onRowFocused: (FocusRequester) -> Unit,
     onMoveLeftToSideRail: (() -> Boolean)?
 ) {
@@ -775,11 +894,15 @@ private fun SettingsCategoryCard(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Static Category Header
+            val headerRequester = remember { FocusRequester() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp),
+                    .focusRequester(headerRequester)
+                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.01f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onToggleExpand() }
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -820,11 +943,18 @@ private fun SettingsCategoryCard(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.1f), modifier = Modifier.padding(bottom = 4.dp))
+            if (isExpanded) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.1f), modifier = Modifier.padding(bottom = 4.dp))
 
-            // Category Rows
+                // Category Rows
             category.rows.forEach { row ->
                 val rowRequester = remember(row.id) { FocusRequester() }
 
@@ -916,7 +1046,8 @@ private fun SettingsCategoryCard(
                         }
                     }
                 }
-            }
+            } // forEach
+            } // if (isExpanded)
         }
     }
 }
@@ -930,8 +1061,10 @@ private fun SettingsActionRow(
     onMoveLeftToSideRail: (() -> Boolean)?
 ) {
     var isRowFocused by remember { mutableStateOf(false) }
+    var isInlineExpanded by remember { mutableStateOf(false) }
 
-    Surface(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(
         shape = RoundedCornerShape(13.dp),
         color = if (isRowFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, if (isRowFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.06f)),
@@ -961,7 +1094,13 @@ private fun SettingsActionRow(
                 }
             }
             .clip(RoundedCornerShape(13.dp))
-            .clickable { row.onClick() }
+            .clickable {
+                if (row.isInlineChoice) {
+                    isInlineExpanded = !isInlineExpanded
+                } else {
+                    row.onClick()
+                }
+            }
     ) {
         Row(
             modifier = Modifier
@@ -1003,6 +1142,31 @@ private fun SettingsActionRow(
                     checked = row.booleanValue,
                     isFocused = isRowFocused
                 )
+            } else if (row.isInlineChoice) {
+                if (!row.badgeText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = row.badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = if (isInlineExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
             } else {
                 if (!row.badgeText.isNullOrBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1031,4 +1195,40 @@ private fun SettingsActionRow(
             }
         }
     }
+
+    if (row.isInlineChoice && isInlineExpanded) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 44.dp, top = 8.dp, bottom = 8.dp, end = 12.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            row.inlineChoices.forEachIndexed { index, choice ->
+                val isSelected = index == row.inlineSelectedIndex
+                val choiceRequester = remember(index) { FocusRequester() }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .focusRequester(choiceRequester)
+                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.05f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            row.onInlineChoiceSelected?.invoke(index)
+                            isInlineExpanded = false
+                        }
+                ) {
+                    Text(
+                        text = choice,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+    } // closes Column
 }

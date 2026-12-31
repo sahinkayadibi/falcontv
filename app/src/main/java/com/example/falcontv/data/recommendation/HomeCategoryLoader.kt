@@ -384,6 +384,36 @@ class HomeCategoryLoader(
                 if (tRes != null) tRawResults = tRes.results
                 effectiveTotalPages = minOf((mRes?.totalPages ?: 1).coerceAtLeast(tRes?.totalPages ?: 1), HOME_CATEGORY_MAX_PAGES)
                 
+            } else if (category in listOf(HomeCategoryType.SCI_FI_FANTASY, HomeCategoryType.ACTION_ADVENTURE, HomeCategoryType.CRIME_MYSTERY, HomeCategoryType.COMEDY, HomeCategoryType.ROMANCE, HomeCategoryType.DOCUMENTARY)) {
+                val withGenresM = mutableListOf<Int>()
+                val withGenresT = mutableListOf<Int>()
+                when (category) {
+                    HomeCategoryType.SCI_FI_FANTASY -> { withGenresM.addAll(listOf(878, 14)); withGenresT.add(10765) }
+                    HomeCategoryType.ACTION_ADVENTURE -> { withGenresM.addAll(listOf(28, 12)); withGenresT.add(10759) }
+                    HomeCategoryType.CRIME_MYSTERY -> { withGenresM.addAll(listOf(80, 9648)); withGenresT.addAll(listOf(80, 9648)) }
+                    HomeCategoryType.COMEDY -> { withGenresM.add(35); withGenresT.add(35) }
+                    HomeCategoryType.ROMANCE -> { withGenresM.add(10749); withGenresT.add(10749) } // TV may not have 10749, but TMDB discovers anyway
+                    HomeCategoryType.DOCUMENTARY -> { withGenresM.add(99); withGenresT.add(99) }
+                    else -> {}
+                }
+                val mCall = networkSemaphore.withPermit {
+                    tmdbClient.discoverMoviesPage(genreIds = withGenresM, voteCountGte = category.minVoteCount, page = currentPage, sortBy = "popularity.desc")
+                }
+                val tCall = networkSemaphore.withPermit {
+                    tmdbClient.discoverTvShowsPage(genreIds = withGenresT, voteCountGte = category.minVoteCount, page = currentPage, sortBy = "popularity.desc")
+                }
+                val mRes = mCall.getOrNull()
+                val tRes = tCall.getOrNull()
+                mSuccess = mRes != null
+                tSuccess = tRes != null
+                if (!mSuccess && !tSuccess) {
+                    lastError = mCall.exceptionOrNull()?.message ?: tCall.exceptionOrNull()?.message
+                    break
+                }
+                if (mRes != null) mRawResults = mRes.results
+                if (tRes != null) tRawResults = tRes.results
+                effectiveTotalPages = minOf((mRes?.totalPages ?: 1).coerceAtLeast(tRes?.totalPages ?: 1), HOME_CATEGORY_MAX_PAGES)
+                
             } else if (category.isNewRelease) {
                 val mCall = networkSemaphore.withPermit {
                     tmdbClient.discoverMoviesPage(primaryReleaseDateGte = fromDate, primaryReleaseDateLte = today, voteCountGte = 2, page = currentPage, sortBy = "popularity.desc")

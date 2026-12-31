@@ -1273,12 +1273,8 @@ private fun AdvancedSyncOptionsSection(
 fun PlaybackSettingsSheet(
     settings: PlaybackSettings,
     focusSection: String?,
-    onSourceSelectionModeChange: (SourceSelectionMode) -> Unit,
-    onAutoPlayNextChange: (Boolean) -> Unit,
-    onSkipIntrosCreditsChange: (Boolean) -> Unit,
-    onVideoQualityChange: (VideoQualityPreference) -> Unit,
-    onAudioLanguageChange: (AudioLanguagePreference) -> Unit,
     onSubtitleLanguageChange: (SubtitleLanguagePreference) -> Unit,
+    onSubtitleAlwaysOnChange: (Boolean) -> Unit,
     onSubtitleTextSizeScaleChange: (Float) -> Unit = {},
     onSubtitleFontFamilyChange: (SubtitleFontFamily) -> Unit = {},
     onSubtitleBoldChange: (Boolean) -> Unit = {},
@@ -1292,13 +1288,6 @@ fun PlaybackSettingsSheet(
     val normalizedSettings = remember(settings) { settings.normalized() }
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(focusSection) {
-        if (focusSection == "external_subtitle") {
-            delay(90)
-            scrollState.animateScrollTo(scrollState.maxValue)
-        }
-    }
-
     AdaptiveSheetContainer(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
@@ -1309,125 +1298,25 @@ fun PlaybackSettingsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SheetHeaderRow(
-                icon = Icons.Default.PlayCircle,
-                title = strings.playback,
+                icon = Icons.Default.Subtitles,
+                title = "Altyazı Ayarları",
                 onClose = onDismiss
             )
 
-            // a. Kaynak Seçimi
-            SettingSectionCard(
-                icon = Icons.Default.Link,
-                title = strings.sourceSelection,
-                subtitle = if (normalizedSettings.sourceSelectionMode == SourceSelectionMode.LAST_CONNECTION && normalizedSettings.lastUsedProviderName.isNotBlank()) {
-                    "Son kullanılan kaynak: ${normalizedSettings.lastUsedProviderName}"
-                } else {
-                    "Akış kaynağının nasıl seçileceğini belirleyin"
-                },
-                highlighted = focusSection == "source"
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChoiceChipOption(
-                        label = strings.automatic,
-                        selected = normalizedSettings.sourceSelectionMode == SourceSelectionMode.AUTOMATIC,
-                        onClick = { onSourceSelectionModeChange(SourceSelectionMode.AUTOMATIC) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ChoiceChipOption(
-                        label = strings.useLastConnection,
-                        selected = normalizedSettings.sourceSelectionMode == SourceSelectionMode.LAST_CONNECTION,
-                        onClick = { onSourceSelectionModeChange(SourceSelectionMode.LAST_CONNECTION) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // b. Sıradaki
             SettingSwitchCard(
-                icon = Icons.Default.SkipNext,
-                title = strings.upNext,
-                subtitle = strings.autoPlayNextEpisode,
-                checked = normalizedSettings.autoPlayNextEpisode,
-                highlighted = focusSection == "next",
-                onCheckedChange = onAutoPlayNextChange
-            )
-
-            // c. Girişleri, Özetleri, Jenerikleri atlama
-            SettingSwitchCard(
-                icon = Icons.Default.FastForward,
-                title = strings.skipIntrosCredits,
-                subtitle = "Oynatıcıda giriş, özet ve jenerik atlama düğmelerini etkinleştirir",
-                checked = normalizedSettings.skipIntrosAndCredits,
-                highlighted = focusSection == "skip",
-                onCheckedChange = onSkipIntrosCreditsChange
-            )
-
-            // d. Video
-            SettingSectionCard(
-                icon = Icons.Default.HighQuality,
-                title = strings.video,
-                subtitle = "Varsayılan video akış kalitesi",
-                highlighted = focusSection == "video"
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChoiceChipOption(
-                        label = strings.automatic,
-                        selected = normalizedSettings.videoQuality == VideoQualityPreference.AUTO,
-                        onClick = { onVideoQualityChange(VideoQualityPreference.AUTO) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ChoiceChipOption(
-                        label = strings.highestQuality,
-                        selected = normalizedSettings.videoQuality == VideoQualityPreference.HIGHEST,
-                        onClick = { onVideoQualityChange(VideoQualityPreference.HIGHEST) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ChoiceChipOption(
-                        label = strings.lowQuality,
-                        selected = normalizedSettings.videoQuality == VideoQualityPreference.LOW,
-                        onClick = { onVideoQualityChange(VideoQualityPreference.LOW) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // e. Ses
-            SettingSectionCard(
-                icon = Icons.Default.Audiotrack,
-                title = strings.audio,
-                subtitle = "Tercih edilen öncelikli dil",
-                highlighted = focusSection == "audio"
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChoiceChipOption(
-                        label = strings.turkish,
-                        selected = normalizedSettings.preferredAudioLanguage == AudioLanguagePreference.TURKISH,
-                        onClick = { onAudioLanguageChange(AudioLanguagePreference.TURKISH) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ChoiceChipOption(
-                        label = strings.original,
-                        selected = normalizedSettings.preferredAudioLanguage == AudioLanguagePreference.ORIGINAL,
-                        onClick = { onAudioLanguageChange(AudioLanguagePreference.ORIGINAL) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // f. Altyazı
-            SettingSectionCard(
                 icon = Icons.Default.Subtitles,
+                title = "Altyazı Her Zaman Açık",
+                subtitle = "Video başladığında altyazı otomatik açılsın",
+                checked = normalizedSettings.subtitlesAlwaysOn,
+                highlighted = false,
+                onCheckedChange = onSubtitleAlwaysOnChange
+            )
+
+            SettingSectionCard(
+                icon = Icons.Default.Language,
                 title = strings.subtitle,
                 subtitle = "Tercih edilen öncelikli dil",
-                highlighted = focusSection == "subtitle"
+                highlighted = false
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1448,12 +1337,11 @@ fun PlaybackSettingsSheet(
                 }
             }
 
-            // g. Harici Altyazı Görünüm Ayarları
             SettingSectionCard(
                 icon = Icons.Default.ClosedCaption,
                 title = strings.externalSubtitle,
-                subtitle = "Harici ve gömülü altyazılar için boyut, yazı tipi, kalınlık, renk ve fon ayarları",
-                highlighted = focusSection == "external_subtitle"
+                subtitle = "Harici ve gömülü altyazılar için görünüm ayarları",
+                highlighted = false
             ) {
                 ExternalSubtitleAppearanceControls(
                     settings = normalizedSettings,

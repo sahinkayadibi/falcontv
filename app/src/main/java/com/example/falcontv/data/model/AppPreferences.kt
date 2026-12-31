@@ -191,7 +191,8 @@ data class PlaybackSettings(
     val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW,
     val subtitlePosition: SubtitlePosition = SubtitlePosition.MIDDLE_BOTTOM,
     val aspectRatio: VideoAspectRatio = VideoAspectRatio.FIT,
-    val dialogueBoostEnabled: Boolean = false
+    val dialogueBoostEnabled: Boolean = false,
+    val subtitlesAlwaysOn: Boolean = false
 ) {
     fun normalized(): PlaybackSettings {
         val defaults = PlaybackSettings()
@@ -472,7 +473,8 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val updateFeedUrl: String = com.example.falcontv.data.update.AppUpdateHelper.DEFAULT_UPDATE_FEED_URL,
     val dismissedUpdateVersion: String = "",
-    val lastNotifiedUpdateVersion: String = ""
+    val lastNotifiedUpdateVersion: String = "",
+    val hiddenHomeCategoryIds: Set<String> = emptySet()
 )
 
 object AccountHelper {

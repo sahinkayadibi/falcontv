@@ -260,11 +260,12 @@ fun HomeScreen(
     val visibleHeroBannerItems = remember(heroBannerItems, hiddenItems) {
         HiddenContentHelper.filterVisibleHeroes(heroBannerItems, hiddenItems)
     }
-    val visibleHomeCategoryRows = remember(homeCategoryRows, hiddenItems) {
+    val visibleHomeCategoryRows = remember(homeCategoryRows, hiddenItems, appSettings.hiddenHomeCategoryIds) {
+        val baseRows = homeCategoryRows.filterKeys { it.id !in appSettings.hiddenHomeCategoryIds }
         if (hiddenItems.isEmpty()) {
-            homeCategoryRows
+            baseRows
         } else {
-            homeCategoryRows.mapValues { (_, row) ->
+            baseRows.mapValues { (_, row) ->
                 row.copy(items = HiddenContentHelper.filterVisibleItems(row.items, hiddenItems))
             }
         }
@@ -1562,6 +1563,17 @@ fun HomeScreen(
                             onToggleIntroSound = { viewModel.setPlayIntroSound(it) },
                             onToggleAutoPlayNext = { viewModel.setAutoPlayNextEpisode(it) },
                             onToggleSkipIntrosCredits = { viewModel.setSkipIntrosAndCredits(it) },
+                            onSetVideoQuality = { viewModel.updatePlaybackSettings { s -> s.copy(videoQuality = it) } },
+                            onSetAudioLanguage = { viewModel.updatePlaybackSettings { s -> s.copy(preferredAudioLanguage = it) } },
+                            onSetSourceSelectionMode = { viewModel.updatePlaybackSettings { s -> s.copy(sourceSelectionMode = it) } },
+                            onSetAppLanguage = { viewModel.setAppLanguage(it) },
+                            onSetAppThemeMode = { viewModel.setAppThemeMode(it) },
+                            onSetAppOrientationMode = {
+                                viewModel.updateAppSettings { s -> s.copy(orientationMode = it) }
+                            },
+                            onToggleHomeCategoryVisibility = { id, isVisible ->
+                                viewModel.toggleHomeCategoryVisibility(id, isVisible)
+                            },
                             isAnyModalOpen = isAnySubSheetOpen || isLoadingDetail || isExtractingStream,
                             contentEntryFocusRequester = activeContentFocusRequester,
                             onItemFocused = { lastFocusedContentRequester = it },

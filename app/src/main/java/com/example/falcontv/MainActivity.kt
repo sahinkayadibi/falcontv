@@ -850,12 +850,8 @@ fun FalconTvApp(
             PlaybackSettingsSheet(
                 settings = playbackSettings,
                 focusSection = focus,
-                onSourceSelectionModeChange = { viewModel.setSourceSelectionMode(it) },
-                onAutoPlayNextChange = { viewModel.setAutoPlayNextEpisode(it) },
-                onSkipIntrosCreditsChange = { viewModel.setSkipIntrosAndCredits(it) },
-                onVideoQualityChange = { viewModel.setVideoQualityPreference(it) },
-                onAudioLanguageChange = { viewModel.setPreferredAudioLanguage(it) },
                 onSubtitleLanguageChange = { viewModel.setPreferredSubtitleLanguage(it) },
+                onSubtitleAlwaysOnChange = { viewModel.updatePlaybackSettings { s -> s.copy(subtitlesAlwaysOn = it) } },
                 onSubtitleTextSizeScaleChange = { viewModel.setSubtitleTextSizeScale(it) },
                 onSubtitleFontFamilyChange = { viewModel.setSubtitleFontFamily(it) },
                 onSubtitleBoldChange = { viewModel.setSubtitleBold(it) },

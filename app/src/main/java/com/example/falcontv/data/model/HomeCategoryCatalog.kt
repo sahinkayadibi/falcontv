@@ -82,6 +82,42 @@ enum class HomeCategoryType(
         id = "kids_animation_series",
         title = "Çizgi Filmler & Çocuk Dizileri",
         isSeries = true
+    ),
+    SCI_FI_FANTASY(
+        id = "sci_fi_fantasy",
+        title = "Bilim Kurgu & Fantastik",
+        isMixed = true,
+        minVoteCount = 100
+    ),
+    ACTION_ADVENTURE(
+        id = "action_adventure",
+        title = "Aksiyon & Macera",
+        isMixed = true,
+        minVoteCount = 100
+    ),
+    CRIME_MYSTERY(
+        id = "crime_mystery",
+        title = "Suç & Gizem",
+        isMixed = true,
+        minVoteCount = 100
+    ),
+    COMEDY(
+        id = "comedy",
+        title = "Komedi",
+        isMixed = true,
+        minVoteCount = 100
+    ),
+    ROMANCE(
+        id = "romance",
+        title = "Romantik",
+        isMixed = true,
+        minVoteCount = 100
+    ),
+    DOCUMENTARY(
+        id = "documentary",
+        title = "Belgesel",
+        isMixed = true,
+        minVoteCount = 50
     );
 
     companion object {
