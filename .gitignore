@@ -16,3 +16,7 @@ local.properties
 keystore.properties
 *.jks
 *.keystore
+# Geçici hata ve işlem günlükleri
+*.log
+hs_err_pid*
+replay_pid*
