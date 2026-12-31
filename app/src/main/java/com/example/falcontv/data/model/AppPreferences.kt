@@ -314,7 +314,8 @@ data class PlaybackSettings(
                 subtitleEdgeStyle = enumOf("subtitleEdgeStyle", SubtitleEdgeStyle.values(), d.subtitleEdgeStyle),
                 subtitlePosition = enumOf("subtitlePosition", SubtitlePosition.values(), d.subtitlePosition),
                 aspectRatio = enumOf("aspectRatio", VideoAspectRatio.values(), d.aspectRatio),
-                dialogueBoostEnabled = bool("dialogueBoostEnabled", d.dialogueBoostEnabled)
+                dialogueBoostEnabled = bool("dialogueBoostEnabled", d.dialogueBoostEnabled),
+                subtitlesAlwaysOn = bool("subtitlesAlwaysOn", bool("subtitles_always_on", d.subtitlesAlwaysOn))
             ).normalized()
         }
     }

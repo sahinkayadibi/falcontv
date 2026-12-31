@@ -224,6 +224,8 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -299,6 +301,7 @@ import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -453,7 +456,8 @@ private data class SubtitleTrackUi(
     val group: Tracks.Group,
     val trackIndex: Int,
     val label: String,
-    val isSelected: Boolean
+    val isSelected: Boolean,
+    val externalTrackUrl: String? = null
 )
 
 private data class VideoQualityUi(
@@ -668,6 +672,8 @@ private class GracefulSubtitleDataSource(
     private var fallbackBytes: ByteArray? = null
     private var fallbackOffset = 0
     private var openedUri: Uri? = null
+    private var captureBuffer: ByteArrayOutputStream? = null
+    private var captureOverflow = false
 
     override fun addTransferListener(transferListener: TransferListener) {
         upstream.addTransferListener(transferListener)
@@ -677,12 +683,15 @@ private class GracefulSubtitleDataSource(
         fallbackBytes = null
         fallbackOffset = 0
         openedUri = dataSpec.uri
+        captureBuffer = ByteArrayOutputStream(8192)
+        captureOverflow = false
         return try {
             upstream.open(dataSpec)
         } catch (e: Exception) {
             Log.w("FalconTV", "External subtitle failed to load, ignoring: ${dataSpec.uri} (${e.message})")
             val emptyPayload = "WEBVTT\n\n".toByteArray(Charsets.UTF_8)
             fallbackBytes = emptyPayload
+            captureBuffer = null
             emptyPayload.size.toLong()
         }
     }
@@ -697,10 +706,35 @@ private class GracefulSubtitleDataSource(
             return toCopy
         }
         return try {
-            upstream.read(buffer, offset, length)
+            val bytesRead = upstream.read(buffer, offset, length)
+            if (bytesRead > 0 && !captureOverflow) {
+                val cap = captureBuffer
+                if (cap != null) {
+                    if (cap.size() + bytesRead <= SubtitleRawContentCache.MAX_BYTES_PER_ENTRY) {
+                        cap.write(buffer, offset, bytesRead)
+                    } else {
+                        captureOverflow = true
+                        captureBuffer = null
+                    }
+                }
+            } else if (bytesRead == C.RESULT_END_OF_INPUT) {
+                flushCapturedBytes()
+            }
+            bytesRead
         } catch (_: Exception) {
             C.RESULT_END_OF_INPUT
         }
+    }
+
+    private fun flushCapturedBytes() {
+        val uriStr = openedUri?.toString().orEmpty()
+        val cap = captureBuffer
+        if (uriStr.isNotBlank() && cap != null && cap.size() > 0 && !captureOverflow && fallbackBytes == null) {
+            runCatching {
+                SubtitleRawContentCache.put(uriStr, cap.toByteArray())
+            }
+        }
+        captureBuffer = null
     }
 
     override fun getUri(): Uri? = upstream.uri ?: openedUri
@@ -708,6 +742,7 @@ private class GracefulSubtitleDataSource(
     override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
 
     override fun close() {
+        flushCapturedBytes()
         fallbackBytes = null
         fallbackOffset = 0
         try {
@@ -1176,6 +1211,15 @@ fun VideoPlayerScreen(
         latestOnAspectRatioChanged(nextRatio)
     }
 
+    var subtitleBottomPaddingFraction by remember {
+        mutableFloatStateOf(
+            SubtitleControlsHelper.loadSubtitleBottomPaddingFraction(
+                context = context,
+                fallback = playbackSettings.subtitlePosition.paddingFraction
+            )
+        )
+    }
+
     fun applyAndPersistLiveSubtitleStyle(
         textSizeScale: Float = livePlaybackSettings.subtitleTextSizeScale,
         textColorHex: Long = livePlaybackSettings.subtitleTextColorHex,
@@ -1190,12 +1234,24 @@ fun VideoPlayerScreen(
             subtitleBackgroundStyle = backgroundStyle
         ).normalized()
         livePlaybackSettings = updated
-        applySubtitleStyleToView(playerViewRef?.subtitleView, updated)
+        applySubtitleStyleToView(playerViewRef?.subtitleView, updated, subtitleBottomPaddingFraction)
         latestOnSubtitleStyleChanged(
             updated.subtitleTextSizeScale,
             updated.subtitleTextColorHex,
             updated.subtitleBackgroundStyle
         )
+    }
+
+    fun applyAndPersistSubtitleBottomPadding(fraction: Float) {
+        val clamped = SubtitleControlsHelper.clampBottomPaddingFraction(fraction)
+        subtitleBottomPaddingFraction = clamped
+        SubtitleControlsHelper.saveSubtitleBottomPaddingFraction(context, clamped)
+        val mappedPos = SubtitleControlsHelper.nearestSubtitlePosition(clamped)
+        if (livePlaybackSettings.subtitlePosition != mappedPos) {
+            livePlaybackSettings = livePlaybackSettings.copy(subtitlePosition = mappedPos)
+            latestOnSubtitlePositionChanged(mappedPos)
+        }
+        applySubtitleStyleToView(playerViewRef?.subtitleView, livePlaybackSettings, clamped)
     }
 
     // 1. Diyalog Güçlendirme (Dialogue Boost) state & AudioEffect controller
@@ -1224,8 +1280,21 @@ fun VideoPlayerScreen(
         mutableStateOf(playbackSettings.videoQuality == VideoQualityPreference.AUTO)
     }
     var hasManualQualityOverride by remember(mediaItem.id) { mutableStateOf(false) }
-    var areSubtitlesOff by remember { mutableStateOf(false) }
+    val initialSubtitlesAlwaysOn = remember(mediaItem.id, playbackSettings.subtitlesAlwaysOn) {
+        SubtitleControlsHelper.isSubtitlesAlwaysOn(context, playbackSettings)
+    }
+    var hasManualSubtitleSelection by remember(mediaItem.id) { mutableStateOf(false) }
+    var areSubtitlesOff by remember(mediaItem.id) { mutableStateOf(!initialSubtitlesAlwaysOn) }
     var pendingAutoSelectSubtitleLabel by remember(mediaItem.id) { mutableStateOf<String?>(null) }
+    var subtitleDelayMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
+    val embeddedCueDelayBuffer = remember(mediaItem.id) { EmbeddedCueDelayBuffer() }
+    var parsedExternalSubtitleCues by remember(mediaItem.id) { mutableStateOf<List<TimedSubtitleCue>>(emptyList()) }
+    var activeDelayedTextLines by remember(mediaItem.id) { mutableStateOf<List<String>>(emptyList()) }
+    var activeDelayedEmbeddedCues by remember(mediaItem.id) { mutableStateOf<List<Cue>>(emptyList()) }
+    val activeExternalSubtitleUrl = remember(subtitleTracks, areSubtitlesOff) {
+        if (areSubtitlesOff) null else subtitleTracks.firstOrNull { it.isSelected }?.externalTrackUrl
+    }
+    val useCustomDelayedSubtitleOverlay = !areSubtitlesOff && subtitleDelayMs != 0L
     // 3. "Ne Dedi?" (Akıllı Geri Sarma) geçici altyazı durumu
     var smartRewindTempSubtitleActive by remember(mediaItem.id) { mutableStateOf(false) }
     var smartRewindResetNonce by remember(mediaItem.id) { mutableIntStateOf(0) }
@@ -1408,12 +1477,23 @@ fun VideoPlayerScreen(
                             for (i in 0 until group.length) {
                                 if (!group.isTrackSupported(i)) continue
                                 val format = group.getTrackFormat(i)
+                                val extUrl = format.id
+                                    ?.takeIf { it.startsWith(SubtitleControlsHelper.EXTERNAL_SUBTITLE_TRACK_ID_PREFIX) }
+                                    ?.removePrefix(SubtitleControlsHelper.EXTERNAL_SUBTITLE_TRACK_ID_PREFIX)
+                                    ?.toIntOrNull()
+                                    ?.let { idx -> itemForMeta.subtitles.getOrNull(idx)?.url }
+                                    ?: format.label?.let { fmtLbl ->
+                                        itemForMeta.subtitles.firstOrNull {
+                                            it.label.equals(fmtLbl, ignoreCase = true)
+                                        }?.url
+                                    }
                                 parsedSubs.add(
                                     SubtitleTrackUi(
                                         group = group,
                                         trackIndex = i,
                                         label = formatSubtitleTrackLabel(format, parsedSubs.size + 1),
-                                        isSelected = group.isTrackSelected(i)
+                                        isSelected = group.isTrackSelected(i),
+                                        externalTrackUrl = extUrl
                                     )
                                 )
                             }
@@ -1514,6 +1594,7 @@ fun VideoPlayerScreen(
                     }
                     if (matchedSub != null) {
                         pendingAutoSelectSubtitleLabel = null
+                        hasManualSubtitleSelection = true
                         areSubtitlesOff = false
                         player.trackSelectionParameters = player.trackSelectionParameters
                             .buildUpon()
@@ -1528,8 +1609,25 @@ fun VideoPlayerScreen(
                             parsedSubs.none { it.isSelected }
                     }
                 } else {
-                    areSubtitlesOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
-                        parsedSubs.none { it.isSelected }
+                    val shouldKeepSubtitlesDisabled =
+                        !SubtitleControlsHelper.isSubtitlesAlwaysOn(context, latestPlaybackSettings) &&
+                            !hasManualSubtitleSelection &&
+                            !smartRewindTempSubtitleActive
+                    if (shouldKeepSubtitlesDisabled) {
+                        areSubtitlesOff = true
+                        if (!player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
+                            parsedSubs.any { it.isSelected }
+                        ) {
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                .build()
+                        }
+                    } else {
+                        areSubtitlesOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) ||
+                            parsedSubs.none { it.isSelected }
+                    }
                 }
 
                 val maxAvailableTrackTier = sortedVideos.maxOfOrNull { it.effectiveTier } ?: 0
@@ -1585,6 +1683,27 @@ fun VideoPlayerScreen(
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 activeAudioSessionId = audioSessionId
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                if (!areSubtitlesOff) {
+                    embeddedCueDelayBuffer.onRawCues(
+                        playbackPosMs = player.currentPosition.coerceAtLeast(0L),
+                        cues = cueGroup.cues
+                    )
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                ) {
+                    embeddedCueDelayBuffer.onSeek()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1747,23 +1866,26 @@ fun VideoPlayerScreen(
                 streamUrl.contains("/vs/", ignoreCase = true))
 
         val targetAutoLabel = pendingAutoSelectSubtitleLabel
-        val subtitleConfigs = item.subtitles.mapNotNull { sub ->
+        val allowAutoSelectSubtitles = !targetAutoLabel.isNullOrBlank() ||
+            (SubtitleControlsHelper.isSubtitlesAlwaysOn(context, latestPlaybackSettings) && !areSubtitlesOff)
+        val subtitleConfigs = item.subtitles.mapIndexedNotNull { index, sub ->
             try {
                 val path = sub.url.lowercase().substringBefore('?').substringBefore('#')
                 val mimeType = sub.mimeType ?: when {
                     path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
                     else -> MimeTypes.TEXT_VTT
                 }
-                val isPreferredSub = if (!targetAutoLabel.isNullOrBlank()) {
-                    sub.label.equals(targetAutoLabel, ignoreCase = true)
-                } else {
-                    when (latestPlaybackSettings.preferredSubtitleLanguage) {
+                val isPreferredSub = when {
+                    !targetAutoLabel.isNullOrBlank() -> sub.label.equals(targetAutoLabel, ignoreCase = true)
+                    !allowAutoSelectSubtitles -> false
+                    else -> when (latestPlaybackSettings.preferredSubtitleLanguage) {
                         SubtitleLanguagePreference.TURKISH -> sub.language.equals("tr", ignoreCase = true)
                         SubtitleLanguagePreference.ORIGINAL -> sub.language.equals("en", ignoreCase = true) ||
                             !sub.language.equals("tr", ignoreCase = true)
                     }
                 }
                 ExoMediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                    .setId("${SubtitleControlsHelper.EXTERNAL_SUBTITLE_TRACK_ID_PREFIX}$index")
                     .setMimeType(mimeType)
                     .setLanguage(sub.language)
                     .setLabel(sub.label)
@@ -1873,9 +1995,22 @@ fun VideoPlayerScreen(
                 AudioLanguagePreference.ORIGINAL -> paramsBuilder.setPreferredAudioLanguages("en", "eng", "und")
             }
 
-            when (latestPlaybackSettings.preferredSubtitleLanguage) {
-                SubtitleLanguagePreference.TURKISH -> paramsBuilder.setPreferredTextLanguages("tr", "tur", "tr-TR")
-                SubtitleLanguagePreference.ORIGINAL -> paramsBuilder.setPreferredTextLanguages("en", "eng")
+            val subtitlesAlwaysOn = SubtitleControlsHelper.isSubtitlesAlwaysOn(context, latestPlaybackSettings)
+            val disableTextOnStart = (!subtitlesAlwaysOn &&
+                !hasManualSubtitleSelection &&
+                pendingAutoSelectSubtitleLabel.isNullOrBlank()) ||
+                (hasManualSubtitleSelection && areSubtitlesOff && pendingAutoSelectSubtitleLabel.isNullOrBlank())
+
+            if (disableTextOnStart) {
+                paramsBuilder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            } else {
+                paramsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                when (latestPlaybackSettings.preferredSubtitleLanguage) {
+                    SubtitleLanguagePreference.TURKISH -> paramsBuilder.setPreferredTextLanguages("tr", "tur", "tr-TR")
+                    SubtitleLanguagePreference.ORIGINAL -> paramsBuilder.setPreferredTextLanguages("en", "eng")
+                }
             }
 
             applyVideoQualityPreference(paramsBuilder, latestPlaybackSettings.videoQuality)
@@ -1974,6 +2109,7 @@ fun VideoPlayerScreen(
     var lastAppliedBackgroundRestore by remember { mutableIntStateOf(0) }
     var lastAppliedSubtitles by remember { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
     var lastAppliedHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lastAppliedMediaId by remember { mutableStateOf("") }
     var activeListener by remember { mutableStateOf<Player.Listener?>(null) }
 
     // Create/replace primary player on initial load, manual source switch, external subtitle attach, explicit retry, or ON_START restore.
@@ -2060,6 +2196,27 @@ fun VideoPlayerScreen(
             Log.d("FalconTV", "Fast ExoPlayer reuse for stream switch: $resolvedStreamUrl")
             previousListener?.let { previousPlayer.removeListener(it) }
             val isNewStreamUrl = activeStreamUrl != resolvedStreamUrl
+            val isNewMediaItem = lastAppliedMediaId != latestMediaItem.id
+            if (isNewStreamUrl || isNewMediaItem) {
+                embeddedCueDelayBuffer.resetAll()
+            }
+            if (isNewMediaItem) {
+                subtitleDelayMs = 0L
+                val alwaysOn = SubtitleControlsHelper.isSubtitlesAlwaysOn(context, latestPlaybackSettings)
+                val disableText = !alwaysOn && !hasManualSubtitleSelection && pendingAutoSelectSubtitleLabel.isNullOrBlank()
+                areSubtitlesOff = disableText
+                val textParams = previousPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disableText)
+                if (!disableText) {
+                    when (latestPlaybackSettings.preferredSubtitleLanguage) {
+                        SubtitleLanguagePreference.TURKISH -> textParams.setPreferredTextLanguages("tr", "tur", "tr-TR")
+                        SubtitleLanguagePreference.ORIGINAL -> textParams.setPreferredTextLanguages("en", "eng")
+                    }
+                }
+                previousPlayer.trackSelectionParameters = textParams.build()
+            }
             if (isNewStreamUrl) {
                 hasManualQualityOverride = false
                 isAutoQuality = latestPlaybackSettings.videoQuality == VideoQualityPreference.AUTO
@@ -2091,12 +2248,17 @@ fun VideoPlayerScreen(
             lastAppliedBackgroundRestore = backgroundRestoreTrigger
             lastAppliedSubtitles = mediaItem.subtitles
             lastAppliedHeaders = mediaItem.headers
+            lastAppliedMediaId = latestMediaItem.id
             activeListener = listener
             activeExoPlayer = previousPlayer
         } else {
             if (activeStreamUrl != resolvedStreamUrl) {
                 hasManualQualityOverride = false
                 isAutoQuality = latestPlaybackSettings.videoQuality == VideoQualityPreference.AUTO
+            }
+            if (lastAppliedMediaId != latestMediaItem.id) {
+                embeddedCueDelayBuffer.resetAll()
+                subtitleDelayMs = 0L
             }
             val newPlayer = buildConfiguredExoPlayer(
                 item = latestMediaItem,
@@ -2112,6 +2274,7 @@ fun VideoPlayerScreen(
             lastAppliedBackgroundRestore = backgroundRestoreTrigger
             lastAppliedSubtitles = mediaItem.subtitles
             lastAppliedHeaders = mediaItem.headers
+            lastAppliedMediaId = latestMediaItem.id
             activeListener = listener
             activeExoPlayer = newPlayer
 
@@ -2120,6 +2283,79 @@ fun VideoPlayerScreen(
                 previousPlayer.release()
             }
         }
+    }
+
+    // Load & parse external SRT/VTT cues whenever an external subtitle track is active so
+    // timestamp offset adjustments apply instantaneously without rebuffering or losing position.
+    LaunchedEffect(activeExternalSubtitleUrl, mediaItem.headers, mediaItem.userAgent, mediaItem.referer, mediaItem.origin) {
+        val url = activeExternalSubtitleUrl
+        if (url.isNullOrBlank()) {
+            parsedExternalSubtitleCues = emptyList()
+            return@LaunchedEffect
+        }
+        val normalizedHeaders = StreamPlaybackUtils.normalizeHeadersForMediaItem(latestMediaItem)
+        val loaded = SubtitleControlsHelper.loadExternalSubtitleCues(
+            context = context,
+            subtitleUrl = url,
+            headers = normalizedHeaders.requestHeaders,
+            userAgent = normalizedHeaders.userAgent,
+            httpClient = PlayerNetworkPool.subtitleClient
+        )
+        parsedExternalSubtitleCues = loaded
+    }
+
+    // Synchronize delayed/shifted subtitle cues (external SRT/VTT or embedded cue buffer) with playback position.
+    LaunchedEffect(
+        activeExoPlayer,
+        useCustomDelayedSubtitleOverlay,
+        subtitleDelayMs,
+        parsedExternalSubtitleCues,
+        activeExternalSubtitleUrl
+    ) {
+        if (!useCustomDelayedSubtitleOverlay) {
+            activeDelayedTextLines = emptyList()
+            activeDelayedEmbeddedCues = emptyList()
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            val posMs = (activeExoPlayer?.currentPosition ?: currentPositionMs).coerceAtLeast(0L)
+            if (parsedExternalSubtitleCues.isNotEmpty()) {
+                val lines = SubtitleControlsHelper.findActiveExternalCues(
+                    cues = parsedExternalSubtitleCues,
+                    playbackPosMs = posMs,
+                    delayMs = subtitleDelayMs
+                )
+                if (activeDelayedTextLines != lines) {
+                    activeDelayedTextLines = lines
+                }
+                if (activeDelayedEmbeddedCues.isNotEmpty()) {
+                    activeDelayedEmbeddedCues = emptyList()
+                }
+            } else {
+                val cues = embeddedCueDelayBuffer.resolveCuesForPosition(
+                    playbackPosMs = posMs,
+                    delayMs = subtitleDelayMs
+                )
+                if (activeDelayedTextLines.isNotEmpty()) {
+                    activeDelayedTextLines = emptyList()
+                }
+                if (activeDelayedEmbeddedCues != cues) {
+                    activeDelayedEmbeddedCues = cues
+                }
+            }
+            delay(60L)
+        }
+    }
+
+    // Keep native SubtitleView hidden when custom time-shifted subtitle overlay is active to prevent duplicate rendering.
+    LaunchedEffect(playerViewRef, useCustomDelayedSubtitleOverlay, subtitleBottomPaddingFraction, livePlaybackSettings) {
+        val subView = playerViewRef?.subtitleView ?: return@LaunchedEffect
+        subView.visibility = if (useCustomDelayedSubtitleOverlay) {
+            android.view.View.INVISIBLE
+        } else {
+            android.view.View.VISIBLE
+        }
+        applySubtitleStyleToView(subView, livePlaybackSettings, subtitleBottomPaddingFraction)
     }
 
     // Bind Dialogue Boost Equalizer/LoudnessEnhancer to ExoPlayer's audioSessionId
@@ -4252,7 +4488,12 @@ fun VideoPlayerScreen(
                             player = activeExoPlayer
                             keepScreenOn = shouldKeepScreenOn
                             playerViewRef = this
-                            applySubtitleStyleToView(subtitleView, livePlaybackSettings)
+                            subtitleView?.visibility = if (useCustomDelayedSubtitleOverlay) {
+                                android.view.View.INVISIBLE
+                            } else {
+                                android.view.View.VISIBLE
+                            }
+                            applySubtitleStyleToView(subtitleView, livePlaybackSettings, subtitleBottomPaddingFraction)
                         }
                     },
                     update = { view ->
@@ -4281,7 +4522,12 @@ fun VideoPlayerScreen(
                             com.example.falcontv.data.model.VideoAspectRatio.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                             else -> AspectRatioFrameLayout.RESIZE_MODE_FILL // for fixed aspect ratios via Compose Modifier
                         }
-                        applySubtitleStyleToView(view.subtitleView, livePlaybackSettings)
+                        view.subtitleView?.visibility = if (useCustomDelayedSubtitleOverlay) {
+                            android.view.View.INVISIBLE
+                        } else {
+                            android.view.View.VISIBLE
+                        }
+                        applySubtitleStyleToView(view.subtitleView, livePlaybackSettings, subtitleBottomPaddingFraction)
                     },
                     onRelease = { view ->
                         if (playerViewRef === view) {
@@ -4292,6 +4538,16 @@ fun VideoPlayerScreen(
                     },
                     modifier = aspectRatioModifier
                 )
+
+                if (useCustomDelayedSubtitleOverlay) {
+                    DelayedSubtitleOverlay(
+                        textLines = activeDelayedTextLines,
+                        embeddedCues = activeDelayedEmbeddedCues,
+                        playbackSettings = livePlaybackSettings,
+                        bottomPaddingFraction = subtitleBottomPaddingFraction,
+                        modifier = aspectRatioModifier
+                    )
+                }
             }
         }
 
@@ -6511,7 +6767,9 @@ fun VideoPlayerScreen(
                         selected = areSubtitlesOff,
                         onClick = {
                             smartRewindTempSubtitleActive = false
+                            hasManualSubtitleSelection = true
                             areSubtitlesOff = true
+                            embeddedCueDelayBuffer.resetAll()
                             activeExoPlayer?.let { p ->
                                 p.trackSelectionParameters = p.trackSelectionParameters
                                     .buildUpon()
@@ -6530,7 +6788,9 @@ fun VideoPlayerScreen(
                                 selected = !areSubtitlesOff && sub.isSelected,
                                 onClick = {
                                     smartRewindTempSubtitleActive = false
+                                    hasManualSubtitleSelection = true
                                     areSubtitlesOff = false
+                                    embeddedCueDelayBuffer.resetAll()
                                     activeExoPlayer?.let { p ->
                                         p.trackSelectionParameters = p.trackSelectionParameters
                                             .buildUpon()
@@ -6555,7 +6815,27 @@ fun VideoPlayerScreen(
 
                     HorizontalDivider(
                         color = Color.White.copy(alpha = 0.12f),
-                        modifier = Modifier.padding(vertical = 10.dp)
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+
+                    SubtitleSyncAndPositionControls(
+                        delayMs = subtitleDelayMs,
+                        onDelayChanged = { nextDelayMs ->
+                            subtitleDelayMs = SubtitleControlsHelper.clampDelayMs(nextDelayMs)
+                        },
+                        bottomPaddingFraction = subtitleBottomPaddingFraction,
+                        onBottomPaddingFractionChanged = { nextFraction ->
+                            applyAndPersistSubtitleBottomPadding(nextFraction)
+                        },
+                        isExternalSubtitleActive = parsedExternalSubtitleCues.isNotEmpty() ||
+                            !activeExternalSubtitleUrl.isNullOrBlank(),
+                        areSubtitlesOff = areSubtitlesOff,
+                        isTv = isTv
+                    )
+
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
 
                     SettingsMenuCardRow(
@@ -6680,9 +6960,9 @@ fun VideoPlayerScreen(
                     SubtitlePosition.values().forEach { pos ->
                         SelectionRow(
                             label = pos.labelTr,
-                            selected = playbackSettings.subtitlePosition == pos,
+                            selected = livePlaybackSettings.subtitlePosition == pos,
                             onClick = {
-                                    latestOnSubtitlePositionChanged(pos)
+                                applyAndPersistSubtitleBottomPadding(pos.paddingFraction)
                                 activeModal = PlayerSettingsModal.NONE
                                 uiToastMessage = "Altyazı: ${pos.labelTr}"
                                 uiToastNonce++
@@ -6700,8 +6980,10 @@ fun VideoPlayerScreen(
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleResult(res, pos).onSuccess { track ->
                             smartRewindTempSubtitleActive = false
+                            hasManualSubtitleSelection = true
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
+                            embeddedCueDelayBuffer.resetAll()
                             activeModal = PlayerSettingsModal.NONE
                         }
                     },
@@ -6709,8 +6991,10 @@ fun VideoPlayerScreen(
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleUrl(url, lang, pos).onSuccess { track ->
                             smartRewindTempSubtitleActive = false
+                            hasManualSubtitleSelection = true
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
+                            embeddedCueDelayBuffer.resetAll()
                             activeModal = PlayerSettingsModal.NONE
                         }
                     },
@@ -6718,8 +7002,10 @@ fun VideoPlayerScreen(
                         val pos = activeExoPlayer?.currentPosition ?: currentPositionMs
                         onAttachExternalSubtitleUri(uri, fileName, lang, pos).onSuccess { track ->
                             smartRewindTempSubtitleActive = false
+                            hasManualSubtitleSelection = true
                             pendingAutoSelectSubtitleLabel = track.label
                             areSubtitlesOff = false
+                            embeddedCueDelayBuffer.resetAll()
                             activeModal = PlayerSettingsModal.NONE
                         }
                     },
@@ -8505,7 +8791,8 @@ private fun formatTime(millis: Long): String {
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun applySubtitleStyleToView(
     subtitleView: SubtitleView?,
-    playbackSettings: PlaybackSettings
+    playbackSettings: PlaybackSettings,
+    bottomPaddingFraction: Float = playbackSettings.normalized().subtitlePosition.paddingFraction
 ) {
     val view = subtitleView ?: return
     val normalized = playbackSettings.normalized()
@@ -8536,6 +8823,9 @@ private fun applySubtitleStyleToView(
         )
     )
     view.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * normalized.subtitleTextSizeScale)
+    view.setBottomPaddingFraction(
+        SubtitleControlsHelper.clampBottomPaddingFraction(bottomPaddingFraction)
+    )
     view.setApplyEmbeddedStyles(false)
     view.setApplyEmbeddedFontSizes(false)
 }
