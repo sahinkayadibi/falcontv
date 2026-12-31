@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,8 +37,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import com.example.falcontv.data.tmdb.BiographyTranslator
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -448,19 +455,117 @@ internal fun GlidingActorDetailOverlay(
                         }
 
                         if (biography.isNotBlank()) {
+                            // Çeviri durumu için değişkenler
+                            var isTranslating by remember(matchingDetail.id) { mutableStateOf(false) }
+                            var translatedBio by remember(matchingDetail.id) { mutableStateOf<String?>(null) }
+                            var showTranslated by remember(matchingDetail.id) { mutableStateOf(false) }
+                            var translationError by remember(matchingDetail.id) { mutableStateOf(false) }
+                            val scope = rememberCoroutineScope()
+                            val isTr = remember(biography) { BiographyTranslator.isProbablyTurkish(biography) }
+
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    text = "Biyografi",
-                                    color = Color(0xFF38BDF8),
-                                    fontSize = if (isTv) 13.sp else 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = biography,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    fontSize = if (isTv) 13.5.sp else 12.5.sp,
-                                    lineHeight = if (isTv) 20.sp else 18.sp
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Biyografi",
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = if (isTv) 13.sp else 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    
+                                    if (!isTr) {
+                                        val interactionSource = remember { MutableInteractionSource() }
+                                        val isFocused by interactionSource.collectIsFocusedAsState()
+                                        
+                                        Row(
+                                            modifier = Modifier
+                                                .focusable(interactionSource = interactionSource)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(
+                                                    if (isFocused) Color(0xFF38BDF8).copy(alpha = 0.2f)
+                                                    else Color(0xFFA78BFA).copy(alpha = 0.1f)
+                                                )
+                                                .border(
+                                                    width = if (isFocused) 1.5.dp else 1.dp,
+                                                    color = if (isFocused) Color(0xFF38BDF8) else Color(0xFFA78BFA).copy(alpha = 0.5f),
+                                                    shape = RoundedCornerShape(50)
+                                                )
+                                                .clickable(
+                                                    interactionSource = interactionSource,
+                                                    indication = null,
+                                                    enabled = !isTranslating
+                                                ) {
+                                                    if (translatedBio != null) {
+                                                        showTranslated = !showTranslated
+                                                    } else {
+                                                        isTranslating = true
+                                                        translationError = false
+                                                        scope.launch {
+                                                            val result = BiographyTranslator.translate(biography, matchingDetail.id.toString())
+                                                            result.onSuccess {
+                                                                translatedBio = it
+                                                                showTranslated = true
+                                                                isTranslating = false
+                                                            }.onFailure {
+                                                                translationError = true
+                                                                isTranslating = false
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (isTranslating) {
+                                                CircularProgressIndicator(
+                                                    color = Color(0xFF38BDF8),
+                                                    strokeWidth = 1.5.dp,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Çevriliyor...",
+                                                    color = Color.White.copy(alpha = 0.9f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Translate,
+                                                    contentDescription = "Çevir",
+                                                    tint = Color.White.copy(alpha = 0.9f),
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = if (showTranslated) "Orijinali Göster" else "Türkçeye Çevir",
+                                                    color = Color.White.copy(alpha = 0.9f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                
+                                if (translationError) {
+                                    Text(
+                                        text = "Çeviri alınamadı, tekrar dene",
+                                        color = Color(0xFFF87171),
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                Crossfade(targetState = if (showTranslated) translatedBio else biography, label = "bioCrossfade") { textToShow ->
+                                    Text(
+                                        text = textToShow ?: biography,
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        fontSize = if (isTv) 13.5.sp else 12.5.sp,
+                                        lineHeight = if (isTv) 20.sp else 18.sp
+                                    )
+                                }
                             }
                         } else if (birthSummary.isBlank() && placeOfBirth.isBlank() && topCredits.isEmpty()) {
                             Text(
