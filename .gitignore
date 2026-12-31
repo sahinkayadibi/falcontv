@@ -20,3 +20,4 @@ keystore.properties
 *.log
 hs_err_pid*
 replay_pid*
+.kotlin/
