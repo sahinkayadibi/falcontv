@@ -1,29 +1,72 @@
 package com.example.falcontv.ui.theme
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+@Immutable
+data class FalconGlassPalette(
+    val backgroundGradientStart: Color = Color(0xFF050814),
+    val backgroundGradientEnd: Color = Color(0xFF0A0F24),
+    val ambientPrimary: Color = Color(0xFF8B5CF6).copy(alpha = 0.14f),
+    val ambientSecondary: Color = Color(0xFFA78BFA).copy(alpha = 0.09f),
+    val glassSurface: Color = Color(0xFF0F1629).copy(alpha = 0.72f),
+    val glassShineStart: Color = Color.White.copy(alpha = 0.08f),
+    val glassShineEnd: Color = Color.White.copy(alpha = 0.02f),
+    val borderNormal: Color = Color.White.copy(alpha = 0.14f),
+    val accentPrimary: Color = Color(0xFF8B5CF6),
+    val accentSecondary: Color = Color(0xFFA855F7),
+    val textPrimary: Color = Color(0xFFF8FAFC),
+    val textSecondary: Color = Color(0xFF94A3B8),
+    val textMuted: Color = Color(0xFF64748B)
+)
+
+val LocalFalconGlassPalette = staticCompositionLocalOf { FalconGlassPalette() }
+
 object GlassTheme {
-    val BackgroundGradientStart = Color(0xFF050814)
-    val BackgroundGradientEnd = Color(0xFF0A0F24)
+    val BackgroundGradientStart: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.backgroundGradientStart
 
-    val AmbientNeonPurple = Color(0xFF8B5CF6).copy(alpha = 0.12f)
-    val AmbientElectricCyan = Color(0xFF06B6D4).copy(alpha = 0.10f)
+    val BackgroundGradientEnd: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.backgroundGradientEnd
 
-    val GlassSurface = Color(0xFF0F1629).copy(alpha = 0.72f)
-    val GlassShineStart = Color.White.copy(alpha = 0.08f)
-    val GlassShineEnd = Color.White.copy(alpha = 0.02f)
+    val AmbientNeonPurple: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.ambientPrimary
 
-    val BorderNormal = Color.White.copy(alpha = 0.14f)
+    val AmbientElectricCyan: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.ambientSecondary
 
-    // Active/Focused Gradient
-    val AccentCyan = Color(0xFF22D3EE)
-    val AccentPurple = Color(0xFFA855F7)
+    val GlassSurface: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.glassSurface
+
+    val GlassShineStart: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.glassShineStart
+
+    val GlassShineEnd: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.glassShineEnd
+
+    val BorderNormal: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.borderNormal
+
+    // Active/Focused Gradient — dynamically tracks active theme accent
+    val AccentCyan: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.accentPrimary
+
+    val AccentPurple: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.accentSecondary
 
     // Text Colors
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val TextPrimary: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.textPrimary
+
+    val TextSecondary: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.textSecondary
+
+    val TextMuted: Color
+        @Composable @ReadOnlyComposable get() = LocalFalconGlassPalette.current.textMuted
 }
 
 object GlassSpacing {

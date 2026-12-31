@@ -625,6 +625,8 @@ private fun CircularPlatformLogoItem(
             .width(70.dp)
             .semantics { contentDescription = platform.name }
     ) {
+        val glowAccentPrimary = GlassTheme.AccentCyan
+        val glowAccentSecondary = GlassTheme.AccentPurple
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -632,14 +634,14 @@ private fun CircularPlatformLogoItem(
                 .drawBehind {
                     if (isHighlighted) {
                         val glowColor = if (isReordering) {
-                            GlassTheme.AccentCyan.copy(alpha = 0.34f)
+                            glowAccentPrimary.copy(alpha = 0.34f)
                         } else {
-                            GlassTheme.AccentCyan.copy(alpha = 0.24f)
+                            glowAccentPrimary.copy(alpha = 0.24f)
                         }
                         val secondaryGlow = if (isReordering) {
-                            GlassTheme.AccentCyan.copy(alpha = 0.08f)
+                            glowAccentPrimary.copy(alpha = 0.08f)
                         } else {
-                            GlassTheme.AccentPurple.copy(alpha = 0.14f)
+                            glowAccentSecondary.copy(alpha = 0.14f)
                         }
                         drawCircle(
                             brush = Brush.radialGradient(

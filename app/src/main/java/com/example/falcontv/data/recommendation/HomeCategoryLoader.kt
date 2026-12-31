@@ -9,6 +9,7 @@ import com.example.falcontv.data.model.HOME_FOREIGN_MAX_BACKFILL_PAGES
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.HomeCategoryDateHelper
 import com.example.falcontv.data.model.HomeCategoryType
+import com.example.falcontv.data.model.KidsContentFilter
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.repository.MediaRepository
@@ -84,7 +85,7 @@ class HomeCategoryLoader(
         startPage: Int,
         existingIds: Set<String>
     ): HomeCategoryPageFetchResult {
-        return if (category == HomeCategoryType.TOP_10_TR) {
+        val raw = if (category == HomeCategoryType.TOP_10_TR) {
             fetchTop10TrPage(existingIds)
         } else if (category == HomeCategoryType.KIDS_ANIMATION_SERIES) {
             fetchKidsAnimationSeriesPage(category, startPage, existingIds)
@@ -94,6 +95,11 @@ class HomeCategoryLoader(
             fetchMixedDiscoverPage(category, startPage, existingIds)
         } else {
             fetchStandardDiscoverPage(category, startPage, existingIds)
+        }
+        return if (tmdbClient.isKidsMode) {
+            raw.copy(items = KidsContentFilter.filterItems(raw.items, isKidsMode = true))
+        } else {
+            raw
         }
     }
 
@@ -1090,7 +1096,8 @@ class HomeCategoryLoader(
                 year = releaseYear,
                 rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
                 genreIds = genreIds,
-                overview = overview?.trim()?.takeIf { it.isNotBlank() }
+                overview = overview?.trim()?.takeIf { it.isNotBlank() },
+                isAdult = adult
             )
         }
 
@@ -1109,7 +1116,8 @@ class HomeCategoryLoader(
                 year = releaseYear,
                 rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
                 genreIds = genreIds,
-                overview = overview?.trim()?.takeIf { it.isNotBlank() }
+                overview = overview?.trim()?.takeIf { it.isNotBlank() },
+                isAdult = adult
             )
         }
 

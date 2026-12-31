@@ -32,6 +32,11 @@ fun DeepNavyAmbientBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val bgStart = GlassTheme.BackgroundGradientStart
+    val bgEnd = GlassTheme.BackgroundGradientEnd
+    val ambientPrimary = GlassTheme.AmbientNeonPurple
+    val ambientSecondary = GlassTheme.AmbientElectricCyan
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -39,27 +44,24 @@ fun DeepNavyAmbientBackground(
                 // Main linear gradient
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(
-                            GlassTheme.BackgroundGradientStart,
-                            GlassTheme.BackgroundGradientEnd
-                        )
+                        colors = listOf(bgStart, bgEnd)
                     )
                 )
 
-                // Top left ambient light (Purple)
+                // Top left ambient light (Theme primary)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(GlassTheme.AmbientNeonPurple, Color.Transparent),
+                        colors = listOf(ambientPrimary, Color.Transparent),
                         center = Offset(size.width * 0.1f, size.height * 0.1f),
                         radius = size.width.coerceAtLeast(size.height) * 0.5f
                     ),
                     center = Offset(size.width * 0.1f, size.height * 0.1f)
                 )
 
-                // Bottom right ambient light (Cyan)
+                // Bottom right ambient light (Theme secondary)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(GlassTheme.AmbientElectricCyan, Color.Transparent),
+                        colors = listOf(ambientSecondary, Color.Transparent),
                         center = Offset(size.width * 0.9f, size.height * 0.9f),
                         radius = size.width.coerceAtLeast(size.height) * 0.5f
                     ),

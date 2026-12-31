@@ -146,7 +146,6 @@ private enum class QuickMediaFilter(val label: String) {
     TR_DUB("TR Dublaj")
 }
 
-private val QuickFilterPurple = Color(0xFF8B5CF6)
 
 private fun resolveQuickFilterGenreId(
     filter: QuickMediaFilter,
@@ -482,16 +481,16 @@ fun GenrePosterTabContent(
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        containerColor = Color(0xFF1E1E2C).copy(alpha = 0.85f),
-                        labelColor = Color(0xFFE5E7EB),
-                        selectedContainerColor = QuickFilterPurple,
-                        selectedLabelColor = Color.White
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                        labelColor = MaterialTheme.colorScheme.onSurface,
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = isSelected,
-                        borderColor = Color.White.copy(alpha = 0.14f),
-                        selectedBorderColor = Color(0xFFC4B5FD).copy(alpha = 0.85f),
+                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
                         borderWidth = 1.dp,
                         selectedBorderWidth = 1.5.dp
                     ),
@@ -501,7 +500,7 @@ fun GenrePosterTabContent(
                         .focusProperties { down = filterBarFocusRequester }
                         .tvFocusHighlight(
                             shape = RoundedCornerShape(20.dp),
-                            borderColor = QuickFilterPurple,
+                            borderColor = MaterialTheme.colorScheme.primary,
                             scaleOnFocus = 1.05f
                         )
                 )
@@ -796,7 +795,7 @@ fun GenrePosterTabContent(
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = QuickFilterPurple
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
                                             text = "Daha fazla yükleniyor...",
@@ -2267,7 +2266,7 @@ private fun LiveTvChannelListRow(
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "İzle",
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .padding(6.dp)
                         .fillMaxSize()

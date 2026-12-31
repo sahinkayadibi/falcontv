@@ -1,6 +1,10 @@
 package com.example.falcontv.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,9 +12,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,14 +37,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ChildCare
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
@@ -48,26 +63,44 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mail
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SentimentVerySatisfied
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +115,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -89,16 +123,22 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.falcontv.BuildConfig
 import com.example.falcontv.R
 import com.example.falcontv.data.model.AccountAuthMethod
 import com.example.falcontv.data.model.AccountSheetTab
+import com.example.falcontv.data.model.AccountTier
 import com.example.falcontv.data.model.AppLanguage
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AppSettings
@@ -108,11 +148,15 @@ import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.PlaybackSettings
+import com.example.falcontv.data.model.PresetAvatarOption
+import com.example.falcontv.data.model.ProfileAvatarCatalog
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.SourceSelectionMode
 import com.example.falcontv.data.model.SubtitleLanguagePreference
 import com.example.falcontv.data.model.SubtitleStyleDefaults
 import com.example.falcontv.data.model.UserAccount
+import com.example.falcontv.data.model.UserProfile
+import com.example.falcontv.data.model.UserProfilesState
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.repository.AiSettingsRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
@@ -122,6 +166,7 @@ import com.example.falcontv.ui.theme.GlassCard
 import com.example.falcontv.ui.theme.GlassSwitch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.roundToInt
 
 private data class SettingsRowModel(
@@ -154,6 +199,7 @@ private data class SettingsCategoryModel(
 @Composable
 fun SettingsTabContent(
     userAccount: UserAccount,
+    profilesState: UserProfilesState = UserProfilesState(),
     pairedDevices: List<PairedDevice>,
     playbackSettings: PlaybackSettings,
     appSettings: AppSettings,
@@ -167,6 +213,8 @@ fun SettingsTabContent(
     hiddenCount: Int,
     searchQuery: String,
     lastConfigUpdateMillis: Long = 0L,
+    onOpenProfileDialog: () -> Unit = {},
+    onQuickSwitchKidsMode: () -> Unit = {},
     onOpenAccountDialog: (AccountSheetTab) -> Unit,
     onSignOutAccount: () -> Unit,
     onOpenPlaybackSettings: (String) -> Unit,
@@ -748,72 +796,154 @@ fun SettingsTabContent(
     ) {
         // Marka & Profil Üst Başlık Kartı
         item(key = "settings_header_banner") {
+            val activeProfile = profilesState.activeProfile
+            var isBannerFocused by remember { mutableStateOf(false) }
             GlassCard(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                isFocused = isBannerFocused,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Yuvarlak kullanıcı avatarı (baş harf monogramı + ince neon halka)
-                        val initials = if (userAccount.isSignedIn && userAccount.displayName.isNotBlank()) {
-                            userAccount.displayName.take(1).uppercase()
-                        } else {
-                            "?"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
-                                .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = initials,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f)
+                            .onFocusChanged { isBannerFocused = it.hasFocus }
+                            .clickable { onOpenProfileDialog() }
+                            .padding(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ProfileAvatarView(
+                            profile = activeProfile,
+                            size = 60.dp,
+                            showBorder = true
+                        )
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text(
-                                    text = if (userAccount.isSignedIn) userAccount.displayName else "Misafir Kullanıcı",
+                                    text = activeProfile.name,
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (userAccount.isSignedIn) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f)
-                                ) {
-                                    Text(
-                                        text = if (userAccount.isSignedIn) "Bulut Hesabı" else "Standart",
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        fontWeight = FontWeight.Black,
-                                        color = Color.White,
-                                        fontSize = 11.sp
-                                    )
+                                AccountTierBadge(tier = activeProfile.tier)
+                                if (activeProfile.isKids) {
+                                    KidsProfileIndicatorBadge()
                                 }
                             }
-                            if (userAccount.isSignedIn && userAccount.email.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = when {
+                                    activeProfile.isKids -> "Çocuk Profili aktif • 13 yaş üstü içerikler engelli"
+                                    userAccount.isSignedIn && userAccount.email.isNotBlank() -> userAccount.email
+                                    else -> "Profili kişiselleştirmek veya değiştirmek için dokunun"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Profili Düzenle",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleOnFocus = 1.03f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenProfileDialog() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccountCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = userAccount.email,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "Profiller (${profilesState.profiles.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (activeProfile.isKids) {
+                                Color(0xFF10B981).copy(alpha = 0.22f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (activeProfile.isKids) Color(0xFF10B981) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleOnFocus = 1.03f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onQuickSwitchKidsMode() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ChildCare,
+                                    contentDescription = null,
+                                    tint = if (activeProfile.isKids) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (activeProfile.isKids) "Normal Profile Dön" else "Çocuk Profili",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center
@@ -1231,4 +1361,767 @@ private fun SettingsActionRow(
         }
     }
     } // closes Column
+}
+
+private fun resolvePresetAvatarIcon(iconKey: String): ImageVector = when (iconKey) {
+    "bolt" -> Icons.Default.Bolt
+    "movie" -> Icons.Default.Movie
+    "water" -> Icons.Default.WaterDrop
+    "star" -> Icons.Default.Star
+    "sparkles" -> Icons.Default.AutoAwesome
+    "crown" -> Icons.Default.WorkspacePremium
+    "gamepad" -> Icons.Default.SportsEsports
+    "music" -> Icons.Default.MusicNote
+    "child" -> Icons.Default.ChildCare
+    "face" -> Icons.Default.SentimentVerySatisfied
+    "rocket" -> Icons.Default.RocketLaunch
+    "pets" -> Icons.Default.Pets
+    else -> Icons.Default.AccountCircle
+}
+
+@Composable
+fun ProfileAvatarView(
+    profile: UserProfile,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier,
+    showBorder: Boolean = true,
+    overridePresetId: String? = null,
+    overridePreviewUri: Uri? = null,
+    ignoreCustomPath: Boolean = false
+) {
+    val preset = remember(profile.avatarPresetId, overridePresetId) {
+        ProfileAvatarCatalog.findPreset(overridePresetId ?: profile.avatarPresetId)
+    }
+    val customFile = remember(profile.customAvatarPath, ignoreCustomPath) {
+        if (ignoreCustomPath) null
+        else profile.customAvatarPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+    val borderColor = if (profile.isKids) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(preset.startColorHex), Color(preset.endColorHex))
+                )
+            )
+            .then(
+                if (showBorder) {
+                    Modifier.border(1.8.dp, borderColor, CircleShape)
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            overridePreviewUri != null -> {
+                AsyncImage(
+                    model = overridePreviewUri,
+                    contentDescription = profile.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            customFile != null -> {
+                AsyncImage(
+                    model = customFile,
+                    contentDescription = profile.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = resolvePresetAvatarIcon(preset.iconKey),
+                    contentDescription = profile.name,
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.54f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AccountTierBadge(
+    tier: AccountTier,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color(tier.badgeColorHex),
+        modifier = modifier
+    ) {
+        Text(
+            text = tier.label,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            fontWeight = FontWeight.Black,
+            color = Color(tier.badgeContentColorHex),
+            fontSize = 10.5.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun KidsProfileIndicatorBadge(
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color(0xFF10B981).copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, Color(0xFF10B981)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 2.dp else 3.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.ChildCare,
+                contentDescription = "Çocuk Profili",
+                tint = Color(0xFF34D399),
+                modifier = Modifier.size(if (compact) 11.dp else 13.dp)
+            )
+            Text(
+                text = if (compact) "Çocuk" else "Çocuk • 13-",
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF6EE7B7),
+                fontSize = if (compact) 9.5.sp else 10.5.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProfilePersonalizationDialog(
+    profilesState: UserProfilesState,
+    onSwitchProfile: (String) -> Unit,
+    onQuickSwitchKids: () -> Unit,
+    onCreateProfile: (
+        name: String,
+        isKids: Boolean,
+        tier: AccountTier,
+        avatarPresetId: String,
+        customAvatarUri: Uri?
+    ) -> Unit,
+    onUpdateProfile: (
+        profileId: String,
+        name: String,
+        isKids: Boolean,
+        tier: AccountTier,
+        avatarPresetId: String,
+        customAvatarUri: Uri?,
+        clearCustomAvatar: Boolean
+    ) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeProfile = profilesState.activeProfile
+    var isCreatingNew by remember { mutableStateOf(false) }
+    var editingProfileId by remember(activeProfile.id) { mutableStateOf(activeProfile.id) }
+
+    val targetProfile = remember(profilesState, editingProfileId, isCreatingNew) {
+        if (isCreatingNew) null
+        else profilesState.profiles.firstOrNull { it.id == editingProfileId } ?: activeProfile
+    }
+
+    var nameInput by remember(editingProfileId, isCreatingNew) {
+        mutableStateOf(targetProfile?.name ?: "")
+    }
+    var selectedTier by remember(editingProfileId, isCreatingNew) {
+        mutableStateOf(targetProfile?.tier ?: AccountTier.FREE)
+    }
+    var selectedKids by remember(editingProfileId, isCreatingNew) {
+        mutableStateOf(targetProfile?.isKids ?: false)
+    }
+    var selectedPresetId by remember(editingProfileId, isCreatingNew) {
+        mutableStateOf(targetProfile?.avatarPresetId ?: "falcon")
+    }
+    var pendingGalleryUri by remember(editingProfileId, isCreatingNew) {
+        mutableStateOf<Uri?>(null)
+    }
+    var clearCustomAvatar by remember(editingProfileId, isCreatingNew) {
+        mutableStateOf(false)
+    }
+
+    val fallbackContentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            pendingGalleryUri = uri
+            clearCustomAvatar = false
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pendingGalleryUri = uri
+            clearCustomAvatar = false
+        }
+    }
+
+    val launchGalleryPicker: () -> Unit = {
+        val launched = runCatching {
+            photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }.isSuccess
+        if (!launched) {
+            runCatching { fallbackContentPicker.launch("image/*") }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 620.dp)
+                .heightIn(max = 720.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isCreatingNew) "Yeni Profil Oluştur" else "Profil Kişiselleştirme",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Profil değiştir, avatar/fotoğraf seç veya 13+ Çocuk Profilini aç",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Profile switcher row
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Profiller",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.04f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onQuickSwitchKids()
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ChildCare,
+                                    contentDescription = null,
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (profilesState.isKidsMode) "Normal Profile Geç" else "Tek Tık Çocuk Profili",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF6EE7B7)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        profilesState.profiles.forEach { profile ->
+                            val isActive = profile.id == profilesState.activeProfileId && !isCreatingNew
+                            val isBeingEdited = profile.id == editingProfileId && !isCreatingNew
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isBeingEdited) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                },
+                                border = BorderStroke(
+                                    width = if (isBeingEdited) 1.8.dp else 1.dp,
+                                    color = if (isBeingEdited) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .widthIn(min = 104.dp)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        isCreatingNew = false
+                                        editingProfileId = profile.id
+                                        onSwitchProfile(profile.id)
+                                    }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box {
+                                        ProfileAvatarView(profile = profile, size = 44.dp, showBorder = isActive)
+                                        if (isActive) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Aktif",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = profile.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        AccountTierBadge(tier = profile.tier)
+                                        if (profile.isKids) {
+                                            KidsProfileIndicatorBadge(compact = true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // + Yeni Profil
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isCreatingNew) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (isCreatingNew) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .widthIn(min = 96.dp)
+                                .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    isCreatingNew = true
+                                    nameInput = ""
+                                    selectedTier = AccountTier.FREE
+                                    selectedKids = false
+                                    selectedPresetId = "falcon"
+                                    pendingGalleryUri = null
+                                    clearCustomAvatar = false
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Yeni Profil",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Yeni Profil",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                // Preview + Name Input
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    val previewProfile = UserProfile(
+                        id = targetProfile?.id ?: "new_preview",
+                        name = nameInput.ifBlank { if (selectedKids) "Çocuk" else "Yeni Profil" },
+                        isKids = selectedKids,
+                        tier = selectedTier,
+                        avatarPresetId = selectedPresetId,
+                        customAvatarPath = if (isCreatingNew || clearCustomAvatar) null else targetProfile?.customAvatarPath
+                    )
+                    ProfileAvatarView(
+                        profile = previewProfile,
+                        size = 64.dp,
+                        showBorder = true,
+                        overridePresetId = selectedPresetId,
+                        overridePreviewUri = pendingGalleryUri,
+                        ignoreCustomPath = clearCustomAvatar
+                    )
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { if (it.length <= 28) nameInput = it },
+                        label = { Text("Hesap Adı") },
+                        placeholder = { Text(if (selectedKids) "Örn: Çocuk" else "Örn: Şahin") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            focusedLabelColor = MaterialTheme.colorScheme.primary,
+                            cursorColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Avatar selection (Gallery + Presets)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Profil Resmi",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (pendingGalleryUri != null || (!clearCustomAvatar && !targetProfile?.customAvatarPath.isNullOrBlank())) {
+                                TextButton(onClick = {
+                                    pendingGalleryUri = null
+                                    clearCustomAvatar = true
+                                }) {
+                                    Text("Fotoğrafı Kaldır", fontSize = 12.sp)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = launchGalleryPicker,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleOnFocus = 1.03f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Galeriden Seç",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ProfileAvatarCatalog.PRESETS.forEach { preset: PresetAvatarOption ->
+                            val isChosen = selectedPresetId == preset.id &&
+                                pendingGalleryUri == null &&
+                                (clearCustomAvatar || targetProfile?.customAvatarPath.isNullOrBlank())
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(Color(preset.startColorHex), Color(preset.endColorHex))
+                                        )
+                                    )
+                                    .border(
+                                        width = if (isChosen) 2.5.dp else 1.dp,
+                                        color = if (isChosen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        selectedPresetId = preset.id
+                                        pendingGalleryUri = null
+                                        clearCustomAvatar = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = resolvePresetAvatarIcon(preset.iconKey),
+                                    contentDescription = preset.label,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Account Tier (Premium / Lite / Free)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Hesap Türü",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AccountTier.entries.forEach { tier ->
+                            val isSelected = selectedTier == tier
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.8.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.04f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedTier = tier }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    AccountTierBadge(tier = tier)
+                                    Text(
+                                        text = when (tier) {
+                                            AccountTier.PREMIUM -> "Tam Paket"
+                                            AccountTier.LITE -> "Hafif Paket"
+                                            AccountTier.FREE -> "Ücretsiz"
+                                        },
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Kids Profile Toggle (13+ filter)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selectedKids) {
+                        Color(0xFF10B981).copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (selectedKids) Color(0xFF10B981) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.01f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            selectedKids = !selectedKids
+                            if (selectedKids && !ProfileAvatarCatalog.findPreset(selectedPresetId).isKidsFriendly) {
+                                selectedPresetId = "kids_star"
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = if (selectedKids) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Çocuk Profili (13+ İçerik Koruması)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "13 yaş üstü, yetişkin ve Korku/Gerilim/Suç içerikleri engellenir; Aile ve Animasyon öncelikli gösterilir.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        GlassSwitch(checked = selectedKids)
+                    }
+                }
+
+                // Bottom Action Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!isCreatingNew && profilesState.profiles.size > 1 && targetProfile != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDeleteProfile(targetProfile.id)
+                                isCreatingNew = false
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.03f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Sil", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                    ) {
+                        Text("Kapat", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+
+                    Button(
+                        onClick = {
+                            val cleanName = nameInput.trim().ifBlank {
+                                if (selectedKids) "Çocuk" else "Falcon İzleyici"
+                            }
+                            if (isCreatingNew) {
+                                onCreateProfile(
+                                    cleanName,
+                                    selectedKids,
+                                    selectedTier,
+                                    selectedPresetId,
+                                    pendingGalleryUri
+                                )
+                            } else if (targetProfile != null) {
+                                onUpdateProfile(
+                                    targetProfile.id,
+                                    cleanName,
+                                    selectedKids,
+                                    selectedTier,
+                                    selectedPresetId,
+                                    pendingGalleryUri,
+                                    clearCustomAvatar
+                                )
+                            }
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.04f)
+                    ) {
+                        Text(
+                            text = if (isCreatingNew) "Profili Oluştur" else "Kaydet",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

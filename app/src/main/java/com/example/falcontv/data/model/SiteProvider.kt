@@ -85,7 +85,9 @@ data class ContentItem(
     val platforms: List<String>? = null,
     val platformLogoUrl: String? = null,
     val isPlatformLogoSquare: Boolean = false,
-    val overview: String? = null
+    val overview: String? = null,
+    val isAdult: Boolean = false,
+    val ageRating: String = ""
 )
 
 data class CastMember(

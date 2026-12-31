@@ -1,6 +1,7 @@
 package com.example.falcontv.ui.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -10,6 +11,7 @@ import com.example.falcontv.BuildConfig
 import com.example.falcontv.data.cast.CastPlaybackPayload
 import com.example.falcontv.data.cast.FalconCastProtocol
 import com.example.falcontv.data.model.AccountSheetTab
+import com.example.falcontv.data.model.AccountTier
 import com.example.falcontv.data.model.AppLanguage
 import com.example.falcontv.data.model.AppOrientationMode
 import com.example.falcontv.data.model.AppSettings
@@ -32,6 +34,7 @@ import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.HomeCategoryDateHelper
 import com.example.falcontv.data.model.HomeCategoryRowState
 import com.example.falcontv.data.model.HomeCategoryType
+import com.example.falcontv.data.model.KidsContentFilter
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.MyListSection
@@ -53,6 +56,9 @@ import com.example.falcontv.data.model.TrackedSeriesRef
 import com.example.falcontv.data.model.UnseenNewEpisode
 import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserM3uPlaylist
+import com.example.falcontv.data.model.UserProfile
+import com.example.falcontv.data.model.UserProfileManager
+import com.example.falcontv.data.model.UserProfilesState
 import com.example.falcontv.data.model.VideoAspectRatio
 import com.example.falcontv.data.model.VideoQualityPreference
 import com.example.falcontv.data.model.WatchProgress
@@ -212,6 +218,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _userAccount = MutableStateFlow(UserAccount())
     val userAccount: StateFlow<UserAccount> = _userAccount.asStateFlow()
+
+    private val profileManager = UserProfileManager(application)
+    val profilesState: StateFlow<UserProfilesState> = profileManager.state
+
+    val isKidsModeActive: Boolean
+        get() = profileManager.isKidsMode
+
+    private val _isProfileDialogVisible = MutableStateFlow(false)
+    val isProfileDialogVisible: StateFlow<Boolean> = _isProfileDialogVisible.asStateFlow()
+
+    private val _kidsContentBlockedNotice = MutableStateFlow<String?>(null)
+    val kidsContentBlockedNotice: StateFlow<String?> = _kidsContentBlockedNotice.asStateFlow()
 
     private val _playbackSettings = MutableStateFlow(PlaybackSettings())
     val playbackSettings: StateFlow<PlaybackSettings> = _playbackSettings.asStateFlow()
@@ -598,12 +616,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeFolder: StateFlow<String?> = _activeFolder.asStateFlow()
 
     init {
+        tmdbClient.isKidsMode = profileManager.isKidsMode
         refreshSavedRepos()
         refreshFavorites()
         refreshSavedItems()
         refreshDownloadedItems()
         refreshHiddenItems()
         refreshUserAccount()
+        if (_userAccount.value.isSignedIn && _userAccount.value.displayName.isNotBlank()) {
+            profileManager.syncDefaultNameFromAccount(_userAccount.value.displayName)
+        }
         refreshPairedDevices()
         refreshPlaybackSettings()
         refreshAppSettings()
@@ -629,6 +651,169 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleLightweightStartupEpisodeCheck()
         _lastConfigUpdateMillis.value = repository.getRemoteConfigLastUpdateTime()
         syncRemoteConfigInBackground()
+    }
+
+    fun openProfileDialog() {
+        _isProfileDialogVisible.value = true
+    }
+
+    fun dismissProfileDialog() {
+        _isProfileDialogVisible.value = false
+    }
+
+    fun dismissKidsContentBlockedNotice() {
+        _kidsContentBlockedNotice.value = null
+    }
+
+    fun switchProfile(profileId: String) {
+        val wasKids = profileManager.isKidsMode
+        val next = profileManager.switchProfile(profileId)
+        onKidsModeMaybeChanged(wasKids = wasKids, nowKids = next.isKids)
+    }
+
+    fun switchToKidsProfile() {
+        val wasKids = profileManager.isKidsMode
+        val next = profileManager.switchToKidsProfile()
+        onKidsModeMaybeChanged(wasKids = wasKids, nowKids = next.isKids)
+    }
+
+    fun switchToAdultProfile() {
+        val wasKids = profileManager.isKidsMode
+        val next = profileManager.switchToAdultProfile()
+        onKidsModeMaybeChanged(wasKids = wasKids, nowKids = next.isKids)
+    }
+
+    fun createUserProfile(
+        name: String,
+        isKids: Boolean,
+        tier: AccountTier,
+        avatarPresetId: String,
+        customAvatarUri: Uri? = null,
+        activateImmediately: Boolean = true
+    ): UserProfile {
+        val wasKids = profileManager.isKidsMode
+        val created = profileManager.createProfile(
+            name = name,
+            isKids = isKids,
+            tier = tier,
+            avatarPresetId = avatarPresetId,
+            customAvatarPath = null,
+            activateImmediately = activateImmediately
+        )
+        val finalProfile = if (customAvatarUri != null) {
+            val copiedPath = profileManager.copyGalleryImageToProfileAvatar(created.id, customAvatarUri)
+            if (!copiedPath.isNullOrBlank()) {
+                profileManager.updateProfile(profileId = created.id, customAvatarPath = copiedPath) ?: created
+            } else {
+                created
+            }
+        } else {
+            created
+        }
+        if (activateImmediately) {
+            onKidsModeMaybeChanged(wasKids = wasKids, nowKids = finalProfile.isKids)
+        }
+        return finalProfile
+    }
+
+    fun updateUserProfile(
+        profileId: String,
+        name: String? = null,
+        isKids: Boolean? = null,
+        tier: AccountTier? = null,
+        avatarPresetId: String? = null,
+        customAvatarUri: Uri? = null,
+        clearCustomAvatar: Boolean = false
+    ) {
+        val wasKids = profileManager.isKidsMode
+        val copiedPath = if (customAvatarUri != null && !clearCustomAvatar) {
+            profileManager.copyGalleryImageToProfileAvatar(profileId, customAvatarUri)
+        } else {
+            null
+        }
+        profileManager.updateProfile(
+            profileId = profileId,
+            name = name,
+            isKids = isKids,
+            tier = tier,
+            avatarPresetId = avatarPresetId,
+            customAvatarPath = copiedPath,
+            clearCustomAvatar = clearCustomAvatar
+        )
+        onKidsModeMaybeChanged(wasKids = wasKids, nowKids = profileManager.isKidsMode)
+    }
+
+    fun deleteUserProfile(profileId: String): Boolean {
+        val wasKids = profileManager.isKidsMode
+        val deleted = profileManager.deleteProfile(profileId)
+        if (deleted) {
+            onKidsModeMaybeChanged(wasKids = wasKids, nowKids = profileManager.isKidsMode)
+        }
+        return deleted
+    }
+
+    private fun onKidsModeMaybeChanged(wasKids: Boolean, nowKids: Boolean) {
+        tmdbClient.isKidsMode = nowKids
+        if (wasKids == nowKids) return
+
+        homeCategoryJobs.values.forEach { it.cancel() }
+        homeCategoryJobs.clear()
+        movieDiscoverCache.clear()
+        seriesDiscoverCache.clear()
+        platformContentCache.clear()
+        homeCategoryLoader.clearTransientRecommendationCache()
+
+        _heroBannerItems.value = emptyList()
+        _homeFeaturedMovies.value = emptyList()
+        _homeFeaturedSeries.value = emptyList()
+        _homeCategoryRows.value = emptyMap()
+
+        if (nowKids) {
+            (_catalogState.value as? CatalogUiState.Success)?.let { success ->
+                _catalogState.value = CatalogUiState.Success(
+                    KidsContentFilter.filterItems(success.items, isKidsMode = true)
+                )
+            }
+            (_movieGenreState.value as? CatalogUiState.Success)?.let { success ->
+                _movieGenreState.value = CatalogUiState.Success(
+                    KidsContentFilter.filterItems(success.items, isKidsMode = true)
+                )
+            }
+            (_seriesGenreState.value as? CatalogUiState.Success)?.let { success ->
+                _seriesGenreState.value = CatalogUiState.Success(
+                    KidsContentFilter.filterItems(success.items, isKidsMode = true)
+                )
+            }
+            (_platformContentState.value as? CatalogUiState.Success)?.let { success ->
+                _platformContentState.value = CatalogUiState.Success(
+                    KidsContentFilter.filterItems(success.items, isKidsMode = true)
+                )
+            }
+            val openDetail = _selectedContentDetail.value
+            if (openDetail != null && !KidsContentFilter.isAllowedContentDetail(openDetail)) {
+                _selectedContentDetail.value = null
+            }
+            if (KidsContentFilter.isBlockedGenreId(_selectedMovieGenreId.value)) {
+                _selectedMovieGenreId.value = 0
+            }
+            if (KidsContentFilter.isBlockedGenreId(_selectedSeriesGenreId.value)) {
+                _selectedSeriesGenreId.value = 0
+            }
+        }
+
+        loadHomeShowcaseData()
+        HomeCategoryType.ORDERED_LIST.take(4).forEach { cat ->
+            ensureHomeCategoryLoaded(cat, forceRefresh = true)
+        }
+        if (_activeBottomTab.value == BottomNavTab.MOVIES || _movieGenreState.value is CatalogUiState.Success) {
+            loadMoviesCatalog(forceRefresh = true)
+        }
+        if (_activeBottomTab.value == BottomNavTab.SERIES || _seriesGenreState.value is CatalogUiState.Success) {
+            loadSeriesCatalog(forceRefresh = true)
+        }
+        _selectedPlatform.value?.let { platform ->
+            loadContentForPlatform(platform)
+        }
     }
 
     fun onAppResumed() {
@@ -2333,9 +2518,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         genreIds = tv.genreIds,
                         platforms = platformsTag,
                         platformLogoUrl = singleFilterPlatformLogoUrl,
-                        isPlatformLogoSquare = singleFilterPlatformLogoUrl != null
+                        isPlatformLogoSquare = singleFilterPlatformLogoUrl != null,
+                        isAdult = tv.adult
                     )
-                }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
+                }.distinctBy { it.id }
+                    .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+                    .let { applyCachedPlatformLogos(it) }
                 DiscoverPageFetchResult(
                     items = mapped,
                     totalPages = body.totalPages.coerceIn(1, 500),
@@ -2372,9 +2560,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         genreIds = m.genreIds,
                         platforms = platformsTag,
                         platformLogoUrl = singleFilterPlatformLogoUrl,
-                        isPlatformLogoSquare = singleFilterPlatformLogoUrl != null
+                        isPlatformLogoSquare = singleFilterPlatformLogoUrl != null,
+                        isAdult = m.adult
                     )
-                }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
+                }.distinctBy { it.id }
+                    .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+                    .let { applyCachedPlatformLogos(it) }
                 DiscoverPageFetchResult(
                     items = mapped,
                     totalPages = body.totalPages.coerceIn(1, 500),
@@ -3653,9 +3844,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             providerName = platform.name,
                             year = year,
                             rating = DiscoveryCatalogs.formatImdbScore(best.voteAverage),
+                            genreIds = best.genreIds,
                             platforms = listOf(platform.id),
                             platformLogoUrl = assignedPlatformLogoUrl,
-                            isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon
+                            isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon,
+                            isAdult = best.adult
                         )
                     }
                 }.awaitAll().filterNotNull()
@@ -3664,7 +3857,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 initialDistinct
             }
-        }
+        }.let { KidsContentFilter.filterItems(it, isKidsModeActive) }
         if (items.isNotEmpty()) {
             platformContentCache[platform.id] = items
         }
@@ -3761,9 +3954,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 year = m.releaseYear,
                                 rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
                                 genreIds = m.genreIds,
-                                overview = m.overview?.trim()?.takeIf { it.isNotBlank() }
+                                overview = m.overview?.trim()?.takeIf { it.isNotBlank() },
+                                isAdult = m.adult
                             )
-                        }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
+                        }.distinctBy { it.id }
+                            .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+                            .let { applyCachedPlatformLogos(it) }
                     }
                     if (movies.isNotEmpty()) break
                 }
@@ -3817,9 +4013,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 year = tv.releaseYear,
                                 rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
                                 genreIds = tv.genreIds,
-                                overview = tv.overview?.trim()?.takeIf { it.isNotBlank() }
+                                overview = tv.overview?.trim()?.takeIf { it.isNotBlank() },
+                                isAdult = tv.adult
                             )
-                        }.distinctBy { it.id }.let { applyCachedPlatformLogos(it) }
+                        }.distinctBy { it.id }
+                            .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+                            .let { applyCachedPlatformLogos(it) }
                     }
                     if (series.isNotEmpty()) break
                 }
@@ -4500,7 +4699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             item.detailUrl.trim().lowercase(Locale.ROOT).ifBlank {
                                 "${item.title.trim().lowercase(Locale.ROOT)}_${item.category.trim().lowercase(Locale.ROOT)}"
                             }
-                        }
+                        }.let { KidsContentFilter.filterItems(it, isKidsModeActive) }
                         _isRemoteSearchResult.value = true
                         _catalogState.value = CatalogUiState.Success(uniqueItems)
                     }.onFailure { err ->
@@ -4569,6 +4768,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val merged = ProviderContentMatcher.mergeGlobalSearchResults(tmdbItems, providerItems)
+                        .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
                     _isRemoteSearchResult.value = true
                     _catalogState.value = CatalogUiState.Success(merged)
                 }
@@ -4587,6 +4787,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return result.mapNotNull { item ->
             val mediaType = item.mediaType?.lowercase(Locale.ROOT) ?: return@mapNotNull null
             if (mediaType != "movie" && mediaType != "tv") return@mapNotNull null
+            if (isKidsModeActive && !KidsContentFilter.isAllowedTmdbSearchResult(item)) return@mapNotNull null
 
             val title = (if (mediaType == "tv") item.name else item.title)
                 ?.takeIf { it.isNotBlank() }
@@ -4614,9 +4815,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 category = if (mediaType == "tv") "Dizi" else "Film",
                 providerName = "TMDb",
                 year = year,
-                rating = DiscoveryCatalogs.formatImdbScore(item.voteAverage)
+                rating = DiscoveryCatalogs.formatImdbScore(item.voteAverage),
+                genreIds = item.genreIds,
+                isAdult = item.adult
             )
         }.distinctBy { it.detailUrl }
+            .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
     }
 
     fun getAllCatalogItems(): List<ContentItem> {
@@ -4638,7 +4842,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return itemsList.distinctBy { item ->
             val key = HiddenContentHelper.canonicalKey(item.detailUrl)
             if (key.isNotBlank()) key else HiddenContentHelper.normalizeTitle(item.title)
-        }
+        }.let { KidsContentFilter.filterItems(it, isKidsModeActive, prioritizeKids = false) }
     }
 
     fun getSimilarItems(
@@ -4809,6 +5013,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openContentDetail(contentItem: ContentItem) {
+        if (isKidsModeActive && !KidsContentFilter.isAllowedContentItem(contentItem)) {
+            _kidsContentBlockedNotice.value = "\"${contentItem.title}\" içeriği 13+ yaş sınırı veya türü nedeniyle Çocuk Profili'nde engellendi."
+            return
+        }
         // 1) If this item is a favorited/saved Live TV or M3U channel, play it directly without scraping HTML
         val matchedLiveChannel = _liveTvChannels.value.firstOrNull { ch ->
             ch.id == contentItem.id ||
@@ -4917,6 +5125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var tmdbLastAiredKey: String? = null
                 var resolvedPlatformInfo: PlatformLogoInfo? = null
                 var ageRating = ""
+                var resolvedAdultFlag = contentItem.isAdult
                 var smartSigns = emptyList<com.example.falcontv.data.model.SmartSign>()
                 var movieCollection: ContentCollection? = null
 
@@ -4983,6 +5192,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             tmdbVoteCount = tv.voteCount
                             if (!tv.genres.isNullOrEmpty()) genres = tv.genres.map { it.name }
                             ageRating = tv.computedAgeRating
+                            resolvedAdultFlag = resolvedAdultFlag || (tv.adult == true)
                             smartSigns = tv.getComputedSmartSigns()
                             castList = tv.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
@@ -5020,6 +5230,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             duration = m.formattedDuration
                             if (!m.genres.isNullOrEmpty()) genres = m.genres.map { it.name }
                             ageRating = m.computedAgeRating
+                            resolvedAdultFlag = resolvedAdultFlag || (m.adult == true)
                             smartSigns = m.getComputedSmartSigns()
                             castList = m.credits?.cast?.take(14)?.map {
                                 CastMember(it.name, it.character ?: "Oyuncu", it.fullProfileUrl, personId = it.id)
@@ -5125,8 +5336,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     collection = movieCollection
                 )
 
+                if (isKidsModeActive && !KidsContentFilter.isAllowedContentDetail(baseTmdbDetail, isAdultFlag = resolvedAdultFlag)) {
+                    _selectedContentDetail.value = null
+                    _isLoadingDetail.value = false
+                    _kidsContentBlockedNotice.value = "\"${baseTmdbDetail.title}\" içeriği 13+ yaş sınırı nedeniyle Çocuk Profili'nde engellendi."
+                    return@launch
+                }
+
                 _selectedContentDetail.value = baseTmdbDetail.copy(
-                    similarItems = getSimilarItems(contentItem, baseTmdbDetail, tmdbRecs)
+                    similarItems = KidsContentFilter.filterItems(
+                        getSimilarItems(contentItem, baseTmdbDetail, tmdbRecs),
+                        isKidsMode = isKidsModeActive,
+                        prioritizeKids = false
+                    )
                 )
                 _isLoadingDetail.value = false
                 if (resolvedPlatformInfo?.hasLogo == true) {
@@ -5349,11 +5571,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val updatedSimilar = getSimilarItems(contentItem, finalDetail, tmdbRecs)
 
-                _selectedContentDetail.value = finalDetail.copy(
+                val finalResolvedDetail = finalDetail.copy(
                     description = cleanDescription,
                     isSeries = detectedIsSeries,
-                    similarItems = updatedSimilar
+                    similarItems = KidsContentFilter.filterItems(
+                        updatedSimilar,
+                        isKidsMode = isKidsModeActive,
+                        prioritizeKids = false
+                    )
                 )
+
+                if (isKidsModeActive && !KidsContentFilter.isAllowedContentDetail(finalResolvedDetail, isAdultFlag = contentItem.isAdult)) {
+                    _selectedContentDetail.value = null
+                    _isLoadingDetail.value = false
+                    _kidsContentBlockedNotice.value = "\"${finalResolvedDetail.title}\" içeriği 13+ yaş sınırı nedeniyle Çocuk Profili'nde engellendi."
+                    return@launch
+                }
+
+                _selectedContentDetail.value = finalResolvedDetail
                 _isLoadingDetail.value = false
                 if (detectedIsSeries && finalDetail.episodes.isNotEmpty()) {
                     syncSeriesEpisodeBaselineOnDetailOpened(

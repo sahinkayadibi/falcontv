@@ -268,8 +268,12 @@ fun TvCinematicHeroArea(
                         Button(
                             onClick = { onPlayHeroNow(currentHero) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isPlayFocused) Color.White else Color(0x33FFFFFF),
-                                contentColor = if (isPlayFocused) Color.Black else Color.White
+                                containerColor = if (isPlayFocused) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)
+                                },
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
                                 .focusRequester(heroPlayFocusRequester)
@@ -314,8 +318,12 @@ fun TvCinematicHeroArea(
                         Button(
                             onClick = { onOpenHeroDetails(currentHero) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isDetailsFocused) Color.White else Color(0x33FFFFFF),
-                                contentColor = if (isDetailsFocused) Color.Black else Color.White
+                                containerColor = if (isDetailsFocused) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color(0x33FFFFFF)
+                                },
+                                contentColor = if (isDetailsFocused) MaterialTheme.colorScheme.onPrimary else Color.White
                             ),
                             modifier = Modifier
                                 .focusRequester(detailsFocusRequester)

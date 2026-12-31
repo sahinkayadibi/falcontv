@@ -76,6 +76,7 @@ import com.example.falcontv.ui.screens.HomeScreen
 import com.example.falcontv.ui.screens.IntroScreen
 import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
+import com.example.falcontv.ui.screens.ProfilePersonalizationDialog
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
 import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
@@ -174,6 +175,9 @@ fun FalconTvApp(
     val downloadedItems by viewModel.downloadedItems.collectAsState()
     val hiddenItems by viewModel.hiddenItems.collectAsState()
     val userAccount by viewModel.userAccount.collectAsState()
+    val profilesState by viewModel.profilesState.collectAsState()
+    val isProfileDialogVisible by viewModel.isProfileDialogVisible.collectAsState()
+    val kidsContentBlockedNotice by viewModel.kidsContentBlockedNotice.collectAsState()
     val pairedDevices by viewModel.pairedDevices.collectAsState()
     val syncStatus by viewModel.syncStatus.collectAsState()
     val localPairingCode by viewModel.localPairingCode.collectAsState()
@@ -314,6 +318,14 @@ fun FalconTvApp(
         }
     }
 
+    LaunchedEffect(kidsContentBlockedNotice) {
+        val notice = kidsContentBlockedNotice ?: return@LaunchedEffect
+        runCatching {
+            Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+        }
+        viewModel.dismissKidsContentBlockedNotice()
+    }
+
     ForceHideImeOnPauseEffect()
 
     LaunchedEffect(showSplashOverlay, hasNotificationPermission, isTvDevice) {
@@ -368,6 +380,7 @@ fun FalconTvApp(
             isProviderManagerVisible ||
             isSourceDialogVisible ||
             accountDialogMode != null ||
+            isProfileDialogVisible ||
             showM3uManagerSheet ||
             playbackSettingsSection != null ||
             appSettingsSection != null ||
@@ -755,6 +768,7 @@ fun FalconTvApp(
                     onDownload = { viewModel.downloadSelectedContent() },
                     isHidden = isDetailHidden,
                     onToggleHidden = { viewModel.toggleSelectedContentHidden() },
+                    isKidsMode = profilesState.isKidsMode,
 
                     isExtractingStream = isExtractingStream || sniffingPageUrl != null,
                     streamExtractError = streamExtractError,
@@ -776,6 +790,43 @@ fun FalconTvApp(
         }
 
         // Account Sheet (1. Hesap: Mail ile giriş / Eşleştirme kodu / Eşleştirilmiş Cihazlar)
+        if (isProfileDialogVisible) {
+            ProfilePersonalizationDialog(
+                profilesState = profilesState,
+                onSwitchProfile = { profileId -> viewModel.switchProfile(profileId) },
+                onQuickSwitchKids = {
+                    if (profilesState.isKidsMode) {
+                        viewModel.switchToAdultProfile()
+                    } else {
+                        viewModel.switchToKidsProfile()
+                    }
+                },
+                onCreateProfile = { name, isKids, tier, presetId, uri ->
+                    viewModel.createUserProfile(
+                        name = name,
+                        isKids = isKids,
+                        tier = tier,
+                        avatarPresetId = presetId,
+                        customAvatarUri = uri,
+                        activateImmediately = true
+                    )
+                },
+                onUpdateProfile = { id, name, isKids, tier, presetId, uri, clearCustom ->
+                    viewModel.updateUserProfile(
+                        profileId = id,
+                        name = name,
+                        isKids = isKids,
+                        tier = tier,
+                        avatarPresetId = presetId,
+                        customAvatarUri = uri,
+                        clearCustomAvatar = clearCustom
+                    )
+                },
+                onDeleteProfile = { id -> viewModel.deleteUserProfile(id) },
+                onDismiss = { viewModel.dismissProfileDialog() }
+            )
+        }
+
         accountDialogMode?.let { mode ->
             AccountSheet(
                 account = userAccount,

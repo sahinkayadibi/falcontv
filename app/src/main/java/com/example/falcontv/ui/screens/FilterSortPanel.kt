@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -80,6 +81,12 @@ fun FilterSortPanel(
                 )
                 Spacer(modifier = Modifier.height(16.dp))
 
+                val chipColors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                )
+
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
@@ -96,6 +103,7 @@ fun FilterSortPanel(
                                     selected = filterState.sortOrder == order,
                                     onClick = { onUpdateFilter { it.copy(sortOrder = order) } },
                                     label = { Text(order.label) },
+                                    colors = chipColors,
                                     modifier = Modifier.tvFocusHighlight()
                                 )
                             }
@@ -118,6 +126,7 @@ fun FilterSortPanel(
                                         }
                                     },
                                     label = { Text(genre.name) },
+                                    colors = chipColors,
                                     modifier = Modifier.tvFocusHighlight()
                                 )
                             }
@@ -134,6 +143,7 @@ fun FilterSortPanel(
                                     selected = filterState.minRating == rating,
                                     onClick = { onUpdateFilter { it.copy(minRating = rating) } },
                                     label = { Text(if (rating == 0.0) "Tümü" else "$rating+") },
+                                    colors = chipColors,
                                     modifier = Modifier.tvFocusHighlight()
                                 )
                             }
@@ -156,6 +166,7 @@ fun FilterSortPanel(
                                         }
                                     },
                                     label = { Text(platform.name) },
+                                    colors = chipColors,
                                     modifier = Modifier.tvFocusHighlight()
                                 )
                             }
@@ -171,6 +182,7 @@ fun FilterSortPanel(
                                     selected = filterState.originFilter == origin,
                                     onClick = { onUpdateFilter { it.copy(originFilter = origin) } },
                                     label = { Text(origin.label) },
+                                    colors = chipColors,
                                     modifier = Modifier.tvFocusHighlight()
                                 )
                             }
@@ -208,6 +220,7 @@ fun FilterSortPanel(
                                         }
                                     },
                                     label = { Text(yearLabel) },
+                                    colors = chipColors,
                                     modifier = Modifier.tvFocusHighlight()
                                 )
                             }

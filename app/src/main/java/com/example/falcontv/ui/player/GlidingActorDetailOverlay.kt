@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -137,11 +138,13 @@ internal fun GlidingActorDetailOverlay(
     }
 
     val cardShape = RoundedCornerShape(20.dp)
-    val borderBrush = remember {
+    val themePrimary = MaterialTheme.colorScheme.primary
+    val themeSecondary = MaterialTheme.colorScheme.secondary
+    val borderBrush = remember(themePrimary, themeSecondary) {
         Brush.linearGradient(
             colors = listOf(
-                Color(0xFF38BDF8).copy(alpha = 0.68f),
-                Color(0xFFA855F7).copy(alpha = 0.74f)
+                themePrimary.copy(alpha = 0.72f),
+                themeSecondary.copy(alpha = 0.72f)
             )
         )
     }
@@ -304,7 +307,7 @@ internal fun GlidingActorDetailOverlay(
                                 .size(photoSize)
                                 .clip(CircleShape)
                                 .border(1.5.dp, borderBrush, CircleShape)
-                                .background(Color(0xFF8B5CF6).copy(alpha = 0.28f)),
+                                .background(themePrimary.copy(alpha = 0.28f)),
                             contentAlignment = Alignment.Center
                         ) {
                             if (initials.isNotEmpty()) {
@@ -342,7 +345,7 @@ internal fun GlidingActorDetailOverlay(
                         if (charName.isNotBlank()) {
                             Text(
                                 text = charName,
-                                color = Color(0xFF38BDF8),
+                                color = themePrimary,
                                 fontSize = if (isTv) 14.sp else 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 2,
@@ -404,7 +407,7 @@ internal fun GlidingActorDetailOverlay(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 CircularProgressIndicator(
-                                    color = Color(0xFF38BDF8),
+                                    color = themePrimary,
                                     strokeWidth = 2.5.dp,
                                     modifier = Modifier.size(28.dp)
                                 )
@@ -471,7 +474,7 @@ internal fun GlidingActorDetailOverlay(
                                 ) {
                                     Text(
                                         text = "Biyografi",
-                                        color = Color(0xFF38BDF8),
+                                        color = themePrimary,
                                         fontSize = if (isTv) 13.sp else 12.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -485,12 +488,12 @@ internal fun GlidingActorDetailOverlay(
                                                 .focusable(interactionSource = interactionSource)
                                                 .clip(RoundedCornerShape(50))
                                                 .background(
-                                                    if (isFocused) Color(0xFF38BDF8).copy(alpha = 0.2f)
-                                                    else Color(0xFFA78BFA).copy(alpha = 0.1f)
+                                                    if (isFocused) themePrimary.copy(alpha = 0.22f)
+                                                    else themePrimary.copy(alpha = 0.10f)
                                                 )
                                                 .border(
                                                     width = if (isFocused) 1.5.dp else 1.dp,
-                                                    color = if (isFocused) Color(0xFF38BDF8) else Color(0xFFA78BFA).copy(alpha = 0.5f),
+                                                    color = if (isFocused) themePrimary else themePrimary.copy(alpha = 0.55f),
                                                     shape = RoundedCornerShape(50)
                                                 )
                                                 .clickable(
@@ -522,7 +525,7 @@ internal fun GlidingActorDetailOverlay(
                                         ) {
                                             if (isTranslating) {
                                                 CircularProgressIndicator(
-                                                    color = Color(0xFF38BDF8),
+                                                    color = themePrimary,
                                                     strokeWidth = 1.5.dp,
                                                     modifier = Modifier.size(14.dp)
                                                 )
@@ -579,7 +582,7 @@ internal fun GlidingActorDetailOverlay(
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(
                                     text = "Öne Çıkan Yapımlar",
-                                    color = Color(0xFFA78BFA),
+                                    color = themePrimary,
                                     fontSize = if (isTv) 13.sp else 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )

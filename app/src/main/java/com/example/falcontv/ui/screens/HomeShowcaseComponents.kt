@@ -141,6 +141,7 @@ import com.example.falcontv.data.model.HomeCategoryType
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamingPlatform
+import com.example.falcontv.data.model.UserProfile
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.tmdb.TmdbClient
@@ -168,6 +169,8 @@ fun FalconTopHeaderBar(
     searchPlaceholder: String,
     isMyListActive: Boolean,
     savedCount: Int,
+    activeProfile: UserProfile? = null,
+    onOpenProfileDialog: () -> Unit = {},
     onSearchQueryChanged: (String) -> Unit,
     onToggleMyList: () -> Unit,
     topBarFocusRequester: FocusRequester = remember { FocusRequester() },
@@ -258,7 +261,7 @@ fun FalconTopHeaderBar(
                 border = BorderStroke(
                     width = if (isSearchFocused || isSearchEditingOnTv) 2.2.dp else 1.dp,
                     color = when {
-                        isSearchFocused || isSearchEditingOnTv -> Color.White
+                        isSearchFocused || isSearchEditingOnTv -> MaterialTheme.colorScheme.primary
                         searchQuery.isNotEmpty() -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     }
@@ -478,7 +481,7 @@ fun FalconTopHeaderBar(
                     .border(
                         width = if (isMyListFocused) 2.5.dp else 1.dp,
                         color = when {
-                            isMyListFocused -> Color.White
+                            isMyListFocused -> MaterialTheme.colorScheme.primary
                             isMyListActive -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                         },
@@ -514,6 +517,55 @@ fun FalconTopHeaderBar(
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
                     )
+                }
+            }
+
+            // Profil Avatarı ve Çocuk Profili Göstergesi
+            if (activeProfile != null) {
+                var isProfileFocused by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .scale(if (isProfileFocused) 1.06f else 1f)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(
+                            if (activeProfile.isKids) Color(0xFF10B981).copy(alpha = 0.16f)
+                            else MaterialTheme.colorScheme.surface
+                        )
+                        .border(
+                            width = if (isProfileFocused) 2.2.dp else 1.dp,
+                            color = when {
+                                isProfileFocused -> MaterialTheme.colorScheme.primary
+                                activeProfile.isKids -> Color(0xFF10B981)
+                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            },
+                            shape = RoundedCornerShape(13.dp)
+                        )
+                        .onFocusChanged { isProfileFocused = it.isFocused }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (isTv && keyEvent.type == KeyEventType.KeyDown) {
+                                when (keyEvent.key) {
+                                    Key.DirectionUp -> onMoveUpToNotificationBanner?.invoke() ?: false
+                                    Key.DirectionDown -> onMoveDownToContent?.invoke() ?: false
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                        .clickable { onOpenProfileDialog() }
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    ProfileAvatarView(
+                        profile = activeProfile,
+                        size = 30.dp,
+                        showBorder = true
+                    )
+                    if (activeProfile.isKids) {
+                        KidsProfileIndicatorBadge(compact = true)
+                    }
                 }
             }
         }
@@ -893,8 +945,8 @@ private fun HeroBannerContentColumn(
                 onClick = { onPlayNow(hero) },
                 shape = actionButtonShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF7ED89A),
-                    contentColor = Color(0xFF0A2414)
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                 modifier = Modifier
@@ -979,13 +1031,13 @@ private fun HeroBannerContentColumn(
             Surface(
                 shape = CircleShape,
                 color = if (isSaved) {
-                    Color(0xFF7ED89A).copy(alpha = 0.24f)
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
                 } else {
                     Color.White.copy(alpha = 0.12f)
                 },
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (isSaved) Color(0xFF7ED89A) else Color.White.copy(alpha = 0.24f)
+                    color = if (isSaved) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.24f)
                 ),
                 modifier = Modifier
                     .size(actionButtonHeight)
@@ -996,7 +1048,7 @@ private fun HeroBannerContentColumn(
                     Icon(
                         imageVector = if (isSaved) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd,
                         contentDescription = if (isSaved) "Kaydedildi" else "Kaydet",
-                        tint = if (isSaved) Color(0xFF7ED89A) else Color.White,
+                        tint = if (isSaved) MaterialTheme.colorScheme.primary else Color.White,
                         modifier = Modifier.size(if (isTv) 19.dp else 21.dp)
                     )
                 }
@@ -1285,7 +1337,7 @@ fun HeroMovieCarousel(
                             .width(if (isSelected) 24.dp else 6.dp)
                             .clip(RoundedCornerShape(50))
                             .background(
-                                if (isSelected) Color(0xFF8B5CF6)
+                                if (isSelected) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                             )
                             .clickable {
@@ -1607,8 +1659,8 @@ fun DynamicTvHeroBanner(
                             onClick = onPlayNow,
                             shape = RoundedCornerShape(13.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF7ED89A),
-                                contentColor = Color(0xFF0A2414)
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
@@ -3657,8 +3709,12 @@ fun Top10PosterCard(
             if (isTv) 94.sp else 90.sp
         }
         val rankLetterSpacing = if (isDoubleDigit) (-8).sp else (-4).sp
-        val rankStrokeColor = if (isCardFocused) Color(0xFF8B5CF6) else Color(0xFFE2E8F0)
-        val rankStrokeWidth = if (isCardFocused) 5f else 4f
+        val rankStrokeColor = if (isCardFocused) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
+        }
+        val rankStrokeWidth = if (isCardFocused) 5.5f else 4f
 
         Box(
             modifier = Modifier

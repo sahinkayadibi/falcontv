@@ -4351,12 +4351,14 @@ fun VideoPlayerScreen(
                 )
 
                 // Ambient glow Top-Left
+                val ambientAccentPrimary = MaterialTheme.colorScheme.primary
+                val ambientAccentSecondary = MaterialTheme.colorScheme.secondary
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             androidx.compose.ui.graphics.Brush.linearGradient(
-                                0.0f to Color(0xFF8B5CF6).copy(alpha = 0.10f),
+                                0.0f to ambientAccentPrimary.copy(alpha = 0.10f),
                                 0.4f to Color.Transparent
                             )
                         )
@@ -4369,7 +4371,7 @@ fun VideoPlayerScreen(
                             androidx.compose.ui.graphics.Brush.linearGradient(
                                 0.0f to Color.Transparent,
                                 0.6f to Color.Transparent,
-                                1.0f to Color(0xFF06B6D4).copy(alpha = 0.07f)
+                                1.0f to ambientAccentSecondary.copy(alpha = 0.07f)
                             )
                         )
                 )
@@ -4407,7 +4409,7 @@ fun VideoPlayerScreen(
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = Color(0xCC12141C),
-                        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.55f))
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -4460,7 +4462,7 @@ fun VideoPlayerScreen(
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = Color(0xCC12141C),
-                        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.55f))
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -4612,7 +4614,7 @@ fun VideoPlayerScreen(
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .clip(CircleShape)
-                                                .background(Color(0xFF8B5CF6).copy(alpha = 0.30f)),
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (initials.isNotEmpty()) {
@@ -5051,7 +5053,7 @@ fun VideoPlayerScreen(
                                     label = "thumbGlowSize"
                                 )
                                 val primaryColor = MaterialTheme.colorScheme.primary
-                                val accentPurple = Color(0xFFA855F7)
+                                val accentPurple = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
 
                                 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
                                 Slider(
@@ -7140,11 +7142,12 @@ private fun PlayerFillLoadingOverlay(
     val showLogo = !logoUrl.isNullOrBlank() && !logoLoadFailed
     val showBackdropImage = !backdropImageUrl.isNullOrBlank() && !backdropLoadFailed
     val primaryColor = MaterialTheme.colorScheme.primary
-    val vividBrush = remember(primaryColor) {
+    val primaryContainerText = MaterialTheme.colorScheme.onPrimaryContainer
+    val vividBrush = remember(primaryColor, primaryContainerText) {
         Brush.verticalGradient(
             colors = listOf(
                 Color.White,
-                Color(0xFFD8B4FE),
+                primaryContainerText,
                 primaryColor
             )
         )
@@ -8930,11 +8933,13 @@ private fun LiveTvQuickChannelStrip(
             )
         )
     }
-    val glassBorderBrush = remember {
+    val liveThemeAccent = MaterialTheme.colorScheme.primary
+    val liveThemeSoftText = MaterialTheme.colorScheme.onPrimaryContainer
+    val glassBorderBrush = remember(liveThemeAccent) {
         Brush.linearGradient(
             colors = listOf(
                 Color.White.copy(alpha = 0.28f),
-                Color(0xFF8B5CF6).copy(alpha = 0.48f),
+                liveThemeAccent.copy(alpha = 0.48f),
                 Color.White.copy(alpha = 0.12f)
             )
         )
@@ -8996,7 +9001,7 @@ private fun LiveTvQuickChannelStrip(
                     val safeIdx = highlightedIndex.coerceIn(0, (channels.size - 1).coerceAtLeast(0))
                     Text(
                         text = if (channels.isNotEmpty()) "${safeIdx + 1} / ${channels.size}" else "0",
-                        color = Color(0xFFDDD6FE),
+                        color = liveThemeSoftText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -9034,12 +9039,12 @@ private fun LiveTvQuickChannelStrip(
                     Surface(
                         shape = rowShape,
                         color = when {
-                            isHighlighted -> Color(0xFF8B5CF6).copy(alpha = 0.30f)
+                            isHighlighted -> liveThemeAccent.copy(alpha = 0.30f)
                             isCurrent -> Color.White.copy(alpha = 0.11f)
                             else -> Color.White.copy(alpha = 0.04f)
                         },
                         border = when {
-                            isHighlighted -> BorderStroke(1.5.dp, Color(0xFF8B5CF6))
+                            isHighlighted -> BorderStroke(1.5.dp, liveThemeAccent)
                             isCurrent -> BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
                             else -> null
                         },
@@ -9061,7 +9066,7 @@ private fun LiveTvQuickChannelStrip(
                         ) {
                             Text(
                                 text = String.format(Locale.US, "%02d", index + 1),
-                                color = if (isHighlighted || isCurrent) Color(0xFFDDD6FE) else Color.White.copy(alpha = 0.50f),
+                                color = if (isHighlighted || isCurrent) liveThemeSoftText else Color.White.copy(alpha = 0.50f),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.widthIn(min = 22.dp)
@@ -9133,12 +9138,12 @@ private fun LiveTvQuickChannelStrip(
                             if (isHighlighted && !isCurrent) {
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Surface(
-                                    color = Color(0xFF8B5CF6),
+                                    color = liveThemeAccent,
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
                                         text = "OK",
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onPrimary,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -9501,7 +9506,7 @@ private fun XRayCastPanel(
                         Icon(
                             imageVector = Icons.Default.Person,
                             contentDescription = null,
-                            tint = Color(0xFF8B5CF6),
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
@@ -9538,7 +9543,7 @@ private fun XRayCastPanel(
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(
-                            color = Color(0xFF8B5CF6),
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(32.dp)
                         )
                     }
@@ -9574,7 +9579,7 @@ private fun XRayCastPanel(
                                 color = if (isExpanded) Color(0xEB1B1829) else Color.White.copy(alpha = 0.10f),
                                 border = BorderStroke(
                                     width = if (isExpanded) 1.5.dp else 1.dp,
-                                    color = if (isExpanded) Color(0xFF8B5CF6) else Color.White.copy(alpha = 0.14f)
+                                    color = if (isExpanded) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f)
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -9662,7 +9667,7 @@ private fun XRayCastPanel(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 CircularProgressIndicator(
-                                                    color = Color(0xFF8B5CF6),
+                                                    color = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(24.dp)
                                                 )
                                             }
@@ -9742,7 +9747,7 @@ private fun XRayCastPanel(
                                             if (top3Credits.isNotEmpty()) {
                                                 Text(
                                                     text = "Diğer Yapımlar:",
-                                                    color = Color(0xFFA78BFA),
+                                                    color = MaterialTheme.colorScheme.primary,
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1

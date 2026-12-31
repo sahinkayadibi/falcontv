@@ -79,7 +79,8 @@ data class TmdbMovie(
     @SerializedName("popularity") val popularity: Double = 0.0,
     @SerializedName("original_language") val originalLanguage: String? = null,
     @SerializedName("origin_country") val originCountry: List<String>? = null,
-    @SerializedName("genre_ids") val genreIds: List<Int>? = null
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null,
+    @SerializedName("adult") val adult: Boolean = false
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -104,7 +105,8 @@ data class TmdbTvShow(
     @SerializedName("popularity") val popularity: Double = 0.0,
     @SerializedName("original_language") val originalLanguage: String? = null,
     @SerializedName("origin_country") val originCountry: List<String>? = null,
-    @SerializedName("genre_ids") val genreIds: List<Int>? = null
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null,
+    @SerializedName("adult") val adult: Boolean = false
 ) {
     val fullPosterUrl: String
         get() = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else ""
@@ -497,7 +499,9 @@ data class TmdbSearchResult(
     @SerializedName("backdrop_path") val backdropPath: String?,
     @SerializedName("vote_average") val voteAverage: Double?,
     @SerializedName("release_date") val releaseDate: String?,
-    @SerializedName("first_air_date") val firstAirDate: String?
+    @SerializedName("first_air_date") val firstAirDate: String?,
+    @SerializedName("adult") val adult: Boolean = false,
+    @SerializedName("genre_ids") val genreIds: List<Int>? = null
 )
 
 data class TmdbWatchProvider(
@@ -559,7 +563,9 @@ fun TmdbMovie.toContentItem(): ContentItem = ContentItem(
     providerName = "TMDb",
     year = releaseYear,
     rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
-    overview = overview?.trim()?.takeIf { it.isNotBlank() }
+    genreIds = genreIds,
+    overview = overview?.trim()?.takeIf { it.isNotBlank() },
+    isAdult = adult
 )
 
 fun TmdbTvShow.toContentItem(): ContentItem = ContentItem(
@@ -572,7 +578,9 @@ fun TmdbTvShow.toContentItem(): ContentItem = ContentItem(
     providerName = "TMDb",
     year = releaseYear,
     rating = DiscoveryCatalogs.formatImdbScore(voteAverage),
-    overview = overview?.trim()?.takeIf { it.isNotBlank() }
+    genreIds = genreIds,
+    overview = overview?.trim()?.takeIf { it.isNotBlank() },
+    isAdult = adult
 )
 
 data class TmdbReleaseDatesResponse(

@@ -223,12 +223,15 @@ fun Modifier.tvSafeOverscanPadding(
  */
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(14.dp),
-    borderColor: Color = Color.White,
+    borderColor: Color = Color.Unspecified,
     borderWidth: Dp = 2.5.dp,
     scaleOnFocus: Float = 1.05f,
     focusedBackgroundColor: Color = Color.Transparent,
-    glowColor: Color = Color(0xFF8B5CF6)
+    glowColor: Color = Color.Unspecified
 ): Modifier = composed {
+    val themeAccent = MaterialTheme.colorScheme.primary
+    val resolvedBorderColor = if (borderColor == Color.Unspecified) themeAccent else borderColor
+    val resolvedGlowColor = if (glowColor == Color.Unspecified) themeAccent else glowColor
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) scaleOnFocus else 1f,
@@ -243,8 +246,8 @@ fun Modifier.tvFocusHighlight(
                 Modifier.shadow(
                     elevation = 12.dp,
                     shape = shape,
-                    ambientColor = glowColor,
-                    spotColor = glowColor
+                    ambientColor = resolvedGlowColor,
+                    spotColor = resolvedGlowColor
                 )
             } else Modifier
         )
@@ -258,7 +261,7 @@ fun Modifier.tvFocusHighlight(
         )
         .then(
             if (isFocused) {
-                Modifier.border(BorderStroke(borderWidth, borderColor), shape)
+                Modifier.border(BorderStroke(borderWidth, resolvedBorderColor), shape)
             } else {
                 Modifier
             }
@@ -759,7 +762,7 @@ fun TvFriendlySearchTextField(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Arama İkonu",
-                    tint = if (isContainerFocused) Color(0xFF8B5CF6) else Color.Gray,
+                    tint = if (isContainerFocused) MaterialTheme.colorScheme.primary else Color.Gray,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -774,7 +777,7 @@ fun TvFriendlySearchTextField(
                 if (isContainerFocused && value.isEmpty()) {
                     Text(
                         text = "OK • Ara",
-                        color = Color(0xFF8B5CF6),
+                        color = MaterialTheme.colorScheme.primary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(end = 4.dp)
@@ -804,7 +807,7 @@ fun TvFriendlySearchTextField(
                 Icon(
                     Icons.Default.Search,
                     contentDescription = null,
-                    tint = if (isEditingOnTv) Color(0xFF8B5CF6) else Color.Gray,
+                    tint = if (isEditingOnTv) MaterialTheme.colorScheme.primary else Color.Gray,
                     modifier = Modifier.size(18.dp)
                 )
             },
@@ -839,7 +842,7 @@ fun TvFriendlySearchTextField(
                 }
             ),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFF8B5CF6),
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
                 unfocusedBorderColor = Color(0xFF2E2E3E),
                 focusedContainerColor = Color(0xFF14141E),
                 unfocusedContainerColor = Color(0xFF14141E),

@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -149,9 +150,11 @@ import com.example.falcontv.data.model.HeroBannerItem
 import com.example.falcontv.data.model.HiddenContentHelper
 import com.example.falcontv.data.model.HomeCategoryRowState
 import com.example.falcontv.data.model.HomeCategoryType
+import com.example.falcontv.data.model.KidsContentFilter
 import com.example.falcontv.data.model.MyListSection
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UnseenNewEpisode
+import com.example.falcontv.data.model.UserProfile
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.getPlatformLogoRes
@@ -247,27 +250,40 @@ fun HomeScreen(
     val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
     val unseenNewEpisodes by viewModel.unseenNewEpisodes.collectAsState()
+    val profilesState by viewModel.profilesState.collectAsState()
+    val activeProfile = profilesState.activeProfile
+    val isKidsMode = profilesState.isKidsMode
 
-    val visibleSavedItems = remember(savedItems, hiddenItems) {
-        HiddenContentHelper.filterVisibleItems(savedItems, hiddenItems)
+    val visibleSavedItems = remember(savedItems, hiddenItems, isKidsMode) {
+        KidsContentFilter.filterItems(
+            HiddenContentHelper.filterVisibleItems(savedItems, hiddenItems),
+            isKidsMode = isKidsMode,
+            prioritizeKids = false
+        )
     }
-    val visibleFavoriteItems = remember(favoriteItems, hiddenItems) {
-        HiddenContentHelper.filterVisibleItems(favoriteItems, hiddenItems)
+    val visibleFavoriteItems = remember(favoriteItems, hiddenItems, isKidsMode) {
+        KidsContentFilter.filterItems(
+            HiddenContentHelper.filterVisibleItems(favoriteItems, hiddenItems),
+            isKidsMode = isKidsMode,
+            prioritizeKids = false
+        )
     }
-    val visibleContinueWatchingItems = remember(continueWatchingItems, hiddenItems) {
-        HiddenContentHelper.filterVisibleContinueWatching(continueWatchingItems, hiddenItems)
+    val visibleContinueWatchingItems = remember(continueWatchingItems, hiddenItems, isKidsMode) {
+        val base = HiddenContentHelper.filterVisibleContinueWatching(continueWatchingItems, hiddenItems)
+        if (!isKidsMode) base
+        else base.filter { cw ->
+            !KidsContentFilter.isBlockedGenreName(cw.category)
+        }
     }
-    val visibleHeroBannerItems = remember(heroBannerItems, hiddenItems) {
+    val visibleHeroBannerItems = remember(heroBannerItems, hiddenItems, isKidsMode) {
         HiddenContentHelper.filterVisibleHeroes(heroBannerItems, hiddenItems)
+            .filter { KidsContentFilter.isAllowedHeroBanner(it, isKidsMode) }
     }
-    val visibleHomeCategoryRows = remember(homeCategoryRows, hiddenItems, appSettings.hiddenHomeCategoryIds) {
+    val visibleHomeCategoryRows = remember(homeCategoryRows, hiddenItems, appSettings.hiddenHomeCategoryIds, isKidsMode) {
         val baseRows = homeCategoryRows.filterKeys { it.id !in appSettings.hiddenHomeCategoryIds }
-        if (hiddenItems.isEmpty()) {
-            baseRows
-        } else {
-            baseRows.mapValues { (_, row) ->
-                row.copy(items = HiddenContentHelper.filterVisibleItems(row.items, hiddenItems))
-            }
+        baseRows.mapValues { (_, row) ->
+            val unhidden = if (hiddenItems.isEmpty()) row.items else HiddenContentHelper.filterVisibleItems(row.items, hiddenItems)
+            row.copy(items = KidsContentFilter.filterItems(unhidden, isKidsMode = isKidsMode))
         }
     }
     val top10CategoryItems = visibleHomeCategoryRows[HomeCategoryType.TOP_10_TR]?.items.orEmpty()
@@ -442,46 +458,64 @@ fun HomeScreen(
             top10HeroItems
         }
     }
-    val visibleHomePlatformItems = remember(homePlatformItems, hiddenItems) {
-        HiddenContentHelper.filterVisibleItems(homePlatformItems, hiddenItems)
+    val visibleHomePlatformItems = remember(homePlatformItems, hiddenItems, isKidsMode) {
+        KidsContentFilter.filterItems(
+            HiddenContentHelper.filterVisibleItems(homePlatformItems, hiddenItems),
+            isKidsMode = isKidsMode
+        )
     }
-    val visibleMovieGenreState = remember(movieGenreState, hiddenItems) {
+    val visibleMovieGenreState = remember(movieGenreState, hiddenItems, isKidsMode) {
         when (val st = movieGenreState) {
             is CatalogUiState.Success -> CatalogUiState.Success(
-                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+                KidsContentFilter.filterItems(
+                    HiddenContentHelper.filterVisibleItems(st.items, hiddenItems),
+                    isKidsMode = isKidsMode
+                )
             )
             else -> st
         }
     }
-    val visibleSeriesGenreState = remember(seriesGenreState, hiddenItems) {
+    val visibleSeriesGenreState = remember(seriesGenreState, hiddenItems, isKidsMode) {
         when (val st = seriesGenreState) {
             is CatalogUiState.Success -> CatalogUiState.Success(
-                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+                KidsContentFilter.filterItems(
+                    HiddenContentHelper.filterVisibleItems(st.items, hiddenItems),
+                    isKidsMode = isKidsMode
+                )
             )
             else -> st
         }
     }
-    val visiblePlatformContentState = remember(platformContentState, hiddenItems) {
+    val visiblePlatformContentState = remember(platformContentState, hiddenItems, isKidsMode) {
         when (val st = platformContentState) {
             is CatalogUiState.Success -> CatalogUiState.Success(
-                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+                KidsContentFilter.filterItems(
+                    HiddenContentHelper.filterVisibleItems(st.items, hiddenItems),
+                    isKidsMode = isKidsMode
+                )
             )
             else -> st
         }
     }
-    val visibleCatalogState = remember(catalogState, hiddenItems) {
+    val visibleCatalogState = remember(catalogState, hiddenItems, isKidsMode) {
         when (val st = catalogState) {
             is CatalogUiState.Success -> CatalogUiState.Success(
-                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+                KidsContentFilter.filterItems(
+                    HiddenContentHelper.filterVisibleItems(st.items, hiddenItems),
+                    isKidsMode = isKidsMode
+                )
             )
             else -> st
         }
     }
     
-    val visibleForYouState = remember(forYouState, hiddenItems) {
+    val visibleForYouState = remember(forYouState, hiddenItems, isKidsMode) {
         when (val st = forYouState) {
             is CatalogUiState.Success -> CatalogUiState.Success(
-                HiddenContentHelper.filterVisibleItems(st.items, hiddenItems)
+                KidsContentFilter.filterItems(
+                    HiddenContentHelper.filterVisibleItems(st.items, hiddenItems),
+                    isKidsMode = isKidsMode
+                )
             )
             else -> st
         }
@@ -789,8 +823,8 @@ fun HomeScreen(
         }
     }
 
-    val useGlassBackdrop = appSettings.themeMode == AppThemeMode.DARK ||
-        (appSettings.themeMode == AppThemeMode.SYSTEM && isSystemInDarkTheme())
+    val useGlassBackdrop = appSettings.themeMode != AppThemeMode.LIGHT &&
+        !(appSettings.themeMode == AppThemeMode.SYSTEM && !isSystemInDarkTheme())
     val scaffoldContainerColor = if (useGlassBackdrop) Color.Transparent else MaterialTheme.colorScheme.background
 
     // Main Content Area (single-layer lightweight Scaffold without ModalNavigationDrawer)
@@ -846,6 +880,8 @@ fun HomeScreen(
                             searchPlaceholder = searchPlaceholder,
                             isMyListActive = isMyListView,
                             savedCount = savedItems.size,
+                            activeProfile = activeProfile,
+                            onOpenProfileDialog = { viewModel.openProfileDialog() },
                             onSearchQueryChanged = onSearchQueryChanged,
                             onToggleMyList = {
                                 searchHistoryPinnedOnTouch = false
@@ -927,6 +963,8 @@ fun HomeScreen(
                         tabSelectFocusRequestId++
                         // Will request focus in LaunchedEffect or something, actually topBarFocusRequester will do it
                     },
+                    activeProfile = activeProfile,
+                    onOpenProfileDialog = { viewModel.openProfileDialog() },
                     isMyListView = isMyListView,
                     isTv = isTv,
                     activeTabFocusRequester = sideRailActiveFocusRequester,
@@ -1525,6 +1563,7 @@ fun HomeScreen(
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.SETTINGS) {
                         SettingsTabContent(
                             userAccount = userAccount,
+                            profilesState = profilesState,
                             pairedDevices = pairedDevices,
                             playbackSettings = playbackSettings,
                             appSettings = appSettings,
@@ -1538,6 +1577,14 @@ fun HomeScreen(
                             hiddenCount = hiddenItems.size,
                             searchQuery = searchQuery,
                             lastConfigUpdateMillis = lastConfigUpdateMillis,
+                            onOpenProfileDialog = { viewModel.openProfileDialog() },
+                            onQuickSwitchKidsMode = {
+                                if (profilesState.isKidsMode) {
+                                    viewModel.switchToAdultProfile()
+                                } else {
+                                    viewModel.switchToKidsProfile()
+                                }
+                            },
                             onOpenAccountDialog = { viewModel.showAccountDialog(it) },
                             onSignOutAccount = { viewModel.signOutAccount() },
                             onOpenPlaybackSettings = { viewModel.showPlaybackSettingsDialog(it) },
@@ -2416,7 +2463,7 @@ fun ChannelCard(
             .scale(scale)
             .onFocusChanged { isFocused = it.hasFocus }
             .then(
-                if (isFocused) Modifier.border(2.dp, Color(0xFF06B6D4), RoundedCornerShape(12.dp))
+                if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                 else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
             )
             .clickable { onClick() },
@@ -2592,7 +2639,7 @@ fun FalconPosterCard(
                 .clip(posterShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .then(
-                    if (isFocused) Modifier.border(2.dp, Color(0xFF06B6D4), posterShape)
+                    if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, posterShape)
                     else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), posterShape)
                 )
         ) {
@@ -2801,9 +2848,10 @@ fun ContinueWatchingCard(
             )
 
             // Center Play Icon
+            val themeAccent = MaterialTheme.colorScheme.primary
             Surface(
                 shape = CircleShape,
-                color = Color(0xFF8B5CF6).copy(alpha = 0.9f),
+                color = themeAccent.copy(alpha = 0.92f),
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(36.dp)
@@ -2811,7 +2859,7 @@ fun ContinueWatchingCard(
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "Devam Et",
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .padding(7.dp)
                         .fillMaxSize()
@@ -2862,7 +2910,7 @@ fun ContinueWatchingCard(
                 )
             }
 
-            // Thin purple progress bar at bottom edge
+            // Thin theme-accent progress bar at bottom edge
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -2874,7 +2922,7 @@ fun ContinueWatchingCard(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(progress.progressFraction.coerceIn(0.03f, 1f))
-                        .background(Color(0xFF8B5CF6))
+                        .background(themeAccent)
                 )
             }
         }
@@ -3026,6 +3074,8 @@ fun FalconBottomBar(
                 }
             }
     ) {
+        val bottomBarAccentPrimary = MaterialTheme.colorScheme.primary
+        val bottomBarAccentSecondary = GlassTheme.AccentPurple
         GlassCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3034,9 +3084,9 @@ fun FalconBottomBar(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                GlassTheme.AccentCyan.copy(alpha = 0.42f),
+                                bottomBarAccentPrimary.copy(alpha = 0.48f),
                                 Color.White.copy(alpha = 0.25f),
-                                GlassTheme.AccentPurple.copy(alpha = 0.42f),
+                                bottomBarAccentSecondary.copy(alpha = 0.42f),
                                 Color.Transparent
                             )
                         ),
@@ -3066,19 +3116,19 @@ fun FalconBottomBar(
                     }
 
                     val iconTint by animateColorAsState(
-                        targetValue = if (isSelected) GlassTheme.AccentCyan else GlassTheme.TextSecondary,
+                        targetValue = if (isSelected) bottomBarAccentPrimary else GlassTheme.TextSecondary,
                         animationSpec = tween(200),
                         label = "bottomIconTint_${spec.tab.name}"
                     )
                     val labelColor by animateColorAsState(
-                        targetValue = if (isSelected) GlassTheme.AccentCyan else GlassTheme.TextSecondary,
+                        targetValue = if (isSelected) bottomBarAccentPrimary else GlassTheme.TextSecondary,
                         animationSpec = tween(200),
                         label = "bottomLabelColor_${spec.tab.name}"
                     )
                     val activePillBrush = Brush.verticalGradient(
                         colors = listOf(
-                            GlassTheme.AccentCyan.copy(alpha = 0.18f),
-                            GlassTheme.AccentPurple.copy(alpha = 0.10f)
+                            bottomBarAccentPrimary.copy(alpha = 0.20f),
+                            bottomBarAccentSecondary.copy(alpha = 0.10f)
                         )
                     )
 
@@ -3088,8 +3138,8 @@ fun FalconBottomBar(
                             .height(56.dp)
                             .tvFocusHighlight(
                                 shape = RoundedCornerShape(14.dp),
-                                borderColor = GlassTheme.AccentCyan,
-                                glowColor = GlassTheme.AccentCyan
+                                borderColor = bottomBarAccentPrimary,
+                                glowColor = bottomBarAccentPrimary
                             )
                             .clip(RoundedCornerShape(14.dp))
                             .then(
@@ -3100,8 +3150,8 @@ fun FalconBottomBar(
                                             width = 0.85.dp,
                                             brush = Brush.linearGradient(
                                                 colors = listOf(
-                                                    GlassTheme.AccentCyan.copy(alpha = 0.55f),
-                                                    GlassTheme.AccentPurple.copy(alpha = 0.35f)
+                                                    bottomBarAccentPrimary.copy(alpha = 0.65f),
+                                                    bottomBarAccentSecondary.copy(alpha = 0.35f)
                                                 )
                                             ),
                                             shape = RoundedCornerShape(14.dp)
@@ -3138,7 +3188,7 @@ fun FalconBottomBar(
                                 modifier = Modifier
                                     .size(if (isSelected) 4.5.dp else 0.dp)
                                     .clip(CircleShape)
-                                    .background(GlassTheme.AccentCyan)
+                                    .background(bottomBarAccentPrimary)
                             )
                         }
                     }
@@ -3179,12 +3229,14 @@ private fun FalconSideRailItem(
         label = "railIconScale"
     )
 
-    // Yumuşak renk geçişleri
+    // Yumuşak renk geçişleri (tema vurgu rengine dinamik bağlı)
+    val railAccent = MaterialTheme.colorScheme.primary
+    val railAccentContainer = MaterialTheme.colorScheme.primaryContainer
     val iconTint by animateColorAsState(
         targetValue = when {
-            isItemFocused -> Color(0xFFA78BFA)
-            isSelected -> Color(0xFFC4B5FD)
-            else -> Color.White.copy(alpha = 0.55f)
+            isItemFocused -> railAccent
+            isSelected -> railAccent
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
         },
         animationSpec = tween(durationMillis = 200),
         label = "railIconTint"
@@ -3192,27 +3244,27 @@ private fun FalconSideRailItem(
 
     val textColor by animateColorAsState(
         targetValue = when {
-            isItemFocused -> Color.White
-            isSelected -> Color(0xFFA78BFA)
-            else -> Color.White.copy(alpha = 0.65f)
+            isItemFocused -> MaterialTheme.colorScheme.onSurface
+            isSelected -> railAccent
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
         },
         animationSpec = tween(durationMillis = 200),
         label = "railTextColor"
     )
 
-    // Parıltılı mor degrade cam efekti (Brush.horizontalGradient)
+    // Tema vurgu degrade cam efekti (Brush.horizontalGradient)
     val backgroundBrush = when {
         isItemFocused -> Brush.horizontalGradient(
             colors = listOf(
-                Color(0xFF8B5CF6).copy(alpha = 0.35f),
-                Color(0xFF6D28D9).copy(alpha = 0.18f),
+                railAccent.copy(alpha = 0.35f),
+                railAccentContainer.copy(alpha = 0.20f),
                 Color.Transparent
             )
         )
         isSelected -> Brush.horizontalGradient(
             colors = listOf(
-                Color(0xFF8B5CF6).copy(alpha = 0.22f),
-                Color(0xFF6D28D9).copy(alpha = 0.08f),
+                railAccent.copy(alpha = 0.22f),
+                railAccentContainer.copy(alpha = 0.10f),
                 Color.Transparent
             )
         )
@@ -3236,7 +3288,7 @@ private fun FalconSideRailItem(
             .clickable { onClick() },
         contentAlignment = Alignment.CenterStart
     ) {
-        // Sol kenarda dikey parlayan mor vurgu çubuğu (pill indicator: 3.dp x 24.dp, #A78BFA)
+        // Sol kenarda dikey parlayan vurgu çubuğu
         AnimatedVisibility(
             visible = isActive,
             enter = fadeIn(tween(200)) + expandHorizontally(expandFrom = Alignment.Start),
@@ -3249,7 +3301,7 @@ private fun FalconSideRailItem(
                     .width(3.dp)
                     .height(24.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFA78BFA))
+                    .background(railAccent)
             )
         }
 
@@ -3295,6 +3347,8 @@ fun FalconSideRail(
     activeBottomTab: BottomNavTab,
     onTabSelected: (BottomNavTab) -> Unit,
     onSearchClicked: () -> Unit,
+    activeProfile: UserProfile? = null,
+    onOpenProfileDialog: () -> Unit = {},
     isMyListView: Boolean,
     isTv: Boolean,
     activeTabFocusRequester: FocusRequester,
@@ -3317,6 +3371,7 @@ fun FalconSideRail(
         animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "railWidth"
     )
+    val railBorderColor = GlassTheme.BorderNormal
 
     Column(
         modifier = Modifier
@@ -3325,7 +3380,7 @@ fun FalconSideRail(
             .background(GlassTheme.GlassSurface)
             .drawBehind {
                 drawLine(
-                    color = GlassTheme.BorderNormal,
+                    color = railBorderColor,
                     start = Offset(size.width, 0f),
                     end = Offset(size.width, size.height),
                     strokeWidth = 1.dp.toPx()
@@ -3343,6 +3398,74 @@ fun FalconSideRail(
             .padding(horizontal = 4.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (activeProfile != null) {
+            var isProfileFocused by remember { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (isProfileFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                        else Color.Transparent
+                    )
+                    .onFocusChanged {
+                        isProfileFocused = it.hasFocus
+                        if (it.hasFocus) isRailFocused = true
+                    }
+                    .clickable { onOpenProfileDialog() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(contentAlignment = Alignment.BottomCenter) {
+                    ProfileAvatarView(profile = activeProfile, size = 34.dp, showBorder = true)
+                    if (activeProfile.isKids && expandedWidth <= 120.dp) {
+                        Box(
+                            modifier = Modifier
+                                .offset(y = 4.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF10B981))
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "Çocuk",
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = expandedWidth > 120.dp,
+                    enter = fadeIn(tween(250)),
+                    exit = fadeOut(tween(150))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(start = 10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = activeProfile.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (activeProfile.isKids) {
+                                KidsProfileIndicatorBadge(compact = true)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
         // Üst ana sekmeler (küçük yatay ekranlarda taşmayı önlemek için bağımsız kaydırılabilir)
         Column(
             modifier = Modifier
@@ -3470,7 +3593,8 @@ private fun FalconNewEpisodeTopBanner(
         ) + fadeOut(animationSpec = tween(durationMillis = 220))
     ) {
         if (lead != null) {
-            val accentPurple = Color(0xFF8B5CF6)
+            val accentPurple = MaterialTheme.colorScheme.primary
+            val accentSoftText = MaterialTheme.colorScheme.onPrimaryContainer
             val pulseTransition = rememberInfiniteTransition(label = "newEpisodeBannerPulse")
             val borderPulseAlpha by pulseTransition.animateFloat(
                 initialValue = 0.36f,
@@ -3581,14 +3705,14 @@ private fun FalconNewEpisodeTopBanner(
                             Icon(
                                 imageVector = Icons.Default.NotificationsActive,
                                 contentDescription = "Yeni bölüm bildirimi",
-                                tint = Color(0xFFE9D5FF).copy(alpha = iconGlowAlpha),
+                                tint = accentSoftText.copy(alpha = iconGlowAlpha),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
 
                         Text(
                             text = "✨ ${EpisodeTrackingHelper.formatBannerPrimaryText(lead)}",
-                            color = Color(0xFFF5F3FF),
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = if (isTv) 14.sp else 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -3610,7 +3734,7 @@ private fun FalconNewEpisodeTopBanner(
                             ) {
                                 Text(
                                     text = extraBadge,
-                                    color = Color(0xFFE9D5FF),
+                                    color = accentSoftText,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
@@ -3621,7 +3745,7 @@ private fun FalconNewEpisodeTopBanner(
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
                             contentDescription = null,
-                            tint = Color(0xFFC4B5FD),
+                            tint = accentPurple,
                             modifier = Modifier.size(18.dp)
                         )
                     }

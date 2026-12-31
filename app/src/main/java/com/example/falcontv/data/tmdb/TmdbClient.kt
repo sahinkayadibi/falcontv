@@ -2,6 +2,7 @@ package com.example.falcontv.data.tmdb
 
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
+import com.example.falcontv.data.model.KidsContentFilter
 import com.example.falcontv.data.scraper.ResilientDns
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -14,6 +15,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class TmdbClient(private val apiKey: String) {
+    @Volatile
+    var isKidsMode: Boolean = false
+
     private val client = OkHttpClient.Builder()
         .dns(ResilientDns)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -30,24 +34,52 @@ class TmdbClient(private val apiKey: String) {
         URLEncoder.encode(query.trim(), "UTF-8")
 
     suspend fun getTrendingMovies(): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
-        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/trending/movie/week?api_key=$apiKey&language=$defaultLanguage")
+        if (isKidsMode) {
+            return@withContext discoverMovies(
+                genreIds = KidsContentFilter.PREFERRED_MOVIE_GENRE_IDS,
+                withoutGenres = KidsContentFilter.BLOCKED_MOVIE_GENRE_IDS,
+                certificationCountry = KidsContentFilter.TMDB_KIDS_CERTIFICATION_COUNTRY,
+                certificationLte = KidsContentFilter.TMDB_KIDS_MAX_CERTIFICATION,
+                page = 1
+            )
+        }
+        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/trending/movie/week?api_key=$apiKey&language=$defaultLanguage&include_adult=false")
             .map { it.results }
     }
 
     suspend fun getTrendingTvShows(): Result<List<TmdbTvShow>> = withContext(Dispatchers.IO) {
-        fetchData<TmdbResponse<TmdbTvShow>>("$baseUrl/trending/tv/week?api_key=$apiKey&language=$defaultLanguage")
+        if (isKidsMode) {
+            return@withContext discoverTvShows(
+                genreIds = KidsContentFilter.PREFERRED_TV_GENRE_IDS,
+                withoutGenres = KidsContentFilter.BLOCKED_TV_GENRE_IDS,
+                page = 1
+            )
+        }
+        fetchData<TmdbResponse<TmdbTvShow>>("$baseUrl/trending/tv/week?api_key=$apiKey&language=$defaultLanguage&include_adult=false")
             .map { it.results }
     }
 
     suspend fun getPopularMovies(): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
-        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/movie/popular?api_key=$apiKey&language=$defaultLanguage")
+        if (isKidsMode) {
+            return@withContext discoverMovies(
+                genreIds = KidsContentFilter.PREFERRED_MOVIE_GENRE_IDS,
+                withoutGenres = KidsContentFilter.BLOCKED_MOVIE_GENRE_IDS,
+                certificationCountry = KidsContentFilter.TMDB_KIDS_CERTIFICATION_COUNTRY,
+                certificationLte = KidsContentFilter.TMDB_KIDS_MAX_CERTIFICATION,
+                page = 1
+            )
+        }
+        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/movie/popular?api_key=$apiKey&language=$defaultLanguage&include_adult=false")
             .map { it.results }
     }
 
     suspend fun searchMovies(query: String): Result<List<TmdbMovie>> = withContext(Dispatchers.IO) {
         val encoded = encodeQuery(query)
-        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/search/movie?api_key=$apiKey&language=$defaultLanguage&query=$encoded")
-            .map { it.results }
+        fetchData<TmdbResponse<TmdbMovie>>("$baseUrl/search/movie?api_key=$apiKey&language=$defaultLanguage&include_adult=false&query=$encoded")
+            .map { resp ->
+                if (isKidsMode) resp.results.filter { KidsContentFilter.isAllowedTmdbMovie(it) }
+                else resp.results
+            }
     }
 
     suspend fun getMovieDetails(movieId: Int): Result<TmdbMovieDetail> = withContext(Dispatchers.IO) {
@@ -107,8 +139,11 @@ class TmdbClient(private val apiKey: String) {
 
     suspend fun searchMulti(query: String): Result<List<TmdbSearchResult>> = withContext(Dispatchers.IO) {
         val encoded = encodeQuery(query)
-        fetchData<TmdbResponse<TmdbSearchResult>>("$baseUrl/search/multi?api_key=$apiKey&language=$defaultLanguage&query=$encoded")
-            .map { it.results }
+        fetchData<TmdbResponse<TmdbSearchResult>>("$baseUrl/search/multi?api_key=$apiKey&language=$defaultLanguage&include_adult=false&query=$encoded")
+            .map { resp ->
+                if (isKidsMode) resp.results.filter { KidsContentFilter.isAllowedTmdbSearchResult(it) }
+                else resp.results
+            }
     }
 
     suspend fun discoverMoviesPage(
@@ -128,27 +163,49 @@ class TmdbClient(private val apiKey: String) {
         withCast: List<Int> = emptyList(),
         voteCountGte: Int? = null,
         voteAverageGte: Double? = null,
+        certificationCountry: String? = null,
+        certificationLte: String? = null,
         page: Int = 1,
         sortBy: String = "popularity.desc"
     ): Result<TmdbResponse<TmdbMovie>> = withContext(Dispatchers.IO) {
-        val validGenres = buildList {
+        val kidsActive = isKidsMode
+        val requestedGenres = buildList {
             if (genreId != null && genreId > 0) add(genreId)
             genreIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
-        val validWithoutGenres = withoutGenres.filter { it > 0 }.distinct()
+        val validGenres = if (kidsActive) {
+            val safeRequested = requestedGenres.filterNot { KidsContentFilter.isBlockedGenreId(it) }
+            if (safeRequested.isNotEmpty()) safeRequested else KidsContentFilter.PREFERRED_MOVIE_GENRE_IDS
+        } else {
+            requestedGenres
+        }
+        val effectiveRequireAll = if (kidsActive && requestedGenres.isEmpty()) false else requireAllGenres
+        val validWithoutGenres = buildList {
+            withoutGenres.filter { it > 0 }.forEach { add(it) }
+            if (kidsActive) addAll(KidsContentFilter.BLOCKED_MOVIE_GENRE_IDS)
+        }.distinct()
         val validProviders = buildList {
             if (watchProviderId != null && watchProviderId > 0) add(watchProviderId)
             watchProviderIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
         val validCast = withCast.filter { it > 0 }.distinct()
-        val url = buildString {
+        val effectiveCertCountry = certificationCountry?.takeIf { it.isNotBlank() }
+            ?: if (kidsActive) KidsContentFilter.TMDB_KIDS_CERTIFICATION_COUNTRY else null
+        val effectiveCertLte = certificationLte?.takeIf { it.isNotBlank() }
+            ?: if (kidsActive) KidsContentFilter.TMDB_KIDS_MAX_CERTIFICATION else null
+
+        fun buildDiscoverMovieUrl(includeCert: Boolean): String = buildString {
             append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page&include_adult=false")
             if (validGenres.isNotEmpty()) {
-                val sep = if (requireAllGenres) "," else "|"
+                val sep = if (effectiveRequireAll) "," else "|"
                 append("&with_genres=${validGenres.joinToString(sep)}")
             }
             if (validWithoutGenres.isNotEmpty()) {
                 append("&without_genres=${validWithoutGenres.joinToString(",")}")
+            }
+            if (includeCert && !effectiveCertCountry.isNullOrBlank() && !effectiveCertLte.isNullOrBlank()) {
+                append("&certification_country=${encodeQuery(effectiveCertCountry)}")
+                append("&certification.lte=${encodeQuery(effectiveCertLte)}")
             }
             if (validProviders.isNotEmpty()) {
                 append("&with_watch_providers=${validProviders.joinToString("|")}")
@@ -184,7 +241,24 @@ class TmdbClient(private val apiKey: String) {
                 append("&vote_average.gte=$voteAverageGte")
             }
         }
-        fetchData<TmdbResponse<TmdbMovie>>(url)
+
+        val primaryRes = fetchData<TmdbResponse<TmdbMovie>>(buildDiscoverMovieUrl(includeCert = true))
+        val effectiveRes = if (kidsActive && primaryRes.getOrNull()?.results.isNullOrEmpty() && !effectiveCertLte.isNullOrBlank()) {
+            // Yerli/bölgesel içeriklerde US sertifikası boş olabileceğinden Aile/Animasyon + engelli tür dışlamasıyla yeniden dene
+            fetchData<TmdbResponse<TmdbMovie>>(buildDiscoverMovieUrl(includeCert = false))
+        } else {
+            primaryRes
+        }
+        effectiveRes.map { resp ->
+            if (!kidsActive) resp
+            else {
+                val filtered = resp.results.filter { KidsContentFilter.isAllowedTmdbMovie(it) }
+                val (preferred, rest) = filtered.partition { m ->
+                    m.genreIds.orEmpty().any { it in KidsContentFilter.PREFERRED_GENRE_ID_SET }
+                }
+                resp.copy(results = preferred + rest)
+            }
+        }
     }
 
     suspend fun discoverTvShowsPage(
@@ -208,11 +282,22 @@ class TmdbClient(private val apiKey: String) {
         page: Int = 1,
         sortBy: String = "popularity.desc"
     ): Result<TmdbResponse<TmdbTvShow>> = withContext(Dispatchers.IO) {
-        val validGenres = buildList {
+        val kidsActive = isKidsMode
+        val requestedGenres = buildList {
             if (genreId != null && genreId > 0) add(genreId)
             genreIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
-        val validWithoutGenres = withoutGenres.filter { it > 0 }.distinct()
+        val validGenres = if (kidsActive) {
+            val safeRequested = requestedGenres.filterNot { KidsContentFilter.isBlockedGenreId(it) }
+            if (safeRequested.isNotEmpty()) safeRequested else KidsContentFilter.PREFERRED_TV_GENRE_IDS
+        } else {
+            requestedGenres
+        }
+        val effectiveRequireAll = if (kidsActive && requestedGenres.isEmpty()) false else requireAllGenres
+        val validWithoutGenres = buildList {
+            withoutGenres.filter { it > 0 }.forEach { add(it) }
+            if (kidsActive) addAll(KidsContentFilter.BLOCKED_TV_GENRE_IDS)
+        }.distinct()
         val validProviders = buildList {
             if (watchProviderId != null && watchProviderId > 0) add(watchProviderId)
             watchProviderIds.filter { it > 0 }.forEach { add(it) }
@@ -224,7 +309,7 @@ class TmdbClient(private val apiKey: String) {
         val url = buildString {
             append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page&include_adult=false")
             if (validGenres.isNotEmpty()) {
-                val sep = if (requireAllGenres) "," else "|"
+                val sep = if (effectiveRequireAll) "," else "|"
                 append("&with_genres=${validGenres.joinToString(sep)}")
             }
             if (validWithoutGenres.isNotEmpty()) {
@@ -264,7 +349,16 @@ class TmdbClient(private val apiKey: String) {
                 append("&vote_average.gte=$voteAverageGte")
             }
         }
-        fetchData<TmdbResponse<TmdbTvShow>>(url)
+        fetchData<TmdbResponse<TmdbTvShow>>(url).map { resp ->
+            if (!kidsActive) resp
+            else {
+                val filtered = resp.results.filter { KidsContentFilter.isAllowedTmdbTv(it) }
+                val (preferred, rest) = filtered.partition { tv ->
+                    tv.genreIds.orEmpty().any { it in KidsContentFilter.PREFERRED_GENRE_ID_SET }
+                }
+                resp.copy(results = preferred + rest)
+            }
+        }
     }
 
     suspend fun discoverMovies(
@@ -274,6 +368,8 @@ class TmdbClient(private val apiKey: String) {
         withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         watchRegion: String = "TR",
+        certificationCountry: String? = null,
+        certificationLte: String? = null,
         page: Int = 1,
         sortBy: String = "popularity.desc"
     ): Result<List<TmdbMovie>> = discoverMoviesPage(
@@ -283,6 +379,8 @@ class TmdbClient(private val apiKey: String) {
         withoutGenres = withoutGenres,
         watchProviderId = watchProviderId,
         watchRegion = if (watchProviderId != null && watchProviderId > 0) watchRegion else null,
+        certificationCountry = certificationCountry,
+        certificationLte = certificationLte,
         page = page,
         sortBy = sortBy
     ).map { it.results }
@@ -321,7 +419,10 @@ class TmdbClient(private val apiKey: String) {
             if (movieId <= 0) return@withContext Result.success(emptyList())
             fetchData<TmdbResponse<TmdbMovie>>(
                 "$baseUrl/movie/$movieId/recommendations?api_key=$apiKey&language=$defaultLanguage&page=$page"
-            ).map { it.results }
+            ).map { resp ->
+                if (isKidsMode) resp.results.filter { KidsContentFilter.isAllowedTmdbMovie(it) }
+                else resp.results
+            }
         }
 
     suspend fun getTvRecommendations(tvId: Int, page: Int = 1): Result<List<TmdbTvShow>> =
@@ -329,7 +430,10 @@ class TmdbClient(private val apiKey: String) {
             if (tvId <= 0) return@withContext Result.success(emptyList())
             fetchData<TmdbResponse<TmdbTvShow>>(
                 "$baseUrl/tv/$tvId/recommendations?api_key=$apiKey&language=$defaultLanguage&page=$page"
-            ).map { it.results }
+            ).map { resp ->
+                if (isKidsMode) resp.results.filter { KidsContentFilter.isAllowedTmdbTv(it) }
+                else resp.results
+            }
         }
 
     suspend fun getWatchProviderLogos(region: String = "TR"): Result<Map<Int, String>> = withContext(Dispatchers.IO) {

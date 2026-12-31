@@ -143,6 +143,7 @@ import com.example.falcontv.data.model.ContentDetail
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DownloadStatus
 import com.example.falcontv.data.model.Episode
+import com.example.falcontv.data.model.KidsContentFilter
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.resolvePlatformLogo
@@ -180,10 +181,59 @@ fun ContentDetailScreen(
     onDownload: () -> Boolean = { false },
     isHidden: Boolean = false,
     onToggleHidden: () -> Boolean = { false },
+    isKidsMode: Boolean = false,
     isExtractingStream: Boolean = false,
     streamExtractError: String? = null,
     onClearStreamError: () -> Unit = {}
 ) {
+    if (isKidsMode && !KidsContentFilter.isAllowedContentDetail(detail)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f))
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                modifier = Modifier.widthIn(max = 440.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    KidsProfileIndicatorBadge()
+                    Text(
+                        text = "Çocuk Profili Kısıtlaması",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "\"${detail.title}\" 13+ yaş sınırı veya uygunsuz tür nedeniyle Çocuk Profili'nde görüntülenemez.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                    ) {
+                        Text("Geri Dön", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        return
+    }
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -240,7 +290,9 @@ fun ContentDetailScreen(
     val ambientButtonColor = Color.White.copy(alpha = 0.09f)
     val ambientCardColor = Color.White.copy(alpha = 0.06f)
     val ambientBorderColor = Color.White.copy(alpha = 0.16f)
-    val themeAccentColor = Color(0xFF8B5CF6)
+    val themeAccentColor = MaterialTheme.colorScheme.primary
+    val themeOnAccentColor = MaterialTheme.colorScheme.onPrimary
+    val themeSoftAccentText = MaterialTheme.colorScheme.onPrimaryContainer
 
     val sectionTabs = if (isSeries) {
         listOf("Bölümler", "Detaylar", "Oyuncular", "Fragmanlar", "Benzerler")
@@ -268,8 +320,15 @@ fun ContentDetailScreen(
     }
 
     val displayCast = detail.cast
-    val displaySimilarItems = detail.similarItems
-    val displayCollection = detail.collection?.takeIf { !isSeries && it.items.size > 1 }
+    val displaySimilarItems = remember(detail.similarItems, isKidsMode) {
+        KidsContentFilter.filterItems(detail.similarItems, isKidsMode = isKidsMode, prioritizeKids = false)
+    }
+    val displayCollection = remember(detail.collection, isSeries, isKidsMode) {
+        detail.collection?.let { col ->
+            val safeItems = KidsContentFilter.filterItems(col.items, isKidsMode = isKidsMode, prioritizeKids = false)
+            if (!isSeries && safeItems.size > 1) col.copy(items = safeItems) else null
+        }
+    }
     val tabBarItemIndex = if (isHorizontalLayout) 1 else 3
     val franchiseItemKey = displayCollection?.let { "franchise_collection_${it.id}" }
     val franchiseItemIndex = tabBarItemIndex + 1
@@ -744,7 +803,11 @@ fun ContentDetailScreen(
     }
 
     val technicalBadges = remember(detail) {
-        buildDetailTechnicalBadges(detail = detail)
+        buildDetailTechnicalBadges(
+            detail = detail,
+            accentColor = themeAccentColor,
+            accentTextColor = themeSoftAccentText
+        )
     }
     val yearDurationMetaText = remember(detail.year, detail.duration, isSeries, episodesBySeason.size) {
         val cleanYear = detail.year.trim()
@@ -1030,15 +1093,18 @@ fun ContentDetailScreen(
                                                 Toast.makeText(context, "Bu içerik için oynatılabilir kaynak bulunamadı.", Toast.LENGTH_SHORT).show()
                                             }
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = themeAccentColor,
+                                            contentColor = themeOnAccentColor
+                                        ),
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier
                                             .height(44.dp)
                                             .focusRequester(primaryPlayFocusRequester)
-                                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderColor = Color(0xFF8B5CF6), borderWidth = 3.dp, scaleOnFocus = 1.05f)
+                                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderColor = themeAccentColor, borderWidth = 3.dp, scaleOnFocus = 1.05f)
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.PlayArrow, contentDescription = "Oynat", tint = Color.Black)
+                                            Icon(Icons.Default.PlayArrow, contentDescription = "Oynat", tint = themeOnAccentColor)
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = when {
@@ -1047,7 +1113,7 @@ fun ContentDetailScreen(
                                                     else -> "Oynat"
                                                 },
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color.Black
+                                                color = themeOnAccentColor
                                             )
                                         }
                                     }
@@ -1103,7 +1169,7 @@ fun ContentDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier.padding(horizontal = 16.dp)
                                         ) {
-                                            Icon(if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, contentDescription = "Kaydet", tint = if (isSaved) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(18.dp))
+                                            Icon(if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, contentDescription = "Kaydet", tint = if (isSaved) themeAccentColor else Color.White, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(if (isSaved) "Kaydedildi" else "Kaydet", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
                                         }
@@ -1126,7 +1192,7 @@ fun ContentDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier.padding(horizontal = 16.dp)
                                         ) {
-                                            Icon(if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Gizle", tint = if (isHidden) Color(0xFF8B5CF6) else Color.White, modifier = Modifier.size(18.dp))
+                                            Icon(if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Gizle", tint = if (isHidden) themeAccentColor else Color.White, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(if (isHidden) "Gizlendi" else "Gizle", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
                                         }
@@ -1196,7 +1262,7 @@ fun ContentDetailScreen(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     if (isSelected) {
-                                        Box(modifier = Modifier.height(3.dp).width(24.dp).background(Color(0xFF8B5CF6), RoundedCornerShape(1.5.dp)))
+                                        Box(modifier = Modifier.height(3.dp).width(24.dp).background(themeAccentColor, RoundedCornerShape(1.5.dp)))
                                     } else {
                                         Spacer(modifier = Modifier.height(3.dp))
                                     }
@@ -1322,7 +1388,7 @@ fun ContentDetailScreen(
                             showSmartSignSummaryInline = false,
                             genreContainerColor = ambientButtonColor,
                             genreBorderColor = ambientBorderColor,
-                            genreTextColor = Color(0xFFDDD6FE),
+                            genreTextColor = themeSoftAccentText,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
 
@@ -1369,7 +1435,10 @@ fun ContentDetailScreen(
                                     ).show()
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = themeAccentColor,
+                                contentColor = themeOnAccentColor
+                            ),
                             shape = RoundedCornerShape(30.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -1381,7 +1450,7 @@ fun ContentDetailScreen(
                                 }
                                 .tvFocusHighlight(
                                     shape = RoundedCornerShape(30.dp),
-                                    borderColor = Color(0xFF8B5CF6),
+                                    borderColor = themeAccentColor,
                                     borderWidth = 3.dp,
                                     scaleOnFocus = 1.03f
                                 )
@@ -1390,7 +1459,7 @@ fun ContentDetailScreen(
                                 Icon(
                                     Icons.Default.PlayArrow,
                                     contentDescription = "Oynat",
-                                    tint = Color.Black,
+                                    tint = themeOnAccentColor,
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -1411,7 +1480,7 @@ fun ContentDetailScreen(
                                     },
                                     fontWeight = FontWeight.Bold,
                                     fontSize = if (resumeProgress != null) 14.sp else 16.sp,
-                                    color = Color.Black,
+                                    color = themeOnAccentColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1459,7 +1528,7 @@ fun ContentDetailScreen(
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .fillMaxWidth(resumeProgress.progressFraction.coerceIn(0.03f, 1f))
-                                        .background(Color(0xFF8B5CF6))
+                                        .background(themeAccentColor)
                                 )
                             }
                             Text(
@@ -1485,7 +1554,7 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (isSaved) Color(0xFF8B5CF6) else ambientButtonColor,
+                                color = if (isSaved) themeAccentColor else ambientButtonColor,
                                 border = if (isSaved) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
@@ -1510,7 +1579,7 @@ fun ContentDetailScreen(
                             Text(
                                 text = if (isSaved) "Kaydedildi" else "Kaydet",
                                 fontSize = 11.sp,
-                                color = if (isSaved) Color(0xFFC4B5FD) else Color.Gray
+                                color = if (isSaved) themeAccentColor else Color.Gray
                             )
                         }
 
@@ -1681,7 +1750,7 @@ fun ContentDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (isHidden) Color(0xFF7C3AED) else ambientButtonColor,
+                                color = if (isHidden) themeAccentColor else ambientButtonColor,
                                 border = if (isHidden) null else BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(46.dp)
@@ -1710,7 +1779,7 @@ fun ContentDetailScreen(
                             Text(
                                 if (isHidden) "Gizlendi" else "Gizle",
                                 fontSize = 11.sp,
-                                color = if (isHidden) Color(0xFF8B5CF6) else Color.Gray
+                                color = if (isHidden) themeAccentColor else Color.Gray
                             )
                         }
                     }
@@ -1754,7 +1823,7 @@ fun ContentDetailScreen(
                         val isLast = index == sectionTabs.lastIndex
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = if (isSelected) Color(0xFF8B5CF6) else ambientButtonColor,
+                            color = if (isSelected) themeAccentColor else ambientButtonColor,
                             border = if (isSelected) null else BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier
                                 .then(
@@ -1987,7 +2056,7 @@ fun ContentDetailScreen(
                                     .padding(horizontal = 20.dp, vertical = 5.dp)
                                     .tvFocusHighlight(
                                         shape = RoundedCornerShape(14.dp),
-                                        borderColor = Color(0xFF8B5CF6),
+                                        borderColor = themeAccentColor,
                                         scaleOnFocus = 1.02f
                                     )
                                     .clickable {
@@ -2005,7 +2074,7 @@ fun ContentDetailScreen(
                             border = BorderStroke(
                                 width = 1.dp,
                                 color = when {
-                                    isInProgress -> Color(0xFF8B5CF6).copy(alpha = 0.55f)
+                                    isInProgress -> themeAccentColor.copy(alpha = 0.55f)
                                     isCompleted -> Color(0xFF10B981).copy(alpha = 0.35f)
                                     else -> ambientBorderColor
                                 }
@@ -2120,7 +2189,7 @@ fun ContentDetailScreen(
                                                 modifier = Modifier
                                                     .fillMaxHeight()
                                                     .fillMaxWidth(epProgress.progressFraction.coerceIn(0.04f, 1f))
-                                                    .background(Color(0xFF8B5CF6))
+                                                    .background(themeAccentColor)
                                             )
                                         }
                                     }
@@ -2173,13 +2242,13 @@ fun ContentDetailScreen(
                                             }
                                         } else if (isInProgress && epProgress != null) {
                                             Surface(
-                                                color = Color(0xFF8B5CF6).copy(alpha = 0.20f),
-                                                border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.60f)),
+                                                color = themeAccentColor.copy(alpha = 0.20f),
+                                                border = BorderStroke(1.dp, themeAccentColor.copy(alpha = 0.60f)),
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
                                                 Text(
                                                     text = WatchProgressHelper.formatRemainingLabel(epProgress),
-                                                    color = Color(0xFFDDD6FE),
+                                                    color = themeSoftAccentText,
                                                     fontWeight = FontWeight.SemiBold,
                                                     fontSize = 10.sp,
                                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -2582,10 +2651,10 @@ fun ContentDetailScreen(
                                             }
                                             .tvFocusHighlight(
                                                 shape = RoundedCornerShape(14.dp),
-                                                borderColor = Color(0xFF8B5CF6),
+                                                borderColor = themeAccentColor,
                                                 borderWidth = 2.5.dp,
                                                 scaleOnFocus = 1.05f,
-                                                glowColor = Color(0xFF8B5CF6)
+                                                glowColor = themeAccentColor
                                             )
                                             .clickable {
                                                 onSelectSimilarContent?.invoke(similar)
@@ -3232,7 +3301,7 @@ fun DetailTableRow(
     label: String,
     value: String,
     isTv: Boolean = false,
-    accentColor: Color = Color(0xFF8B5CF6),
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     rowFocusRequester: FocusRequester? = null,
     isLastRow: Boolean = false,
     onFocused: (() -> Unit)? = null,
@@ -3300,7 +3369,7 @@ fun DetailTableRow(
     ) {
         Text(
             text = label,
-            color = if (isTv && isFocused) Color(0xFFDDD6FE) else Color(0xFFB0B0B0),
+            color = if (isTv && isFocused) accentColor else Color(0xFFB0B0B0),
             fontSize = 14.sp,
             modifier = Modifier.padding(end = 16.dp)
         )
@@ -3929,7 +3998,9 @@ private data class DetailTechBadge(
 )
 
 private fun buildDetailTechnicalBadges(
-    detail: ContentDetail
+    detail: ContentDetail,
+    accentColor: Color,
+    accentTextColor: Color
 ): List<DetailTechBadge> {
     val badges = mutableListOf<DetailTechBadge>()
     val combinedText = buildString {
@@ -3952,9 +4023,9 @@ private fun buildDetailTechnicalBadges(
     }
     badges += DetailTechBadge(
         label = qualityLabel,
-        containerColor = Color(0xFF8B5CF6).copy(alpha = 0.20f),
-        borderColor = Color(0xFF8B5CF6).copy(alpha = 0.65f),
-        textColor = Color(0xFFEDE9FE)
+        containerColor = accentColor.copy(alpha = 0.20f),
+        borderColor = accentColor.copy(alpha = 0.65f),
+        textColor = accentTextColor
     )
 
     return badges
@@ -3982,14 +4053,14 @@ private fun DetailPrimaryMetaRow(
         itemVerticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
-            color = Color(0xFF8B5CF6),
+            color = MaterialTheme.colorScheme.primary,
             shape = RoundedCornerShape(4.dp)
         ) {
             Text(
                 text = if (isSeries) "DİZİ" else "FİLM",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
@@ -4242,8 +4313,8 @@ private fun TvHorizontalEpisodeCard(
         border = BorderStroke(
             width = if (isFocused) 2.5.dp else 1.dp,
             color = when {
-                isFocused -> Color(0xFF8B5CF6)
-                isInProgress -> Color(0xFF8B5CF6).copy(alpha = 0.55f)
+                isFocused -> MaterialTheme.colorScheme.primary
+                isInProgress -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                 isCompleted -> Color(0xFF10B981).copy(alpha = 0.35f)
                 else -> ambientBorderColor
             }
@@ -4282,7 +4353,7 @@ private fun TvHorizontalEpisodeCard(
                 )
 
                 Surface(
-                    color = if (isFocused) Color(0xFF8B5CF6).copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.58f),
+                    color = if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.58f),
                     shape = CircleShape,
                     modifier = Modifier.align(Alignment.Center)
                 ) {
@@ -4347,7 +4418,7 @@ private fun TvHorizontalEpisodeCard(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(watchProgress.progressFraction.coerceIn(0.04f, 1f))
-                                .background(Color(0xFF8B5CF6))
+                                .background(MaterialTheme.colorScheme.primary)
                         )
                     }
                 }
@@ -4446,13 +4517,13 @@ private fun TvHorizontalEpisodeCard(
                         }
                     } else if (isInProgress && watchProgress != null) {
                         Surface(
-                            color = Color(0xFF8B5CF6).copy(alpha = 0.22f),
-                            border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.62f)),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
                                 text = WatchProgressHelper.formatRemainingLabel(watchProgress),
-                                color = Color(0xFFDDD6FE),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 10.sp,
                                 maxLines = 1,
@@ -4939,7 +5010,7 @@ private fun FranchiseCollectionSection(
                     text = "${collection.items.size} Film",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFDDD6FE),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
@@ -5123,7 +5194,7 @@ private fun FranchiseCollectionSection(
                                 text = movie.title,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
-                                color = if (isCurrentMovie) Color(0xFFEDE9FE) else Color.White,
+                                color = if (isCurrentMovie) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -5131,7 +5202,7 @@ private fun FranchiseCollectionSection(
                             Text(
                                 text = movie.year.ifBlank { "Yakında" },
                                 fontSize = 11.sp,
-                                color = if (isCurrentMovie) Color(0xFFC4B5FD) else Color.Gray,
+                                color = if (isCurrentMovie) accentColor else Color.Gray,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

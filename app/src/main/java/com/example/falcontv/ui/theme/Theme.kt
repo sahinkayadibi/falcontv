@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import com.example.falcontv.data.model.AppThemeMode
 
@@ -123,9 +124,101 @@ fun FalcontvTheme(
         AppThemeMode.SYSTEM -> if (systemDark) FalconColorScheme else LightFalconColorScheme
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+    val glassPalette = when (themeMode) {
+        AppThemeMode.DARK -> FalconGlassPalette(
+            backgroundGradientStart = Color(0xFF0A0A0F),
+            backgroundGradientEnd = Color(0xFF141122),
+            ambientPrimary = FalconPrimary.copy(alpha = 0.14f),
+            ambientSecondary = Color(0xFFA78BFA).copy(alpha = 0.09f),
+            glassSurface = Color(0xFF14141E).copy(alpha = 0.78f),
+            accentPrimary = FalconPrimary,
+            accentSecondary = Color(0xFFA78BFA)
+        )
+        AppThemeMode.AMOLED -> FalconGlassPalette(
+            backgroundGradientStart = Color(0xFF000000),
+            backgroundGradientEnd = Color(0xFF050509),
+            ambientPrimary = FalconPrimary.copy(alpha = 0.10f),
+            ambientSecondary = FalconPrimaryVariant.copy(alpha = 0.07f),
+            glassSurface = Color(0xFF09090D).copy(alpha = 0.85f),
+            accentPrimary = FalconPrimary,
+            accentSecondary = Color(0xFFA78BFA)
+        )
+        AppThemeMode.LIGHT -> FalconGlassPalette(
+            backgroundGradientStart = Color(0xFFF6F6FA),
+            backgroundGradientEnd = Color(0xFFECE9F8),
+            ambientPrimary = Color(0xFF7C3AED).copy(alpha = 0.10f),
+            ambientSecondary = Color(0xFFA78BFA).copy(alpha = 0.08f),
+            glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.86f),
+            glassShineStart = Color.White.copy(alpha = 0.50f),
+            glassShineEnd = Color.White.copy(alpha = 0.15f),
+            borderNormal = Color(0xFF111827).copy(alpha = 0.12f),
+            accentPrimary = Color(0xFF7C3AED),
+            accentSecondary = Color(0xFF9333EA),
+            textPrimary = Color(0xFF111827),
+            textSecondary = Color(0xFF4B5563),
+            textMuted = Color(0xFF6B7280)
+        )
+        AppThemeMode.OCEAN -> FalconGlassPalette(
+            backgroundGradientStart = Color(0xFF080F1E),
+            backgroundGradientEnd = Color(0xFF0B1C32),
+            ambientPrimary = Color(0xFF0EA5E9).copy(alpha = 0.16f),
+            ambientSecondary = Color(0xFF38BDF8).copy(alpha = 0.11f),
+            glassSurface = Color(0xFF111A2C).copy(alpha = 0.78f),
+            accentPrimary = Color(0xFF0EA5E9),
+            accentSecondary = Color(0xFF38BDF8)
+        )
+        AppThemeMode.CINEMA -> FalconGlassPalette(
+            backgroundGradientStart = Color(0xFF0D0D0D),
+            backgroundGradientEnd = Color(0xFF1A0B0C),
+            ambientPrimary = Color(0xFFE50914).copy(alpha = 0.16f),
+            ambientSecondary = Color(0xFFB81D24).copy(alpha = 0.10f),
+            glassSurface = Color(0xFF1A1A1A).copy(alpha = 0.82f),
+            accentPrimary = Color(0xFFE50914),
+            accentSecondary = Color(0xFFFF4D57)
+        )
+        AppThemeMode.AURORA -> FalconGlassPalette(
+            backgroundGradientStart = Color(0xFF050814),
+            backgroundGradientEnd = Color(0xFF0A0F24),
+            ambientPrimary = Color(0xFFA855F7).copy(alpha = 0.14f),
+            ambientSecondary = Color(0xFF22D3EE).copy(alpha = 0.11f),
+            glassSurface = Color(0xFF0F1629).copy(alpha = 0.76f),
+            accentPrimary = Color(0xFFA855F7),
+            accentSecondary = Color(0xFF22D3EE)
+        )
+        AppThemeMode.SYSTEM -> if (systemDark) {
+            FalconGlassPalette(
+                backgroundGradientStart = Color(0xFF0A0A0F),
+                backgroundGradientEnd = Color(0xFF141122),
+                ambientPrimary = FalconPrimary.copy(alpha = 0.14f),
+                ambientSecondary = Color(0xFFA78BFA).copy(alpha = 0.09f),
+                glassSurface = Color(0xFF14141E).copy(alpha = 0.78f),
+                accentPrimary = FalconPrimary,
+                accentSecondary = Color(0xFFA78BFA)
+            )
+        } else {
+            FalconGlassPalette(
+                backgroundGradientStart = Color(0xFFF6F6FA),
+                backgroundGradientEnd = Color(0xFFECE9F8),
+                ambientPrimary = Color(0xFF7C3AED).copy(alpha = 0.10f),
+                ambientSecondary = Color(0xFFA78BFA).copy(alpha = 0.08f),
+                glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.86f),
+                glassShineStart = Color.White.copy(alpha = 0.50f),
+                glassShineEnd = Color.White.copy(alpha = 0.15f),
+                borderNormal = Color(0xFF111827).copy(alpha = 0.12f),
+                accentPrimary = Color(0xFF7C3AED),
+                accentSecondary = Color(0xFF9333EA),
+                textPrimary = Color(0xFF111827),
+                textSecondary = Color(0xFF4B5563),
+                textMuted = Color(0xFF6B7280)
+            )
+        }
+    }
+
+    CompositionLocalProvider(LocalFalconGlassPalette provides glassPalette) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }
