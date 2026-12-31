@@ -171,9 +171,12 @@ jobs:
         env:
           FALCON_KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.jks
           FALCON_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC"
           FALCON_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           FALCON_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
+        run: |
+          ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2
+          ./gradlew :app:assembleRelease --no-daemon --max-workers=2
 
       - name: Prepare Signed APK Asset & Release Notes
         id: release_meta

@@ -1916,6 +1916,9 @@ fun AppSettingsSheet(
                         Triple(AppThemeMode.DARK, strings.darkTheme, Color(0xFF14141E)),
                         Triple(AppThemeMode.AMOLED, strings.amoledTheme, Color(0xFF000000)),
                         Triple(AppThemeMode.LIGHT, strings.lightTheme, Color(0xFFF3F4F6)),
+                        Triple(AppThemeMode.OCEAN, strings.oceanTheme, Color(0xFF080F1E)),
+                        Triple(AppThemeMode.CINEMA, strings.cinemaTheme, Color(0xFF0D0D0D)),
+                        Triple(AppThemeMode.AURORA, strings.auroraTheme, Color(0xFF050814)),
                         Triple(AppThemeMode.SYSTEM, strings.systemDefault, Color(0xFF6B7280))
                     )
                     themeOptions.forEach { (mode, label, swatch) ->

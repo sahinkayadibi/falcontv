@@ -435,6 +435,9 @@ fun SettingsTabContent(
                     AppThemeMode.DARK -> "Koyu"
                     AppThemeMode.AMOLED -> "AMOLED"
                     AppThemeMode.LIGHT -> "Açık"
+                    AppThemeMode.OCEAN -> "Okyanus"
+                    AppThemeMode.CINEMA -> "Sinema"
+                    AppThemeMode.AURORA -> "Aurora"
                     AppThemeMode.SYSTEM -> "Sistem"
                 },
                 onClick = { onOpenAppSettings("theme") }
