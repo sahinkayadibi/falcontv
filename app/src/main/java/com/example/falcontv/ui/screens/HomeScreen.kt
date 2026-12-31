@@ -283,8 +283,9 @@ fun HomeScreen(
         HiddenContentHelper.filterVisibleHeroes(heroBannerItems, hiddenItems)
             .filter { KidsContentFilter.isAllowedHeroBanner(it, isKidsMode) }
     }
-    val visibleHomeCategoryRows = remember(homeCategoryRows, hiddenItems, appSettings.hiddenHomeCategoryIds, isKidsMode) {
-        val baseRows = homeCategoryRows.filterKeys { it.id !in appSettings.hiddenHomeCategoryIds }
+    val hiddenHomeCategoryIds = appSettings.safeHiddenHomeCategoryIds
+    val visibleHomeCategoryRows = remember(homeCategoryRows, hiddenItems, hiddenHomeCategoryIds, isKidsMode) {
+        val baseRows = homeCategoryRows.filterKeys { it.id !in hiddenHomeCategoryIds }
         baseRows.mapValues { (_, row) ->
             val unhidden = if (hiddenItems.isEmpty()) row.items else HiddenContentHelper.filterVisibleItems(row.items, hiddenItems)
             row.copy(items = KidsContentFilter.filterItems(unhidden, isKidsMode = isKidsMode))

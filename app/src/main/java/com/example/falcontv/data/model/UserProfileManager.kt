@@ -64,14 +64,52 @@ data class UserProfile(
     val createdAt: Long = System.currentTimeMillis()
 ) {
     fun normalized(): UserProfile {
-        @Suppress("USELESS_ELVIS")
-        return copy(
-            id = id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
-            name = name.trim().ifBlank { if (isKids) "Çocuk" else "Falcon İzleyici" },
-            tier = tier ?: AccountTier.FREE,
-            avatarPresetId = avatarPresetId.takeIf { it.isNotBlank() } ?: if (isKids) "kids_star" else "falcon",
-            customAvatarPath = customAvatarPath?.takeIf { path -> path.isNotBlank() && File(path).exists() }
+        val safeId = safeString(id).trim().ifBlank { UUID.randomUUID().toString() }
+        val isKidsProfile = isKids || isKidsProfileId(safeId)
+        val rawName = safeString(name).trim()
+        val isFallbackName = rawName.isBlank() ||
+            (isKidsProfile && rawName.equals(UserProfileManager.DEFAULT_MAIN_PROFILE_NAME, ignoreCase = true))
+        val safeName = if (isFallbackName) {
+            if (isKidsProfile) DEFAULT_KIDS_PROFILE_NAME else UserProfileManager.DEFAULT_MAIN_PROFILE_NAME
+        } else {
+            rawName
+        }
+        val safeTier = safeOrDefault(tier, AccountTier.FREE)
+        val rawPreset = safeString(avatarPresetId).trim()
+        val isFallbackPreset = rawPreset.isBlank() ||
+            (isKidsProfile && isFallbackName && rawPreset.equals(DEFAULT_MAIN_AVATAR_PRESET_ID, ignoreCase = true))
+        val safePreset = if (isFallbackPreset) {
+            if (isKidsProfile) DEFAULT_KIDS_AVATAR_PRESET_ID else DEFAULT_MAIN_AVATAR_PRESET_ID
+        } else {
+            rawPreset
+        }
+        return UserProfile(
+            id = safeId,
+            name = safeName,
+            isKids = isKids,
+            tier = safeTier,
+            avatarPresetId = safePreset,
+            customAvatarPath = customAvatarPath?.takeIf { path -> path.isNotBlank() && File(path).exists() },
+            createdAt = createdAt
         )
+    }
+
+    private companion object {
+        const val DEFAULT_KIDS_PROFILE_NAME = "Çocuk"
+        const val DEFAULT_MAIN_AVATAR_PRESET_ID = "falcon"
+        const val DEFAULT_KIDS_AVATAR_PRESET_ID = "kids_star"
+
+        fun safeString(value: String?): String = value.orEmpty()
+        fun <T> safeOrDefault(value: T?, default: T): T = value ?: default
+        fun isKidsProfileId(id: String): Boolean {
+            val normalizedId = id.trim().lowercase(Locale.ROOT)
+            return normalizedId == UserProfileManager.DEFAULT_KIDS_PROFILE_ID ||
+                normalizedId == "kids" ||
+                normalizedId.startsWith("kids_") ||
+                normalizedId.startsWith("kids-") ||
+                normalizedId.endsWith("_kids") ||
+                normalizedId.endsWith("-kids")
+        }
     }
 }
 
@@ -176,11 +214,12 @@ object KidsContentFilter {
 
     fun isAllowedContentItem(item: ContentItem): Boolean {
         if (item.isAdult) return false
-        if (isBlockedAgeRating(item.ageRating)) return false
+        if (isBlockedAgeRating(item.safeAgeRating)) return false
         val ids = item.genreIds.orEmpty()
         if (ids.any { it in BLOCKED_GENRE_ID_SET }) return false
-        if (isBlockedGenreName(item.category)) return false
-        val lowerTitle = item.title.lowercase(Locale.forLanguageTag("tr"))
+        val safeCategory = safeString(item.category)
+        if (isBlockedGenreName(safeCategory)) return false
+        val lowerTitle = safeString(item.title).lowercase(Locale.forLanguageTag("tr"))
         if (blockedTitleKeywords.any { lowerTitle.contains(it) }) return false
         return true
     }
@@ -190,9 +229,9 @@ object KidsContentFilter {
         isAdultFlag: Boolean = false
     ): Boolean {
         if (isAdultFlag) return false
-        if (isBlockedAgeRating(detail.ageRating)) return false
-        if (detail.genres.any { isBlockedGenreName(it) }) return false
-        if (isBlockedGenreName(detail.category)) return false
+        if (isBlockedAgeRating(detail.safeAgeRating)) return false
+        if (safeList(detail.genres).any { isBlockedGenreName(it) }) return false
+        if (isBlockedGenreName(safeString(detail.category))) return false
         val signs = detail.getSmartSigns()
         if (signs.any {
                 it == SmartSign.AGE_13 ||
@@ -210,9 +249,13 @@ object KidsContentFilter {
     fun isPreferredKidsItem(item: ContentItem): Boolean {
         val ids = item.genreIds.orEmpty()
         if (ids.any { it in PREFERRED_GENRE_ID_SET }) return true
-        val lowerCat = item.category.lowercase(Locale.forLanguageTag("tr"))
+        val lowerCat = safeString(item.category).lowercase(Locale.forLanguageTag("tr"))
         return preferredCategoryKeywords.any { lowerCat.contains(it) }
     }
+
+    private fun safeString(value: String?): String = value.orEmpty()
+
+    private fun <T> safeList(value: List<T?>?): List<T> = value?.filterNotNull().orEmpty()
 
     fun filterItems(items: List<ContentItem>, isKidsMode: Boolean, prioritizeKids: Boolean = true): List<ContentItem> {
         if (!isKidsMode) return items
@@ -248,8 +291,9 @@ class UserProfileManager(private val context: Context) {
         val rawList = prefs.getString(KEY_PROFILES_JSON, null)
         val parsedList: List<UserProfile> = if (!rawList.isNullOrBlank()) {
             runCatching {
-                val type = object : TypeToken<List<UserProfile>>() {}.type
-                gson.fromJson<List<UserProfile>>(rawList, type)
+                val type = object : TypeToken<List<UserProfile?>>() {}.type
+                gson.fromJson<List<UserProfile?>>(rawList, type)
+                    ?.filterNotNull()
                     ?.map { it.normalized() }
                     ?.distinctBy { it.id }
                     .orEmpty()

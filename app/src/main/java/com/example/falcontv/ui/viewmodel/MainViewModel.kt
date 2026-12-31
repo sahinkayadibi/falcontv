@@ -5480,7 +5480,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var logoUrl: String? = null
                 var tmdbLastAiredKey: String? = null
                 var resolvedPlatformInfo: PlatformLogoInfo? = null
-                var ageRating = ""
+                var ageRating = contentItem.safeAgeRating
                 var resolvedAdultFlag = contentItem.isAdult
                 var smartSigns = emptyList<com.example.falcontv.data.model.SmartSign>()
                 var movieCollection: ContentCollection? = null
@@ -5547,7 +5547,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             tmdbVoteAverage = tv.voteAverage
                             tmdbVoteCount = tv.voteCount
                             if (!tv.genres.isNullOrEmpty()) genres = tv.genres.map { it.name }
-                            ageRating = tv.computedAgeRating
+                            ageRating = tv.computedAgeRating.ifBlank { ageRating }
                             resolvedAdultFlag = resolvedAdultFlag || (tv.adult == true)
                             smartSigns = tv.getComputedSmartSigns()
                             castList = tv.credits?.cast?.take(14)?.map {
@@ -5585,7 +5585,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             tmdbVoteCount = m.voteCount
                             duration = m.formattedDuration
                             if (!m.genres.isNullOrEmpty()) genres = m.genres.map { it.name }
-                            ageRating = m.computedAgeRating
+                            ageRating = m.computedAgeRating.ifBlank { ageRating }
                             resolvedAdultFlag = resolvedAdultFlag || (m.adult == true)
                             smartSigns = m.getComputedSmartSigns()
                             castList = m.credits?.cast?.take(14)?.map {
@@ -5680,7 +5680,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tmdbVoteAverage = tmdbVoteAverage,
                     tmdbVoteCount = tmdbVoteCount,
                     tmdbRating = "%${((rating.toDoubleOrNull() ?: 8.0) * 10).toInt()}",
-                    ageRating = ageRating,
+                    ageRating = ageRating.takeIf { it.isNotBlank() },
                     providerName = finalProviderName,
                     contentWarnings = smartSigns,
                     genres = genres,

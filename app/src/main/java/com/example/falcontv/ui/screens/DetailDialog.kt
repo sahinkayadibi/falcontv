@@ -816,7 +816,7 @@ fun ContentDetailScreen(
         }
         listOf(cleanYear, cleanDuration).filter { it.isNotBlank() }.joinToString(" • ")
     }
-    val smartSigns = remember(detail.ageRating, detail.contentWarnings) {
+    val smartSigns = remember(detail.safeAgeRating, detail.contentWarnings) {
         detail.getSmartSigns()
     }
     val smartSignSummaryText = remember(smartSigns) {
@@ -1044,7 +1044,7 @@ fun ContentDetailScreen(
                                     genres = detail.genres.take(2),
                                     yearDurationText = yearDurationMetaText,
                                     smartSigns = smartSigns,
-                                    fallbackAgeRating = detail.ageRating,
+                                    fallbackAgeRating = detail.safeAgeRating,
                                     smartSignSummaryText = smartSignSummaryText,
                                     showSmartSignSummaryInline = true,
                                     genreContainerColor = Color.White.copy(alpha = 0.15f),
@@ -1383,7 +1383,7 @@ fun ContentDetailScreen(
                             genres = detail.genres,
                             yearDurationText = yearDurationMetaText,
                             smartSigns = smartSigns,
-                            fallbackAgeRating = detail.ageRating,
+                            fallbackAgeRating = detail.safeAgeRating,
                             smartSignSummaryText = smartSignSummaryText,
                             showSmartSignSummaryInline = false,
                             genreContainerColor = ambientButtonColor,
@@ -4038,7 +4038,7 @@ private fun DetailPrimaryMetaRow(
     genres: List<String>,
     yearDurationText: String,
     smartSigns: List<com.example.falcontv.data.model.SmartSign>,
-    fallbackAgeRating: String,
+    fallbackAgeRating: String?,
     smartSignSummaryText: String,
     showSmartSignSummaryInline: Boolean,
     genreContainerColor: Color,
@@ -4096,7 +4096,7 @@ private fun DetailPrimaryMetaRow(
                 showLabels = false,
                 circleSize = 22.dp
             )
-        } else if (fallbackAgeRating.isNotBlank()) {
+        } else if (!fallbackAgeRating.isNullOrBlank()) {
             Surface(
                 color = Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(6.dp),

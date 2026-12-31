@@ -9,6 +9,8 @@ import com.example.falcontv.data.model.AccountAuthMethod
 import com.example.falcontv.data.model.AccountHelper
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.UserAccount
+import com.example.falcontv.data.model.UserProfile
+import com.example.falcontv.data.parser.EpgSource
 import com.example.falcontv.data.repository.MediaRepository
 import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
@@ -216,7 +218,10 @@ class AccountSyncManager(
 
         if (account.isSignedIn && account.syncChannelId.isNotBlank()) {
             val keyBytes = SyncCrypto.decodeKeyBase64(account.syncSecretKeyBase64) ?: return
-            val remoteEnvelope = cloudClient.pull(cloudUrl, account.syncChannelId).getOrNull() ?: return
+            val remoteEnvelope = cloudClient.pull(cloudUrl, account.syncChannelId)
+                .getOrNull()
+                ?.let(::sanitizeEnvelope)
+                ?: return
             val digest = envelopeDigest(remoteEnvelope)
             if (digest == lastObservedCloudDigest) return
             if (remoteEnvelope.senderDeviceId == localDeviceId) {
@@ -331,7 +336,10 @@ class AccountSyncManager(
             val formattedCode = AccountHelper.formatPairingCode(code)
             val pairChannel = SyncCrypto.derivePairingCodeChannelId(formattedCode)
             val pairKey = SyncCrypto.derivePairingCodeKey(formattedCode)
-            val remoteEnvelope = cloudClient.pull(cloudUrl, pairChannel).getOrNull() ?: return
+            val remoteEnvelope = cloudClient.pull(cloudUrl, pairChannel)
+                .getOrNull()
+                ?.let(::sanitizeEnvelope)
+                ?: return
             if (remoteEnvelope.senderDeviceId.isBlank() || remoteEnvelope.senderDeviceId == localDeviceId) return
 
             syncMutex.withLock {
@@ -883,8 +891,9 @@ class AccountSyncManager(
             // 1. Pull from Cloud REST URL (built-in Falcon Firebase Realtime DB or custom URL)
             if (cloudUrl.isNotBlank()) {
                 val pullRes = cloudClient.pull(cloudUrl, channelId)
-                pullRes.onSuccess { remoteEnvelope ->
-                    if (remoteEnvelope != null) {
+                pullRes.onSuccess { rawEnvelope ->
+                    if (rawEnvelope != null) {
+                        val remoteEnvelope = sanitizeEnvelope(rawEnvelope)
                         val decrypted = decryptEnvelope(remoteEnvelope, keyBytes)
                         if (decrypted != null) {
                             if (decrypted.sharedChannelId.isNotBlank() &&
@@ -980,7 +989,8 @@ class AccountSyncManager(
                 val (host, port) = hostPort
                 val outgoing = encryptSnapshot(attachInitiatorHandoffIfNeeded(localSnapshot), channelId, keyBytes)
                 val exchangeRes = lanTransport.exchangeWithPeer(host, port, outgoing)
-                exchangeRes.onSuccess { peerEnvelope ->
+                exchangeRes.onSuccess { rawPeerEnvelope ->
+                    val peerEnvelope = sanitizeEnvelope(rawPeerEnvelope)
                     val remoteSnap = decryptEnvelope(peerEnvelope, keyBytes)
                     if (remoteSnap != null) {
                         if (remoteSnap.sharedChannelId.isNotBlank() &&
@@ -1134,9 +1144,10 @@ class AccountSyncManager(
      * Merges incoming state with local state, saves immediately, notifies UI, and replies with merged state.
      */
     private fun handleIncomingLanEnvelope(
-        envelope: SyncEncryptedEnvelope,
+        rawEnvelope: SyncEncryptedEnvelope,
         remoteHost: String
     ): SyncEncryptedEnvelope? {
+        val envelope = sanitizeEnvelope(rawEnvelope)
         val entry = activeKeysByChannel[envelope.channelId] ?: return null
         val remoteSnapshot = decryptEnvelope(envelope, entry.secretKey) ?: return null
 
@@ -1310,8 +1321,10 @@ class AccountSyncManager(
         keyBytes: ByteArray
     ): SyncSnapshot? {
         return runCatching {
-            val json = SyncCrypto.decrypt(envelope.ivBase64, envelope.cipherTextBase64, keyBytes)
-            gson.fromJson(json, SyncSnapshot::class.java)
+            val safeEnvelope = sanitizeEnvelope(envelope)
+            val json = SyncCrypto.decrypt(safeEnvelope.ivBase64, safeEnvelope.cipherTextBase64, keyBytes)
+            val parsed = gson.fromJson(json, SyncSnapshot::class.java) ?: return null
+            sanitizeDeserializedSnapshot(parsed)
         }.getOrNull()
     }
 
@@ -1333,6 +1346,39 @@ class AccountSyncManager(
     companion object {
         private const val FOREGROUND_CLOUD_POLL_INTERVAL_MS = 12_000L
         private const val PAIRING_CLOUD_WATCH_WINDOW_MS = 15 * 60_000L
+
+        /**
+         * Normalizes any legacy/partial JSON fields left null by Gson deserialization
+         * across SyncSnapshot and its nested models (ContentItem, AppSettings/hidden categories,
+         * PlaybackSettings/subtitle preferences, M3uPlaylistExclusions, WatchProgress, etc.).
+         */
+        fun sanitizeDeserializedSnapshot(raw: SyncSnapshot): SyncSnapshot {
+            val base = SyncMerger.sanitizeSnapshot(raw)
+            return base.copy(
+                appSettings = base.appSettings?.normalized(),
+                playbackSettings = base.playbackSettings?.normalized(),
+                m3uExclusions = SyncMerger.sanitizeM3uExclusionsMap(base.m3uExclusions)
+            )
+        }
+
+        fun sanitizeEnvelope(envelope: SyncEncryptedEnvelope): SyncEncryptedEnvelope =
+            SyncEncryptedEnvelope(
+                version = envelope.version,
+                channelId = safeString(envelope.channelId),
+                senderDeviceId = safeString(envelope.senderDeviceId),
+                senderDeviceName = safeString(envelope.senderDeviceName),
+                senderDeviceType = safeString(envelope.senderDeviceType),
+                senderPort = envelope.senderPort,
+                updatedAt = envelope.updatedAt,
+                ivBase64 = safeString(envelope.ivBase64),
+                cipherTextBase64 = safeString(envelope.cipherTextBase64)
+            )
+
+        fun sanitizeUserProfile(profile: UserProfile): UserProfile = profile.normalized()
+
+        fun sanitizeEpgSource(source: EpgSource): EpgSource = source.sanitized()
+
+        private fun safeString(value: String?): String = value.orEmpty()
 
         fun buildCurrentDeviceName(): String {
             val manufacturer = Build.MANUFACTURER.orEmpty().trim()

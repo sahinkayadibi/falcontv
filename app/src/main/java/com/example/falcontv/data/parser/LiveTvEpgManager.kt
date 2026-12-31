@@ -37,7 +37,25 @@ data class EpgSource(
     val addedAt: Long = System.currentTimeMillis(),
     val lastUpdatedAt: Long = 0L,
     val matchedChannelCount: Int = 0
-)
+) {
+    fun sanitized(): EpgSource {
+        val safeUrl = safeString(url).trim()
+        val safeName = safeString(name).trim().ifBlank { safeUrl }
+        return EpgSource(
+            id = safeString(id).trim().ifBlank { UUID.randomUUID().toString() },
+            name = safeName,
+            url = safeUrl,
+            enabled = enabled,
+            addedAt = addedAt,
+            lastUpdatedAt = lastUpdatedAt,
+            matchedChannelCount = matchedChannelCount
+        )
+    }
+
+    private companion object {
+        fun safeString(value: String?): String = value.orEmpty()
+    }
+}
 
 data class EpgProgram(
     val title: String,
@@ -104,8 +122,12 @@ class LiveTvEpgManager(context: Context) {
     fun getSources(): List<EpgSource> = synchronized(storageLock) {
         val raw = prefs.getString(EPG_SOURCES_KEY, null) ?: return emptyList()
         return try {
-            val type = object : TypeToken<List<EpgSource>>() {}.type
-            gson.fromJson<List<EpgSource>>(raw, type)?.filter { it.url.isNotBlank() }.orEmpty()
+            val type = object : TypeToken<List<EpgSource?>>() {}.type
+            gson.fromJson<List<EpgSource?>>(raw, type)
+                ?.filterNotNull()
+                ?.map { it.sanitized() }
+                ?.filter { it.url.isNotBlank() }
+                .orEmpty()
         } catch (_: Exception) {
             emptyList()
         }
@@ -158,12 +180,15 @@ class LiveTvEpgManager(context: Context) {
         synchronized(storageLock) {
             val raw = prefs.getString(EPG_CACHE_KEY, null) ?: return emptyMap()
             return try {
-                val type = object : TypeToken<Map<String, ChannelEpgInfo>>() {}.type
-                val parsed = gson.fromJson<Map<String, ChannelEpgInfo>>(raw, type).orEmpty()
-                parsed.mapValues { (_, info) ->
-                    val validCurrent = info.currentProgram?.takeIf { it.endTime > nowMs }
-                    val validNext = info.nextProgram?.takeIf { it.endTime > nowMs }
-                    if (validCurrent != null) {
+                val type = object : TypeToken<Map<String?, ChannelEpgInfo?>>() {}.type
+                val parsed = gson.fromJson<Map<String?, ChannelEpgInfo?>>(raw, type).orEmpty()
+                parsed.entries.mapNotNull { (key, info) ->
+                    if (key.isNullOrBlank() || info == null) return@mapNotNull null
+                    val validCurrent = info.currentProgram
+                        ?.takeIf { (it.title as String?)?.isNotBlank() == true && it.endTime > nowMs }
+                    val validNext = info.nextProgram
+                        ?.takeIf { (it.title as String?)?.isNotBlank() == true && it.endTime > nowMs }
+                    val normalized = if (validCurrent != null) {
                         ChannelEpgInfo(currentProgram = validCurrent, nextProgram = validNext)
                     } else if (validNext != null && validNext.isActiveAt(nowMs)) {
                         ChannelEpgInfo(currentProgram = validNext, nextProgram = null)
@@ -172,7 +197,12 @@ class LiveTvEpgManager(context: Context) {
                     } else {
                         ChannelEpgInfo()
                     }
-                }.filterValues { it.currentProgram != null || it.nextProgram != null }
+                    if (normalized.currentProgram != null || normalized.nextProgram != null) {
+                        key to normalized
+                    } else {
+                        null
+                    }
+                }.toMap()
             } catch (_: Exception) {
                 emptyMap()
             }

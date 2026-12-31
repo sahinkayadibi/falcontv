@@ -271,10 +271,10 @@ class MediaRepository(
     fun getCustomSiteProviders(): List<SiteProvider> {
         val json = prefs.getString("custom_site_providers_list", null) ?: return emptyList()
         return try {
-            val type = object : TypeToken<List<SiteProvider>>() {}.type
-            (gson.fromJson<List<SiteProvider>>(json, type) ?: emptyList()).map {
-                it.copy(isCustom = true)
-            }
+            val type = object : TypeToken<List<SiteProvider?>>() {}.type
+            (gson.fromJson<List<SiteProvider?>>(json, type) ?: emptyList())
+                .filterNotNull()
+                .map { it.sanitized().copy(isCustom = true) }
         } catch (_: Exception) {
             emptyList()
         }
@@ -554,8 +554,10 @@ class MediaRepository(
     fun getSavedRepositories(): List<SavedRepo> = synchronized(syncStorageLock) {
         val json = prefs.getString("saved_repositories_list", null) ?: return@synchronized getDefaultSavedRepos()
         val list = try {
-            val type = object : TypeToken<List<SavedRepo>>() {}.type
-            gson.fromJson<List<SavedRepo>>(json, type) ?: getDefaultSavedRepos()
+            val type = object : TypeToken<List<SavedRepo?>>() {}.type
+            (gson.fromJson<List<SavedRepo?>>(json, type) ?: getDefaultSavedRepos())
+                .filterNotNull()
+                .map { SyncMerger.sanitizeSavedRepo(it) }
         } catch (_: Exception) {
             getDefaultSavedRepos()
         }
@@ -675,8 +677,10 @@ class MediaRepository(
     fun getFavoriteItems(): List<ContentItem> {
         val json = prefs.getString("favorites_items_list", null) ?: return emptyList()
         return try {
-            val type = object : TypeToken<List<ContentItem>>() {}.type
-            gson.fromJson<List<ContentItem>>(json, type) ?: emptyList()
+            val type = object : TypeToken<List<ContentItem?>>() {}.type
+            (gson.fromJson<List<ContentItem?>>(json, type) ?: emptyList())
+                .filterNotNull()
+                .map { it.sanitized() }
         } catch (e: Exception) {
             emptyList()
         }
@@ -738,8 +742,10 @@ class MediaRepository(
     fun getSavedItems(): List<ContentItem> {
         val json = prefs.getString("saved_items_list_v1", null) ?: return emptyList()
         return try {
-            val type = object : TypeToken<List<ContentItem>>() {}.type
-            gson.fromJson<List<ContentItem>>(json, type) ?: emptyList()
+            val type = object : TypeToken<List<ContentItem?>>() {}.type
+            (gson.fromJson<List<ContentItem?>>(json, type) ?: emptyList())
+                .filterNotNull()
+                .map { it.sanitized() }
         } catch (_: Exception) {
             emptyList()
         }
@@ -783,8 +789,10 @@ class MediaRepository(
     fun getHiddenItems(): List<ContentItem> {
         val json = prefs.getString("hidden_items_list_v1", null) ?: return emptyList()
         return try {
-            val type = object : TypeToken<List<ContentItem>>() {}.type
-            gson.fromJson<List<ContentItem>>(json, type) ?: emptyList()
+            val type = object : TypeToken<List<ContentItem?>>() {}.type
+            (gson.fromJson<List<ContentItem?>>(json, type) ?: emptyList())
+                .filterNotNull()
+                .map { it.sanitized() }
         } catch (_: Exception) {
             emptyList()
         }
@@ -1108,9 +1116,10 @@ class MediaRepository(
         )
     }
 
-    fun applyMergedSyncSnapshot(merged: SyncSnapshot) = synchronized(syncStorageLock) {
-        val mergedPlaylists = merged.userM3uPlaylists.orEmpty().toMutableList()
-        val deletedM3uMap = merged.userM3uPlaylistsDeletedAt.orEmpty()
+    fun applyMergedSyncSnapshot(rawMerged: SyncSnapshot) = synchronized(syncStorageLock) {
+        val merged = SyncMerger.sanitizeSnapshot(rawMerged)
+        val mergedPlaylists = merged.userM3uPlaylists.toMutableList()
+        val deletedM3uMap = merged.userM3uPlaylistsDeletedAt
 
         // Ensure any custom M3U / Xtream repository synced from "Depo Ekleme" is also active in Live TV M3U playlists
         val defaultRepoKeys = getDefaultSavedRepos().map { SyncMerger.canonicalSavedRepoKey(it.url) }.toSet()
@@ -1254,8 +1263,10 @@ class MediaRepository(
         val json = prefs.getString("user_m3u_playlists_v1", null)
         val localLists = try {
             if (json != null) {
-                val type = object : TypeToken<List<UserM3uPlaylist>>() {}.type
-                gson.fromJson<List<UserM3uPlaylist>>(json, type) ?: emptyList()
+                val type = object : TypeToken<List<UserM3uPlaylist?>>() {}.type
+                (gson.fromJson<List<UserM3uPlaylist?>>(json, type) ?: emptyList())
+                    .filterNotNull()
+                    .map { SyncMerger.sanitizeUserM3uPlaylist(it) }
             } else emptyList()
         } catch (_: Exception) {
             emptyList()
@@ -1434,15 +1445,9 @@ class MediaRepository(
     private fun getM3uExclusionsMapInternal(): Map<String, M3uPlaylistExclusions> {
         val json = prefs.getString("user_m3u_exclusions_v1", null) ?: return emptyMap()
         return try {
-            val type = object : TypeToken<Map<String, M3uPlaylistExclusions>>() {}.type
-            val raw = gson.fromJson<Map<String, M3uPlaylistExclusions>>(json, type) ?: return emptyMap()
-            raw.mapValues { (_, v) ->
-                @Suppress("USELESS_ELVIS")
-                M3uPlaylistExclusions(
-                    excludedCategories = v.excludedCategories ?: emptySet(),
-                    excludedChannelIds = v.excludedChannelIds ?: emptySet()
-                )
-            }
+            val type = object : TypeToken<Map<String?, M3uPlaylistExclusions?>>() {}.type
+            val raw = gson.fromJson<Map<String?, M3uPlaylistExclusions?>>(json, type) ?: return emptyMap()
+            SyncMerger.sanitizeM3uExclusionsMap(raw)
         } catch (_: Exception) {
             emptyMap()
         }
@@ -1859,15 +1864,7 @@ class MediaRepository(
         return try {
             val parsed = gson.fromJson(json, AppSettings::class.java) ?: return AppSettings()
             val defaults = AppSettings()
-            @Suppress("USELESS_ELVIS")
-            var normalized = parsed.copy(
-                themeMode = parsed.themeMode ?: defaults.themeMode,
-                language = parsed.language ?: defaults.language,
-                orientationMode = parsed.orientationMode ?: defaults.orientationMode,
-                updateFeedUrl = parsed.updateFeedUrl ?: defaults.updateFeedUrl,
-                dismissedUpdateVersion = parsed.dismissedUpdateVersion ?: defaults.dismissedUpdateVersion,
-                lastNotifiedUpdateVersion = parsed.lastNotifiedUpdateVersion ?: defaults.lastNotifiedUpdateVersion
-            )
+            var normalized = parsed.normalized()
             if (!json.contains("\"showSplashAnimation\"")) {
                 normalized = normalized.copy(showSplashAnimation = defaults.showSplashAnimation)
             }
@@ -2179,8 +2176,10 @@ class MediaRepository(
     fun getAllWatchProgress(): List<WatchProgress> {
         val json = prefs.getString("watch_progress_list_v1", null) ?: return emptyList()
         return try {
-            val type = object : TypeToken<List<WatchProgress>>() {}.type
-            (gson.fromJson<List<WatchProgress>>(json, type) ?: emptyList())
+            val type = object : TypeToken<List<WatchProgress?>>() {}.type
+            (gson.fromJson<List<WatchProgress?>>(json, type) ?: emptyList())
+                .filterNotNull()
+                .map { SyncMerger.sanitizeWatchProgress(it) }
                 .sortedByDescending { it.lastWatchedAt }
         } catch (_: Exception) {
             emptyList()

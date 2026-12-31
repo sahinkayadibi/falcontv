@@ -476,7 +476,33 @@ data class AppSettings(
     val dismissedUpdateVersion: String = "",
     val lastNotifiedUpdateVersion: String = "",
     val hiddenHomeCategoryIds: Set<String> = emptySet()
-)
+) {
+    val safeHiddenHomeCategoryIds: Set<String>
+        get() = sanitizeStringSet(hiddenHomeCategoryIds)
+
+    fun normalized(): AppSettings {
+        val defaults = AppSettings()
+        return AppSettings(
+            themeMode = safeValueOrDefault(themeMode, defaults.themeMode),
+            language = safeValueOrDefault(language, defaults.language),
+            showSplashAnimation = showSplashAnimation,
+            playIntroSound = playIntroSound,
+            orientationMode = safeValueOrDefault(orientationMode, defaults.orientationMode),
+            autoCheckUpdates = autoCheckUpdates,
+            updateFeedUrl = safeValueOrDefault(updateFeedUrl, defaults.updateFeedUrl),
+            dismissedUpdateVersion = safeValueOrDefault(dismissedUpdateVersion, defaults.dismissedUpdateVersion),
+            lastNotifiedUpdateVersion = safeValueOrDefault(lastNotifiedUpdateVersion, defaults.lastNotifiedUpdateVersion),
+            hiddenHomeCategoryIds = safeHiddenHomeCategoryIds
+        )
+    }
+
+    private companion object {
+        fun <T> safeValueOrDefault(value: T?, default: T): T = value ?: default
+
+        fun sanitizeStringSet(raw: Set<String?>?): Set<String> =
+            raw?.filterNotNull()?.filter { it.isNotBlank() }?.toSet().orEmpty()
+    }
+}
 
 object AccountHelper {
     private val EMAIL_REGEX = Regex("""^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")

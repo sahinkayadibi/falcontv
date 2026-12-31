@@ -7,8 +7,10 @@ import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions
 import com.example.falcontv.data.scraper.SiteDomainHelper
 import java.util.Locale
+import java.util.UUID
 
 /**
  * Deterministic, conflict-free merge logic for Falcon TV user data across devices.
@@ -45,18 +47,119 @@ object SyncMerger {
     }
 
     fun canonicalContentKey(item: ContentItem): String {
-        val extracted = WatchProgressHelper.extractContentKey(item.detailUrl)
-        return extracted.ifBlank { item.detailUrl.trim().lowercase(Locale.ROOT) }
+        val detail = safeString(item.detailUrl)
+        val extracted = WatchProgressHelper.extractContentKey(detail)
+        return extracted.ifBlank { detail.trim().lowercase(Locale.ROOT) }
     }
 
     fun canonicalSavedRepoKey(url: String): String {
-        return url.trim().lowercase(Locale.ROOT)
+        return safeString(url).trim().lowercase(Locale.ROOT)
     }
 
     fun isSyncableSavedRepoUrl(url: String): Boolean {
-        val trimmed = url.trim()
+        val trimmed = safeString(url).trim()
         return trimmed.isNotBlank() && !trimmed.startsWith("file://", ignoreCase = true)
     }
+
+    fun sanitizeWatchProgress(entry: WatchProgress): WatchProgress = WatchProgress(
+        episodeKey = safeString(entry.episodeKey),
+        contentKey = safeString(entry.contentKey),
+        title = safeString(entry.title),
+        episodeTitle = safeString(entry.episodeTitle),
+        episodeCode = safeString(entry.episodeCode),
+        episodeUrl = safeString(entry.episodeUrl),
+        contentDetailUrl = safeString(entry.contentDetailUrl),
+        posterUrl = safeString(entry.posterUrl),
+        backdropUrl = safeString(entry.backdropUrl),
+        category = safeString(entry.category),
+        year = safeString(entry.year),
+        isSeries = entry.isSeries,
+        positionMs = entry.positionMs,
+        durationMs = entry.durationMs,
+        lastWatchedAt = entry.lastWatchedAt
+    )
+
+    fun sanitizePairedDevice(dev: PairedDevice): PairedDevice = PairedDevice(
+        id = safeString(dev.id),
+        name = safeString(dev.name),
+        deviceType = safeString(dev.deviceType).ifBlank { "Android" },
+        pairingCode = safeString(dev.pairingCode),
+        pairedAt = dev.pairedAt,
+        isCurrentDevice = dev.isCurrentDevice,
+        lastHost = safeString(dev.lastHost),
+        lastPort = dev.lastPort,
+        lastSyncedAt = dev.lastSyncedAt
+    )
+
+    fun sanitizeUserM3uPlaylist(playlist: UserM3uPlaylist): UserM3uPlaylist = UserM3uPlaylist(
+        id = safeString(playlist.id),
+        name = safeString(playlist.name),
+        sourceUrl = safeString(playlist.sourceUrl),
+        rawContent = safeString(playlist.rawContent),
+        channelCount = playlist.channelCount,
+        enabled = playlist.enabled,
+        addedAt = playlist.addedAt,
+        lastUpdatedAt = playlist.lastUpdatedAt,
+        isRemoteDefault = playlist.isRemoteDefault
+    )
+
+    fun sanitizeSavedRepo(repo: SavedRepo): SavedRepo = SavedRepo(
+        id = safeString(repo.id).ifBlank { UUID.randomUUID().toString() },
+        title = safeString(repo.title),
+        url = safeString(repo.url)
+    )
+
+    fun sanitizeM3uExclusionsMap(raw: Map<*, *>?): Map<String, M3uPlaylistExclusions> {
+        if (raw == null) return emptyMap()
+        val result = LinkedHashMap<String, M3uPlaylistExclusions>(raw.size)
+        for ((k, v) in raw) {
+            val key = k as? String ?: continue
+            val ex = v as? M3uPlaylistExclusions ?: continue
+            result[key] = M3uPlaylistExclusions(
+                excludedCategories = safeStringSet(ex.excludedCategories),
+                excludedChannelIds = safeStringSet(ex.excludedChannelIds)
+            )
+        }
+        return result
+    }
+
+    fun sanitizeSnapshot(snapshot: SyncSnapshot): SyncSnapshot = SyncSnapshot(
+        schemaVersion = snapshot.schemaVersion,
+        deviceId = safeString(snapshot.deviceId),
+        deviceName = safeString(snapshot.deviceName),
+        deviceType = safeString(snapshot.deviceType).ifBlank { "Android" },
+        updatedAt = snapshot.updatedAt,
+        favorites = safeList(snapshot.favorites).map { it.sanitized() },
+        favoriteAddedAt = safeLongMap(snapshot.favoriteAddedAt),
+        favoriteDeletedAt = safeLongMap(snapshot.favoriteDeletedAt),
+        savedItems = safeList(snapshot.savedItems).map { it.sanitized() },
+        savedAddedAt = safeLongMap(snapshot.savedAddedAt),
+        savedDeletedAt = safeLongMap(snapshot.savedDeletedAt),
+        watchProgress = safeList(snapshot.watchProgress).map(::sanitizeWatchProgress),
+        watchProgressDeletedAt = safeLongMap(snapshot.watchProgressDeletedAt),
+        customSiteProviders = safeList(snapshot.customSiteProviders).map { it.sanitized() },
+        domainOverrides = safeStringMap(snapshot.domainOverrides),
+        nameOverrides = safeStringMap(snapshot.nameOverrides),
+        pairedDevices = safeList(snapshot.pairedDevices).map(::sanitizePairedDevice),
+        userM3uPlaylists = safeList(snapshot.userM3uPlaylists).map(::sanitizeUserM3uPlaylist),
+        userM3uPlaylistsDeletedAt = safeLongMap(snapshot.userM3uPlaylistsDeletedAt),
+        m3uExclusions = sanitizeM3uExclusionsMap(snapshot.m3uExclusions),
+        appSettings = snapshot.appSettings?.normalized(),
+        playbackSettings = snapshot.playbackSettings?.normalized(),
+        playbackSettingsUpdatedAt = snapshot.playbackSettingsUpdatedAt,
+        omdbApiKey = safeString(snapshot.omdbApiKey),
+        omdbApiKeyUpdatedAt = snapshot.omdbApiKeyUpdatedAt,
+        pairedDevicesDeletedAt = safeLongMap(snapshot.pairedDevicesDeletedAt),
+        savedRepositories = safeList(snapshot.savedRepositories).map(::sanitizeSavedRepo),
+        savedRepositoriesAddedAt = safeLongMap(snapshot.savedRepositoriesAddedAt),
+        savedRepositoriesDeletedAt = safeLongMap(snapshot.savedRepositoriesDeletedAt),
+        activeRepositoryUrl = safeString(snapshot.activeRepositoryUrl),
+        sharedAccountEmail = safeString(snapshot.sharedAccountEmail),
+        sharedAccountDisplayName = safeString(snapshot.sharedAccountDisplayName),
+        sharedChannelId = safeString(snapshot.sharedChannelId),
+        sharedSecretKeyBase64 = safeString(snapshot.sharedSecretKeyBase64),
+        sharedCloudSyncUrl = safeString(snapshot.sharedCloudSyncUrl)
+    )
 
     fun merge(
         local: SyncSnapshot,
@@ -64,108 +167,111 @@ object SyncMerger {
         localDeviceId: String = local.deviceId,
         retiredLocalDeviceIds: Set<String> = emptySet()
     ): SyncSnapshot {
-        val now = maxOf(local.updatedAt, remote.updatedAt, System.currentTimeMillis())
+        val safeLocal = sanitizeSnapshot(local)
+        val safeRemote = sanitizeSnapshot(remote)
+        val resolvedLocalDeviceId = safeString(localDeviceId).ifBlank { safeLocal.deviceId }
+        val now = maxOf(safeLocal.updatedAt, safeRemote.updatedAt, System.currentTimeMillis())
 
         val (mergedFavorites, mergedFavAdded, mergedFavDeleted) = mergeContentLists(
-            localItems = local.favorites,
-            localAddedAt = local.favoriteAddedAt,
-            localDeletedAt = local.favoriteDeletedAt,
-            localFallbackTs = local.updatedAt,
-            remoteItems = remote.favorites,
-            remoteAddedAt = remote.favoriteAddedAt,
-            remoteDeletedAt = remote.favoriteDeletedAt,
-            remoteFallbackTs = remote.updatedAt
+            localItems = safeLocal.favorites,
+            localAddedAt = safeLocal.favoriteAddedAt,
+            localDeletedAt = safeLocal.favoriteDeletedAt,
+            localFallbackTs = safeLocal.updatedAt,
+            remoteItems = safeRemote.favorites,
+            remoteAddedAt = safeRemote.favoriteAddedAt,
+            remoteDeletedAt = safeRemote.favoriteDeletedAt,
+            remoteFallbackTs = safeRemote.updatedAt
         )
 
         val (mergedSaved, mergedSavedAdded, mergedSavedDeleted) = mergeContentLists(
-            localItems = local.savedItems,
-            localAddedAt = local.savedAddedAt,
-            localDeletedAt = local.savedDeletedAt,
-            localFallbackTs = local.updatedAt,
-            remoteItems = remote.savedItems,
-            remoteAddedAt = remote.savedAddedAt,
-            remoteDeletedAt = remote.savedDeletedAt,
-            remoteFallbackTs = remote.updatedAt
+            localItems = safeLocal.savedItems,
+            localAddedAt = safeLocal.savedAddedAt,
+            localDeletedAt = safeLocal.savedDeletedAt,
+            localFallbackTs = safeLocal.updatedAt,
+            remoteItems = safeRemote.savedItems,
+            remoteAddedAt = safeRemote.savedAddedAt,
+            remoteDeletedAt = safeRemote.savedDeletedAt,
+            remoteFallbackTs = safeRemote.updatedAt
         )
 
         val (mergedWatchProgress, mergedWatchDeleted) = mergeWatchProgress(
-            localList = local.watchProgress,
-            localDeleted = local.watchProgressDeletedAt,
-            remoteList = remote.watchProgress,
-            remoteDeleted = remote.watchProgressDeletedAt
+            localList = safeLocal.watchProgress,
+            localDeleted = safeLocal.watchProgressDeletedAt,
+            remoteList = safeRemote.watchProgress,
+            remoteDeleted = safeRemote.watchProgressDeletedAt
         )
 
         val mergedCustomSites = mergeCustomSiteProviders(
-            localSites = local.customSiteProviders,
-            remoteSites = remote.customSiteProviders
+            localSites = safeLocal.customSiteProviders,
+            remoteSites = safeRemote.customSiteProviders
         )
 
         val mergedDomainOverrides = mergeStringMaps(
-            localMap = local.domainOverrides,
-            localTs = local.updatedAt,
-            remoteMap = remote.domainOverrides,
-            remoteTs = remote.updatedAt
+            localMap = safeLocal.domainOverrides,
+            localTs = safeLocal.updatedAt,
+            remoteMap = safeRemote.domainOverrides,
+            remoteTs = safeRemote.updatedAt
         )
 
         val mergedNameOverrides = mergeStringMaps(
-            localMap = local.nameOverrides,
-            localTs = local.updatedAt,
-            remoteMap = remote.nameOverrides,
-            remoteTs = remote.updatedAt
+            localMap = safeLocal.nameOverrides,
+            localTs = safeLocal.updatedAt,
+            remoteMap = safeRemote.nameOverrides,
+            remoteTs = safeRemote.updatedAt
         )
 
         val (mergedDevices, mergedDevicesDeleted) = mergePairedDevices(
-            localDevices = local.pairedDevices,
-            remoteDevices = remote.pairedDevices,
-            localDeviceId = localDeviceId,
-            localDeletedAt = local.pairedDevicesDeletedAt.orEmpty(),
-            remoteDeletedAt = remote.pairedDevicesDeletedAt.orEmpty(),
+            localDevices = safeLocal.pairedDevices,
+            remoteDevices = safeRemote.pairedDevices,
+            localDeviceId = resolvedLocalDeviceId,
+            localDeletedAt = safeLocal.pairedDevicesDeletedAt,
+            remoteDeletedAt = safeRemote.pairedDevicesDeletedAt,
             retiredLocalDeviceIds = retiredLocalDeviceIds
         )
 
         val (mergedM3uPlaylists, mergedM3uDeleted) = mergeUserM3uPlaylists(
-            localList = local.userM3uPlaylists.orEmpty(),
-            localDeleted = local.userM3uPlaylistsDeletedAt.orEmpty(),
-            remoteList = remote.userM3uPlaylists.orEmpty(),
-            remoteDeleted = remote.userM3uPlaylistsDeletedAt.orEmpty()
+            localList = safeLocal.userM3uPlaylists,
+            localDeleted = safeLocal.userM3uPlaylistsDeletedAt,
+            remoteList = safeRemote.userM3uPlaylists,
+            remoteDeleted = safeRemote.userM3uPlaylistsDeletedAt
         )
 
         val (mergedSavedRepos, mergedReposAdded, mergedReposDeleted) = mergeSavedRepositories(
-            localRepos = local.savedRepositories.orEmpty(),
-            localAddedAt = local.savedRepositoriesAddedAt.orEmpty(),
-            localDeletedAt = local.savedRepositoriesDeletedAt.orEmpty(),
-            localFallbackTs = local.updatedAt,
-            remoteRepos = remote.savedRepositories.orEmpty(),
-            remoteAddedAt = remote.savedRepositoriesAddedAt.orEmpty(),
-            remoteDeletedAt = remote.savedRepositoriesDeletedAt.orEmpty(),
-            remoteFallbackTs = remote.updatedAt
+            localRepos = safeLocal.savedRepositories,
+            localAddedAt = safeLocal.savedRepositoriesAddedAt,
+            localDeletedAt = safeLocal.savedRepositoriesDeletedAt,
+            localFallbackTs = safeLocal.updatedAt,
+            remoteRepos = safeRemote.savedRepositories,
+            remoteAddedAt = safeRemote.savedRepositoriesAddedAt,
+            remoteDeletedAt = safeRemote.savedRepositoriesDeletedAt,
+            remoteFallbackTs = safeRemote.updatedAt
         )
 
-        val localActiveRepo = local.activeRepositoryUrl.orEmpty().takeIf(::isSyncableSavedRepoUrl).orEmpty()
-        val remoteActiveRepo = remote.activeRepositoryUrl.orEmpty().takeIf(::isSyncableSavedRepoUrl).orEmpty()
+        val localActiveRepo = safeLocal.activeRepositoryUrl.takeIf(::isSyncableSavedRepoUrl).orEmpty()
+        val remoteActiveRepo = safeRemote.activeRepositoryUrl.takeIf(::isSyncableSavedRepoUrl).orEmpty()
 
-        val remoteIsNewer = remote.updatedAt > local.updatedAt
+        val remoteIsNewer = safeRemote.updatedAt > safeLocal.updatedAt
 
         val mergedM3uExclusions = if (remoteIsNewer) {
-            remote.m3uExclusions.ifEmpty { local.m3uExclusions }
+            safeRemote.m3uExclusions.ifEmpty { safeLocal.m3uExclusions }
         } else {
-            local.m3uExclusions.ifEmpty { remote.m3uExclusions }
+            safeLocal.m3uExclusions.ifEmpty { safeRemote.m3uExclusions }
         }
 
         val mergedAppSettings = if (remoteIsNewer) {
-            remote.appSettings ?: local.appSettings
+            (safeRemote.appSettings ?: safeLocal.appSettings)?.normalized()
         } else {
-            local.appSettings ?: remote.appSettings
+            (safeLocal.appSettings ?: safeRemote.appSettings)?.normalized()
         }
 
         val (mergedPlaybackSettings, mergedPlaybackUpdatedAt) = mergePlaybackSettings(
-            local = local,
-            remote = remote
+            local = safeLocal,
+            remote = safeRemote
         )
 
         val (mergedOmdbApiKey, mergedOmdbApiKeyUpdatedAt) = mergeOmdbApiKey(
-            local = local,
-            remote = remote
+            local = safeLocal,
+            remote = safeRemote
         )
 
         val candidateActiveRepo = if (remoteIsNewer) {
@@ -184,9 +290,9 @@ object SyncMerger {
 
         return SyncSnapshot(
             schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
-            deviceId = localDeviceId.ifBlank { local.deviceId },
-            deviceName = local.deviceName,
-            deviceType = local.deviceType,
+            deviceId = resolvedLocalDeviceId,
+            deviceName = safeLocal.deviceName,
+            deviceType = safeLocal.deviceType,
             updatedAt = now,
             favorites = mergedFavorites,
             favoriteAddedAt = trimTombstones(mergedFavAdded),
@@ -310,14 +416,16 @@ object SyncMerger {
         remoteFallbackTs: Long
     ): Triple<List<ContentItem>, Map<String, Long>, Map<String, Long>> {
         val localByKey = LinkedHashMap<String, ContentItem>()
-        localItems.forEach { item ->
+        safeList(localItems).forEach { rawItem ->
+            val item = rawItem.sanitized()
             val key = canonicalContentKey(item)
             if (key.isNotBlank() && !localByKey.containsKey(key)) {
                 localByKey[key] = item
             }
         }
         val remoteByKey = LinkedHashMap<String, ContentItem>()
-        remoteItems.forEach { item ->
+        safeList(remoteItems).forEach { rawItem ->
+            val item = rawItem.sanitized()
             val key = canonicalContentKey(item)
             if (key.isNotBlank() && !remoteByKey.containsKey(key)) {
                 remoteByKey[key] = item
@@ -357,8 +465,8 @@ object SyncMerger {
             // Item stays active unless a strictly newer delete tombstone supersedes the add timestamp
             if (bestAdd > 0L && bestAdd >= bestDel) {
                 val chosen = when {
-                    localItem != null && remoteItem == null -> localItem
-                    localItem == null && remoteItem != null -> remoteItem
+                    localItem != null && remoteItem == null -> localItem.sanitized()
+                    localItem == null && remoteItem != null -> remoteItem.sanitized()
                     localItem != null && remoteItem != null -> {
                         if (remoteAdd > localAdd) preferRicherContentItem(remoteItem, localItem)
                         else preferRicherContentItem(localItem, remoteItem)
@@ -378,33 +486,50 @@ object SyncMerger {
         return Triple(sortedItems, mergedAdded, mergedDeleted)
     }
 
-    private fun preferRicherContentItem(primary: ContentItem, fallback: ContentItem): ContentItem {
-        val pPoster = primary.posterUrl
-        val fPoster = fallback.posterUrl
-        val pYear = primary.year
-        val fYear = fallback.year
-        val pCat = primary.category
-        val fCat = fallback.category
-        val pProv = primary.providerName
-        val fProv = fallback.providerName
-        val pRating = primary.rating
-        val fRating = fallback.rating
-        val pBackdrop = primary.backdropUrl ?: ""
-        val fBackdrop = fallback.backdropUrl ?: ""
-        val pLogo = primary.logoUrl ?: ""
-        val fLogo = fallback.logoUrl ?: ""
+    internal fun preferRicherContentItem(primary: ContentItem, fallback: ContentItem): ContentItem {
+        val p = primary.sanitized()
+        val f = fallback.sanitized()
+        val pPoster = p.posterUrl
+        val fPoster = f.posterUrl
+        val pYear = p.year
+        val fYear = f.year
+        val pCat = p.category
+        val fCat = f.category
+        val pProv = p.providerName
+        val fProv = f.providerName
+        val pRating = p.rating
+        val fRating = f.rating
+        val pBackdrop = p.backdropUrl.orEmpty()
+        val fBackdrop = f.backdropUrl.orEmpty()
+        val pLogo = p.logoUrl.orEmpty()
+        val fLogo = f.logoUrl.orEmpty()
+        val pPlatformLogo = p.platformLogoUrl.orEmpty()
+        val fPlatformLogo = f.platformLogoUrl.orEmpty()
+        val pOverview = p.overview.orEmpty()
+        val fOverview = f.overview.orEmpty()
+        val pAgeRating = p.safeAgeRating
+        val fAgeRating = f.safeAgeRating
+        val resolvedGenres = p.genreIds?.takeIf { it.isNotEmpty() } ?: f.genreIds
+        val resolvedPlatforms = p.platforms?.takeIf { it.isNotEmpty() } ?: f.platforms
 
-        return primary.copy(
-            id = primary.id,
-            title = primary.title,
-            detailUrl = primary.detailUrl,
-            posterUrl = if (pPoster.isBlank()) fPoster else pPoster,
-            year = if (pYear.isBlank()) fYear else pYear,
-            category = if (pCat.isBlank()) fCat else pCat,
-            providerName = if (pProv.isBlank()) fProv else pProv,
-            rating = if (pRating.isBlank()) fRating else pRating,
-            backdropUrl = if (pBackdrop.isBlank()) fBackdrop else pBackdrop,
-            logoUrl = if (pLogo.isBlank()) fLogo else pLogo
+        return p.copy(
+            id = p.id.ifBlank { f.id },
+            title = p.title.ifBlank { f.title },
+            detailUrl = p.detailUrl.ifBlank { f.detailUrl },
+            posterUrl = pPoster.ifBlank { fPoster },
+            year = pYear.ifBlank { fYear },
+            category = pCat.ifBlank { fCat },
+            providerName = pProv.ifBlank { fProv },
+            rating = pRating.ifBlank { fRating },
+            backdropUrl = pBackdrop.ifBlank { fBackdrop },
+            logoUrl = pLogo.ifBlank { fLogo },
+            genreIds = resolvedGenres,
+            platforms = resolvedPlatforms,
+            platformLogoUrl = pPlatformLogo.ifBlank { fPlatformLogo }.takeIf { it.isNotBlank() },
+            isPlatformLogoSquare = if (pPlatformLogo.isNotBlank()) p.isPlatformLogoSquare else f.isPlatformLogoSquare,
+            overview = pOverview.ifBlank { fOverview }.takeIf { it.isNotBlank() },
+            isAdult = p.isAdult || f.isAdult,
+            ageRating = pAgeRating.ifBlank { fAgeRating }.takeIf { it.isNotBlank() }
         )
     }
 
@@ -422,7 +547,8 @@ object SyncMerger {
 
         val byEpisodeKey = HashMap<String, WatchProgress>()
 
-        fun consider(entry: WatchProgress) {
+        fun consider(rawEntry: WatchProgress) {
+            val entry = sanitizeWatchProgress(rawEntry)
             val epKey = entry.episodeKey.ifBlank { WatchProgressHelper.normalizeEpisodeKey(entry.episodeUrl) }
             if (epKey.isBlank() || entry.durationMs <= 0L) return
             val contentKey = entry.contentKey.ifBlank {
@@ -535,7 +661,8 @@ object SyncMerger {
         }
 
         // Pass 1: Normalize IDs, skip retired/deleted entries, and merge identical device IDs
-        for (raw in devices) {
+        for (rawEntry in safeList(devices)) {
+            val raw = sanitizePairedDevice(rawEntry)
             val resolvedId = if (raw.id == "current_device") localDeviceId else raw.id.trim()
             if (resolvedId.isBlank()) continue
             if (resolvedId != localDeviceId && resolvedId in retiredDeviceIds) continue
@@ -621,7 +748,8 @@ object SyncMerger {
             return if (urlKey.isNotBlank()) "url:$urlKey" else "id:${p.id}"
         }
 
-        fun consider(playlist: UserM3uPlaylist) {
+        fun consider(rawPlaylist: UserM3uPlaylist) {
+            val playlist = sanitizeUserM3uPlaylist(rawPlaylist)
             if (playlist.id.isBlank()) return
             val key = keyFor(playlist)
             val ts = maxOf(playlist.lastUpdatedAt, playlist.addedAt)
@@ -662,7 +790,8 @@ object SyncMerger {
         remoteFallbackTs: Long
     ): Triple<List<SavedRepo>, Map<String, Long>, Map<String, Long>> {
         val localByKey = LinkedHashMap<String, SavedRepo>()
-        localRepos.forEach { repo ->
+        safeList(localRepos).forEach { rawRepo ->
+            val repo = sanitizeSavedRepo(rawRepo)
             if (!isSyncableSavedRepoUrl(repo.url)) return@forEach
             val key = canonicalSavedRepoKey(repo.url)
             if (key.isNotBlank() && !localByKey.containsKey(key)) {
@@ -670,7 +799,8 @@ object SyncMerger {
             }
         }
         val remoteByKey = LinkedHashMap<String, SavedRepo>()
-        remoteRepos.forEach { repo ->
+        safeList(remoteRepos).forEach { rawRepo ->
+            val repo = sanitizeSavedRepo(rawRepo)
             if (!isSyncableSavedRepoUrl(repo.url)) return@forEach
             val key = canonicalSavedRepoKey(repo.url)
             if (key.isNotBlank() && !remoteByKey.containsKey(key)) {
@@ -736,5 +866,34 @@ object SyncMerger {
             .sortedByDescending { it.value }
             .take(MAX_TOMBSTONE_ENTRIES)
             .associate { it.key to it.value }
+    }
+
+    private fun safeString(value: String?): String = value.orEmpty()
+
+    private fun <T> safeList(value: List<T?>?): List<T> = value?.filterNotNull().orEmpty()
+
+    private fun safeStringSet(value: Set<String?>?): Set<String> =
+        value?.filterNotNull()?.filter { it.isNotBlank() }?.toSet().orEmpty()
+
+    private fun safeLongMap(value: Map<*, *>?): Map<String, Long> {
+        if (value == null) return emptyMap()
+        val out = LinkedHashMap<String, Long>(value.size)
+        for ((k, v) in value) {
+            val key = k as? String ?: continue
+            val num = (v as? Number)?.toLong() ?: continue
+            out[key] = num
+        }
+        return out
+    }
+
+    private fun safeStringMap(value: Map<*, *>?): Map<String, String> {
+        if (value == null) return emptyMap()
+        val out = LinkedHashMap<String, String>(value.size)
+        for ((k, v) in value) {
+            val key = k as? String ?: continue
+            val str = v as? String ?: continue
+            out[key] = str
+        }
+        return out
     }
 }

@@ -65,7 +65,20 @@ data class SiteProvider(
     val isEnabled: Boolean = true,
     val isCustom: Boolean = false,
     val isRemoteDefault: Boolean = false
-)
+) {
+    fun sanitized(): SiteProvider = SiteProvider(
+        id = safeString(id).ifBlank { UUID.randomUUID().toString() },
+        name = safeString(name),
+        mainUrl = safeString(mainUrl),
+        iconUrl = safeString(iconUrl),
+        description = safeString(description),
+        version = safeString(version).ifBlank { "v1" },
+        language = safeString(language).ifBlank { "TR" },
+        isEnabled = isEnabled,
+        isCustom = isCustom,
+        isRemoteDefault = isRemoteDefault
+    )
+}
 
 /**
  * Represents a Movie, Series, or Anime item fetched from a Site Provider's catalog.
@@ -87,8 +100,31 @@ data class ContentItem(
     val isPlatformLogoSquare: Boolean = false,
     val overview: String? = null,
     val isAdult: Boolean = false,
-    val ageRating: String = ""
-)
+    val ageRating: String? = null
+) {
+    val safeAgeRating: String
+        get() = ageRating.orEmpty()
+
+    fun sanitized(): ContentItem = ContentItem(
+        id = safeString(id).ifBlank { UUID.randomUUID().toString() },
+        title = safeString(title),
+        posterUrl = safeString(posterUrl),
+        backdropUrl = backdropUrl,
+        logoUrl = logoUrl,
+        detailUrl = safeString(detailUrl),
+        category = safeString(category).ifBlank { "Genel" },
+        providerName = safeString(providerName),
+        year = safeString(year),
+        rating = safeString(rating),
+        genreIds = safeNullableList(genreIds),
+        platforms = safeNullableList(platforms),
+        platformLogoUrl = platformLogoUrl,
+        isPlatformLogoSquare = isPlatformLogoSquare,
+        overview = overview,
+        isAdult = isAdult,
+        ageRating = ageRating?.trim()?.takeIf { it.isNotBlank() }
+    )
+}
 
 data class CastMember(
     val name: String,
@@ -130,7 +166,7 @@ data class ContentDetail(
     val tmdbVoteAverage: Double? = null,
     val tmdbVoteCount: Int? = null,
     val tmdbRating: String = "%89",
-    val ageRating: String = "",
+    val ageRating: String? = null,
     val providerName: String = "",
     val contentWarnings: List<SmartSign> = emptyList(),
     val genres: List<String> = listOf("Tarih", "Dram", "Aksiyon", "Savaş"),
@@ -141,10 +177,13 @@ data class ContentDetail(
     val similarItems: List<ContentItem> = emptyList(),
     val collection: ContentCollection? = null
 ) {
+    val safeAgeRating: String
+        get() = ageRating.orEmpty()
+
     fun getSmartSigns(): List<SmartSign> {
         val result = mutableListOf<SmartSign>()
-        SmartSign.parseAgeRating(ageRating)?.let { result.add(it) }
-        contentWarnings.forEach { warning ->
+        SmartSign.parseAgeRating(safeAgeRating)?.let { result.add(it) }
+        safeList(contentWarnings).forEach { warning ->
             if (warning !in result) {
                 result.add(warning)
             }
@@ -152,6 +191,12 @@ data class ContentDetail(
         return result
     }
 }
+
+private fun safeString(value: String?): String = value.orEmpty()
+
+private fun <T> safeList(value: List<T?>?): List<T> = value?.filterNotNull().orEmpty()
+
+private fun <T> safeNullableList(value: List<T?>?): List<T>? = value?.filterNotNull()
 
 /**
  * Represents a single episode or movie stream link.
