@@ -269,21 +269,10 @@ private fun SplashVisualContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_background),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        painter = painterResource(id = R.drawable.ic_falcon_entry_logo),
                         contentDescription = "Falcon TV Logo",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = 1.18f
-                                scaleY = 1.18f
-                            }
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
@@ -328,7 +317,7 @@ private fun SplashVisualContent(
 }
 
 /**
- * İçerik detayı açılma veya video akışı ayıklama bekleme süreçleri için tam ekran yarı-saydam
+ * İçerik detayı açılma veya video akışı ayıklama bekleme süreçleri için tam ekran opak
  * hafif Falcon TV yükleme katmanı. Sadece GPU [graphicsLayer] kullanır ve bitince bileşimden çıkar.
  */
 @Composable
@@ -336,17 +325,103 @@ fun FalconLoadingOverlay(
     message: String,
     modifier: Modifier = Modifier
 ) {
+    val infiniteTransition = rememberInfiniteTransition(label = "falcon_loading")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "falcon_pulse"
+    )
+    val streakSlide by infiniteTransition.animateFloat(
+        initialValue = -1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "falcon_streak"
+    )
+
+    val streakBrush = remember {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color(0xFF38BDF8),
+                Color(0xFF8B5CF6),
+                Color(0xFFEC4899),
+                Color.Transparent
+            )
+        )
+    }
+
+    val density = LocalDensity.current
+    val trackWidthPx = with(density) { 160.dp.toPx() }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .zIndex(50f)
-            .background(Color(0xB8070A16)),
+            .background(Color(0xFF0C0B10))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            ),
         contentAlignment = Alignment.Center
     ) {
-        FalconLoadingBadge(
-            message = message,
-            compact = false
+        Image(
+            painter = painterResource(id = R.drawable.ic_falcon_entry_logo),
+            contentDescription = "Falcon TV Logo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 72.dp)
+                .graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                }
         )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 56.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(160.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.10f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(160.dp * 0.62f)
+                        .graphicsLayer {
+                            translationX = streakSlide * trackWidthPx
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(streakBrush)
+                )
+            }
+
+            if (message.isNotBlank()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = message,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -462,21 +537,10 @@ fun FalconLoadingBadge(
                 contentAlignment = Alignment.Center
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_background),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    painter = painterResource(id = R.drawable.ic_falcon_entry_logo),
                     contentDescription = "Falcon TV",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.18f
-                            scaleY = 1.18f
-                        }
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }
