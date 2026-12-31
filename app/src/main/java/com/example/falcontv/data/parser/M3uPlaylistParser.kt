@@ -84,6 +84,7 @@ object M3uPlaylistParser {
         var pendingName = ""
         var pendingLogo = ""
         var pendingGroup = ""
+        var pendingTvgId = ""
         val pendingHeaders = LinkedHashMap<String, String>()
         var pendingUserAgent: String? = null
         var pendingReferer: String? = null
@@ -93,6 +94,7 @@ object M3uPlaylistParser {
             pendingName = ""
             pendingLogo = ""
             pendingGroup = ""
+            pendingTvgId = ""
             pendingHeaders.clear()
             pendingUserAgent = null
             pendingReferer = null
@@ -162,6 +164,7 @@ object M3uPlaylistParser {
                                 .ifEmpty { match.groupValues[4] }
                                 .trim()
                             when (key) {
+                                "tvg-id" -> if (value.isNotBlank()) pendingTvgId = value
                                 "tvg-logo", "logo" -> if (value.isNotBlank()) pendingLogo = value
                                 "group-title", "group" -> if (value.isNotBlank()) pendingGroup = value
                                 "tvg-name" -> if (value.isNotBlank()) attrTvgName = value
@@ -265,7 +268,8 @@ object M3uPlaylistParser {
                                 referer = finalRef,
                                 origin = finalOrigin,
                                 playlistId = playlistId,
-                                playlistName = playlistName
+                                playlistName = playlistName,
+                                tvgId = pendingTvgId
                             )
 
                             if (isVod) {
@@ -563,8 +567,12 @@ object M3uPlaylistParser {
                 headerPairs["Origin"] = ch.origin
             }
 
+            val cleanTvgId = ch.tvgId.replace('"', '\'').replace('\n', ' ').replace('\r', ' ').trim()
             val entryBuilder = StringBuilder(160)
             entryBuilder.append("#EXTINF:-1")
+            if (cleanTvgId.isNotEmpty()) {
+                entryBuilder.append(" tvg-id=\"").append(cleanTvgId).append('"')
+            }
             if (cleanLogo.isNotEmpty()) {
                 entryBuilder.append(" tvg-logo=\"").append(cleanLogo).append('"')
             }

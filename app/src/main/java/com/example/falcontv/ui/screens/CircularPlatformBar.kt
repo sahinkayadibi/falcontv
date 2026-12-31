@@ -192,6 +192,10 @@ internal fun resolvePlatformShortLabel(platform: StreamingPlatform): String {
         "apple_tv" -> "Apple TV+"
         "paramount_plus" -> "Paramount+"
         "tod" -> "TOD"
+        "trt" -> "TRT"
+        "pixar" -> "PIXAR"
+        "warner_bros" -> "Warner Bros."
+        "universal" -> "Universal"
         else -> platform.name
     }
 }
@@ -764,8 +768,16 @@ private fun PlatformMonogramBadge(
     val cleanMark = shortMark.trim().ifBlank { "TV" }
     val fontSize = when {
         cleanMark.length <= 2 -> 20.sp
-        cleanMark.length <= 4 -> 13.5.sp
-        else -> 10.5.sp
+        cleanMark.length <= 3 -> 16.sp
+        cleanMark.length <= 5 -> 12.sp
+        cleanMark.length <= 7 -> 10.sp
+        else -> 8.5.sp
+    }
+    val letterSpacing = when {
+        cleanMark.equals("PIXAR", ignoreCase = true) -> 1.1.sp
+        cleanMark.length <= 2 -> 0.8.sp
+        cleanMark.length <= 4 -> 0.4.sp
+        else -> 0.1.sp
     }
     Box(
         modifier = Modifier
@@ -773,8 +785,8 @@ private fun PlatformMonogramBadge(
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        brandColor.copy(alpha = 0.92f),
-                        brandColor.copy(alpha = 0.62f)
+                        brandColor.copy(alpha = 0.96f),
+                        brandColor.copy(alpha = 0.68f)
                     )
                 )
             ),
@@ -785,10 +797,11 @@ private fun PlatformMonogramBadge(
             color = textColor,
             fontSize = fontSize,
             fontWeight = FontWeight.Black,
-            letterSpacing = if (cleanMark.length <= 2) 0.5.sp else 0.2.sp,
+            letterSpacing = letterSpacing,
             maxLines = 1,
+            softWrap = false,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 5.dp)
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
     }
 }

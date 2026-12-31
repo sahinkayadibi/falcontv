@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -41,12 +45,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -64,12 +70,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -78,6 +86,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,6 +123,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,6 +136,8 @@ import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.parser.ChannelEpgInfo
+import com.example.falcontv.data.parser.EpgSource
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import com.example.falcontv.ui.viewmodel.FilterSortState
@@ -133,6 +145,8 @@ import com.example.falcontv.ui.viewmodel.OriginFilter
 import com.example.falcontv.ui.viewmodel.SortOrder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private enum class QuickMediaFilter(val label: String) {
@@ -827,12 +841,16 @@ fun LiveTvTabContent(
     userM3uPlaylistsCount: Int = 0,
     hasRemoteM3uPlaylists: Boolean = false,
     isLoadingM3u: Boolean = false,
+    epgSourcesCount: Int = 0,
+    isLoadingEpg: Boolean = false,
+    liveTvEpgMap: Map<String, ChannelEpgInfo> = emptyMap(),
     excludedM3uCount: Int = 0,
     hiddenDefaultChannelsCount: Int = 0,
     onSelectCategory: (String) -> Unit,
     onPlayChannel: (LiveTvChannel) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     onOpenM3uManager: () -> Unit = {},
+    onOpenEpgManager: () -> Unit = {},
     onRefreshRemoteM3u: () -> Unit = {},
     onDeleteM3uChannel: (LiveTvChannel) -> Unit = {},
     onDeleteLiveTvChannel: (LiveTvChannel) -> Unit = onDeleteM3uChannel,
@@ -863,6 +881,14 @@ fun LiveTvTabContent(
     val channelItemRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
     var lastFocusedChannelIndex by remember { mutableStateOf<Int?>(null) }
     val haptic = LocalHapticFeedback.current
+    var epgNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(liveTvEpgMap.isNotEmpty()) {
+        if (liveTvEpgMap.isEmpty()) return@LaunchedEffect
+        while (true) {
+            epgNowMs = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
     val density = LocalDensity.current
     val latestOnMoveCategory by rememberUpdatedState(onMoveCategory)
     val latestOnCommitCategoryOrder by rememberUpdatedState(onCommitCategoryOrder)
@@ -1170,6 +1196,39 @@ fun LiveTvTabContent(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+            }
+
+            item(key = "epg_manager_btn") {
+                OutlinedButton(
+                    onClick = onOpenEpgManager,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                ) {
+                    if (isLoadingEpg) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.DateRange,
+                            contentDescription = "EPG Listelerini Yönet",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                    }
+                    Text(
+                        text = if (epgSourcesCount > 0) {
+                            "EPG Listeleri ($epgSourcesCount)"
+                        } else {
+                            "EPG"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
@@ -1492,9 +1551,14 @@ fun LiveTvTabContent(
                             }
                         }
                     }
+                    val channelEpg = remember(channel, liveTvEpgMap) {
+                        liveTvEpgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]
+                    }
                     LiveTvChannelListRow(
                         channel = channel,
                         isFavorite = isFav,
+                        epgInfo = channelEpg,
+                        epgNowMs = epgNowMs,
                         isDragging = isDragging,
                         onClick = {
                             lastFocusedChannelIndex = chIdx
@@ -2033,6 +2097,8 @@ private fun M3uFolderManagerSheet(
 private fun LiveTvChannelListRow(
     channel: LiveTvChannel,
     isFavorite: Boolean,
+    epgInfo: ChannelEpgInfo? = null,
+    epgNowMs: Long = System.currentTimeMillis(),
     isDragging: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -2222,6 +2288,62 @@ private fun LiveTvChannelListRow(
                             }
                         }
                     }
+
+                    val activeProgram = epgInfo?.activeAt(epgNowMs)
+                    if (activeProgram != null) {
+                        val nextProgram = epgInfo.upcomingAfter(epgNowMs)
+                        val progress = activeProgram.progressAt(epgNowMs)
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Şu an yayında: ${activeProgram.title}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = activeProgram.timeRangeLabel(),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progress)
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                        if (nextProgram != null) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Sonraki: ${nextProgram.title} (${nextProgram.timeRangeLabel()})",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2296,6 +2418,9 @@ fun PlatformsTabContent(
     onCommitPlatformOrder: () -> Unit = {},
     onSelectPlatform: (StreamingPlatform?) -> Unit,
     onRetryPlatformContent: () -> Unit,
+    isLoadingMore: Boolean = false,
+    hasMorePages: Boolean = false,
+    onLoadMore: () -> Unit = {},
     onAiHealRequested: () -> Unit = {},
     onContentItemSelected: (ContentItem) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
@@ -2319,6 +2444,56 @@ fun PlatformsTabContent(
     val selectedPlatformId = selectedPlatform?.id
     val platformItems = (platformContentState as? CatalogUiState.Success)?.items.orEmpty()
     val firstPlatformItemKey = platformItems.firstOrNull()?.let { "${it.id}_${it.detailUrl}" }
+    val colsCount = if (isTv) 5 else 3
+    val filteredPlatformItems = remember(platformItems, normSearch) {
+        if (normSearch.isBlank()) {
+            platformItems
+        } else {
+            platformItems.filter { item ->
+                ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
+                    item.year.contains(normSearch)
+            }
+        }
+    }
+    val platformContentRows = remember(filteredPlatformItems, colsCount) {
+        filteredPlatformItems.chunked(colsCount)
+    }
+
+    val shouldLoadMorePlatform by remember(
+        selectedPlatformId,
+        filteredPlatformItems.size,
+        platformContentRows.size,
+        hasMorePages,
+        isLoadingMore,
+        normSearch
+    ) {
+        derivedStateOf {
+            if (selectedPlatformId == null || !hasMorePages || isLoadingMore || filteredPlatformItems.isEmpty() || normSearch.isNotBlank()) {
+                false
+            } else {
+                val lastVisibleKey = platformListState.layoutInfo.visibleItemsInfo.lastOrNull()?.key as? String
+                val lastVisibleRowIdx = if (lastVisibleKey != null && lastVisibleKey.startsWith("plat_row_")) {
+                    lastVisibleKey.removePrefix("plat_row_").substringBefore('_').toIntOrNull()
+                } else {
+                    null
+                }
+                val thresholdRows = if (isTv) 2 else 3 // son 6-10 öğeye yaklaşınca otomatik tetikle
+                if (lastVisibleRowIdx != null) {
+                    lastVisibleRowIdx >= (platformContentRows.size - thresholdRows).coerceAtLeast(0)
+                } else {
+                    val totalLayoutItems = platformListState.layoutInfo.totalItemsCount
+                    val lastVisibleIndex = platformListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    totalLayoutItems > 0 && lastVisibleIndex >= (totalLayoutItems - thresholdRows).coerceAtLeast(0)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(shouldLoadMorePlatform) {
+        if (shouldLoadMorePlatform) {
+            onLoadMore()
+        }
+    }
 
     LaunchedEffect(selectedPlatformId, firstPlatformItemKey, platformContentState) {
         if (pendingFocusToFirstContent && platformContentState is CatalogUiState.Success && platformItems.isNotEmpty()) {
@@ -2561,6 +2736,35 @@ fun PlatformsTabContent(
                                     .height(28.dp)
                                     .padding(end = 8.dp)
                             )
+                        } else {
+                            val headerBrandBg = Color(selectedPlatform.brandColorHex)
+                            val headerBrandText = Color(selectedPlatform.accentTextColorHex)
+                            Box(
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .widthIn(min = 42.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                headerBrandBg.copy(alpha = 0.96f),
+                                                headerBrandBg.copy(alpha = 0.72f)
+                                            )
+                                        )
+                                    )
+                                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = selectedPlatform.shortMark,
+                                    color = headerBrandText,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = if (selectedPlatform.shortMark.length <= 4) 12.sp else 9.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
@@ -2657,14 +2861,7 @@ fun PlatformsTabContent(
                     }
                 }
                 is CatalogUiState.Success -> {
-                    val filteredContent = if (normSearch.isBlank()) {
-                        platformContentState.items
-                    } else {
-                        platformContentState.items.filter { item ->
-                            ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
-                                item.year.contains(normSearch)
-                        }
-                    }
+                    val filteredContent = filteredPlatformItems
 
                     if (filteredContent.isEmpty()) {
                         item(key = "platform_content_empty") {
@@ -2697,11 +2894,10 @@ fun PlatformsTabContent(
                             }
                         }
                     } else {
-                        val rows = filteredContent.chunked(if (isTv) 5 else 3)
-                        val colsCount = if (isTv) 5 else 3
+                        val rows = platformContentRows
                         itemsIndexed(
                             items = rows,
-                            key = { idx, row -> "plat_row_${idx}_" + row.joinToString("_") { it.id } }
+                            key = { idx, row -> "plat_row_${idx}_${row.firstOrNull()?.id.orEmpty()}" }
                         ) { rowIdx, rowItems ->
                             Row(
                                 modifier = Modifier
@@ -2712,16 +2908,24 @@ fun PlatformsTabContent(
                                             ev.key == Key.DirectionDown &&
                                             rowIdx == rows.lastIndex
                                         ) {
-                                            onMoveDownToBottomBar?.invoke() ?: false
+                                            if (normSearch.isBlank() && (hasMorePages || isLoadingMore)) {
+                                                if (!isLoadingMore) {
+                                                    onLoadMore()
+                                                }
+                                                true
+                                            } else {
+                                                onMoveDownToBottomBar?.invoke() ?: false
+                                            }
                                         } else {
                                             false
                                         }
                                     },
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                rowItems.forEach { item ->
+                                rowItems.forEachIndexed { colIdx, item ->
+                                    val flatIdx = rowIdx * colsCount + colIdx
                                     val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
-                                    val isFirstItem = rowIdx == 0 && item == rowItems.firstOrNull()
+                                    val isFirstItem = rowIdx == 0 && colIdx == 0
                                     FalconPosterCard(
                                         contentItem = item,
                                         isFavorite = isFav,
@@ -2729,11 +2933,38 @@ fun PlatformsTabContent(
                                         onToggleFavorite = { onToggleFavorite(item) },
                                         modifier = Modifier
                                             .weight(1f)
+                                            .onFocusChanged { focusState ->
+                                                if (focusState.hasFocus &&
+                                                    normSearch.isBlank() &&
+                                                    hasMorePages &&
+                                                    !isLoadingMore &&
+                                                    flatIdx >= (filteredContent.size - (if (isTv) 10 else 8)).coerceAtLeast(0)
+                                                ) {
+                                                    onLoadMore()
+                                                }
+                                            }
                                             .then(if (isFirstItem) Modifier.focusRequester(firstPlatformItemFocusRequester) else Modifier)
                                     )
                                 }
                                 repeat(colsCount - rowItems.size) {
                                     Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        if (isLoadingMore) {
+                            item(key = "platform_pagination_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(28.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                         }
@@ -2980,4 +3211,360 @@ private fun ContentItem.isLocalOrigin(): Boolean {
     if (hasYerliKeyword) return true
     if (isForeignDubSub) return false
     return false
+}
+
+/**
+ * Canlı TV XMLTV EPG kaynak yönetimi penceresi:
+ * - Birden fazla `.xml` veya `.xml.gz` (GZIP) XMLTV bağlantısı ekleme
+ * - Ad / URL görüntüleme, aktif/pasif yapma, silme ve "EPG Yenile" ile anlık güncelleme
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LiveTvEpgManagerSheet(
+    sources: List<EpgSource>,
+    isLoading: Boolean,
+    onAddSource: (name: String, url: String, onResult: (Result<EpgSource>) -> Unit) -> Unit,
+    onToggleEnabled: (sourceId: String, enabled: Boolean) -> Unit,
+    onDeleteSource: (sourceId: String) -> Unit,
+    onRefreshAll: (onResult: (Result<Int>) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    val urlInputFocusRequester = remember { FocusRequester() }
+
+    var nameInput by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
+    var feedbackError by remember { mutableStateOf<String?>(null) }
+    var feedbackSuccess by remember { mutableStateOf<String?>(null) }
+
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    LaunchedEffect(Unit) {
+        delay(80L)
+        urlInputFocusRequester.safeRequestFocus()
+    }
+
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            // Başlık
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DateRange,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            text = if (sources.isNotEmpty()) "EPG Listeleri (${sources.size})" else "EPG Yayın Rehberi",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "XMLTV (.xml / .xml.gz) bağlantıları ekleyin ve yönetin",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Kapat",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Yeni EPG Bağlantısı Ekleme Formu
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("EPG Adı (İsteğe Bağlı)") },
+                        placeholder = { Text("Örn: Türkiye EPG") },
+                        singleLine = true,
+                        enabled = !isLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = {
+                            urlInput = it
+                            feedbackError = null
+                        },
+                        label = { Text("XMLTV EPG Linki (.xml veya .xml.gz)") },
+                        placeholder = { Text("https://ornek.com/epg.xml.gz") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Link,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !isLoading,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(urlInputFocusRequester)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                focusManager.clearFocus()
+                                feedbackError = null
+                                feedbackSuccess = null
+                                onAddSource(nameInput, urlInput) { res ->
+                                    res.onSuccess { added ->
+                                        nameInput = ""
+                                        urlInput = ""
+                                        feedbackSuccess = "\"${added.name}\" eklendi, yayın rehberi güncelleniyor..."
+                                    }.onFailure { err ->
+                                        feedbackError = err.message ?: "EPG bağlantısı eklenemedi."
+                                    }
+                                }
+                            },
+                            enabled = !isLoading && urlInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                        ) {
+                            Text("EPG Ekle", fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                feedbackError = null
+                                feedbackSuccess = null
+                                onRefreshAll { res ->
+                                    res.onSuccess { matched ->
+                                        feedbackSuccess = if (matched > 0) {
+                                            "EPG güncellendi ($matched kanal eşleşti)."
+                                        } else {
+                                            "EPG yenilendi, eşleşen aktif program bulunamadı."
+                                        }
+                                    }.onFailure { err ->
+                                        feedbackError = err.message ?: "EPG yenilenemedi."
+                                    }
+                                }
+                            },
+                            enabled = !isLoading && sources.any { it.enabled },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
+                        ) {
+                            if (isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Yenileniyor")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("EPG Yenile", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Geri Bildirim Mesajı
+            if (!feedbackError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = feedbackError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            } else if (!feedbackSuccess.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = feedbackSuccess.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "Kayıtlı EPG Bağlantıları (${sources.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (sources.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Henüz kayıtlı EPG bağlantısı yok. Yukarıdan bir XMLTV (.xml / .xml.gz) adresi ekleyerek kanallarınızda canlı yayın rehberini görebilirsiniz.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    sources.forEach { source ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(
+                                alpha = if (source.enabled) 0.62f else 0.30f
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (source.enabled) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = source.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = source.url,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val statusLabel = buildString {
+                                        append(if (source.enabled) "Aktif" else "Pasif")
+                                        if (source.matchedChannelCount > 0) {
+                                            append(" • ${source.matchedChannelCount} kanal eşleşti")
+                                        }
+                                        if (source.lastUpdatedAt > 0L) {
+                                            append(" • Son: ${timeFmt.format(Date(source.lastUpdatedAt))}")
+                                        }
+                                    }
+                                    Text(
+                                        text = statusLabel,
+                                        fontSize = 11.sp,
+                                        color = if (source.enabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Switch(
+                                    checked = source.enabled,
+                                    enabled = !isLoading,
+                                    onCheckedChange = { checked ->
+                                        onToggleEnabled(source.id, checked)
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp))
+                                )
+
+                                IconButton(
+                                    onClick = { onDeleteSource(source.id) },
+                                    enabled = !isLoading,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .tvFocusHighlight(shape = CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "EPG Bağlantısını Sil",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

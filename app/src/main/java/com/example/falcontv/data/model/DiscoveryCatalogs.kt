@@ -34,7 +34,8 @@ data class LiveTvChannel(
     val referer: String? = null,
     val origin: String? = null,
     val playlistId: String = "",
-    val playlistName: String = ""
+    val playlistName: String = "",
+    val tvgId: String = ""
 ) {
     fun toContentItem(): ContentItem = ContentItem(
         id = id,
@@ -249,6 +250,9 @@ data class StreamingPlatform(
     val shortMark: String,
     val tmdbWatchProviderId: Int? = null,
     val tmdbNetworkId: Int? = null,
+    val tmdbNetworkIds: List<Int> = emptyList(),
+    val tmdbCompanyIds: List<Int> = emptyList(),
+    val tmdbOriginCountry: String? = null,
     val watchRegion: String = "TR",
     val inatBoxCategoryName: String? = null,
     val fallbackSearchQueries: List<String> = emptyList(),
@@ -772,6 +776,57 @@ object DiscoveryCatalogs {
                 "Interstellar", "Gladyatör", "Sarmaşık Zamanı", "Aşka Düşman"
             ),
             logoResId = R.drawable.logo_tod
+        ),
+        StreamingPlatform(
+            id = "trt",
+            name = "TRT",
+            category = "Yerli",
+            logoUrl = "",
+            brandColorHex = 0xFFE30A17,
+            accentTextColorHex = 0xFFFFFFFF,
+            shortMark = "TRT",
+            tmdbNetworkId = 148,
+            tmdbNetworkIds = listOf(148, 6502, 2324, 1744, 3449),
+            tmdbCompanyIds = listOf(1757, 17697, 152509, 174880),
+            tmdbOriginCountry = "TR",
+            inatBoxCategoryName = "Tabii",
+            fallbackSearchQueries = listOf(
+                "Teşkilat", "Gönül Dağı", "Mehmed: Fetihler Sultanı", "Kudüs Fatihi Selahaddin Eyyubi",
+                "Gassal", "Diriliş: Ertuğrul", "Payitaht Abdülhamid", "Masumlar Apartmanı",
+                "Uyanış: Büyük Selçuklu", "Alparslan: Büyük Selçuklu", "Barbaroslar: Akdeniz'in Kılıcı",
+                "Seksenler", "Leyla ile Mecnun", "Yeşil Deniz", "Rafadan Tayfa",
+                "Mevlana Celaleddin-i Rumi", "Kesişme: İyi ki Varsın Eren", "Son Akşam Yemeği"
+            )
+        ),
+        StreamingPlatform(
+            id = "pixar",
+            name = "PIXAR",
+            category = "Sinema & Sanat",
+            logoUrl = "",
+            brandColorHex = 0xFF0B2E59,
+            accentTextColorHex = 0xFFFFFFFF,
+            shortMark = "PIXAR",
+            tmdbCompanyIds = listOf(3)
+        ),
+        StreamingPlatform(
+            id = "warner_bros",
+            name = "Warner Bros.",
+            category = "Sinema & Sanat",
+            logoUrl = "",
+            brandColorHex = 0xFF0047AB,
+            accentTextColorHex = 0xFFFFD166,
+            shortMark = "WB",
+            tmdbCompanyIds = listOf(174, 1957, 6194)
+        ),
+        StreamingPlatform(
+            id = "universal",
+            name = "UNIVERSAL",
+            category = "Sinema & Sanat",
+            logoUrl = "",
+            brandColorHex = 0xFF0F2B5B,
+            accentTextColorHex = 0xFFE2E8F0,
+            shortMark = "UNIVERSAL",
+            tmdbCompanyIds = listOf(33)
         )
     )
 

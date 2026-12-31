@@ -225,6 +225,9 @@ fun HomeScreen(
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
     val isLoadingM3uPlaylist by viewModel.isLoadingM3uPlaylist.collectAsState()
+    val epgSources by viewModel.epgSources.collectAsState()
+    val liveTvEpgMap by viewModel.liveTvEpgMap.collectAsState()
+    val isLoadingEpg by viewModel.isLoadingEpg.collectAsState()
     val excludedM3uCount by viewModel.excludedM3uCount.collectAsState()
     val hiddenDefaultLiveChannelsCount by viewModel.hiddenDefaultLiveChannelsCount.collectAsState()
     val lastLiveTvChannelKey by viewModel.lastLiveTvChannelKey.collectAsState()
@@ -234,6 +237,7 @@ fun HomeScreen(
     val orderedPlatforms by viewModel.orderedPlatforms.collectAsState()
     val selectedPlatform by viewModel.selectedPlatform.collectAsState()
     val platformContentState by viewModel.platformContentState.collectAsState()
+    val platformPaginationState by viewModel.platformPaginationState.collectAsState()
     val heroBannerItems by viewModel.heroBannerItems.collectAsState()
     val homeCategoryRows by viewModel.homeCategoryRows.collectAsState()
     val activeSeeAllCategory by viewModel.activeSeeAllCategory.collectAsState()
@@ -1507,6 +1511,9 @@ fun HomeScreen(
                             onCommitPlatformOrder = { viewModel.commitPlatformOrder() },
                             onSelectPlatform = { viewModel.selectPlatform(it) },
                             onRetryPlatformContent = { viewModel.retrySelectedPlatformContent() },
+                            isLoadingMore = platformPaginationState.isLoadingMore,
+                            hasMorePages = platformPaginationState.hasMore,
+                            onLoadMore = { viewModel.loadNextPlatformPage() },
                             onContentItemSelected = onContentItemSelected,
                             onToggleFavorite = onToggleFavorite,
                             platformListState = viewModel.platformsListState,
@@ -1527,6 +1534,9 @@ fun HomeScreen(
                             userM3uPlaylistsCount = userM3uPlaylists.size,
                             hasRemoteM3uPlaylists = userM3uPlaylists.any { it.enabled && it.isRemoteUrl },
                             isLoadingM3u = isLoadingM3uPlaylist,
+                            epgSourcesCount = epgSources.size,
+                            isLoadingEpg = isLoadingEpg,
+                            liveTvEpgMap = liveTvEpgMap,
                             excludedM3uCount = excludedM3uCount,
                             hiddenDefaultChannelsCount = hiddenDefaultLiveChannelsCount,
                             onSelectCategory = { viewModel.selectLiveTvCategory(it) },
@@ -1538,6 +1548,7 @@ fun HomeScreen(
                             },
                             onToggleFavorite = onToggleFavorite,
                             onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
+                            onOpenEpgManager = { viewModel.setShowEpgManagerSheet(true) },
                             onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() },
                             onDeleteM3uChannel = { viewModel.deleteM3uChannel(it) },
                             onDeleteLiveTvChannel = { viewModel.deleteLiveTvChannel(it) },
@@ -1731,6 +1742,7 @@ fun HomeScreen(
                                 continueWatchingItems = visibleContinueWatchingItems,
                                 homeCategoryRows = dedupedHomeCategoryRows,
                                 liveTvChannels = liveTvChannels,
+                                liveTvEpgMap = liveTvEpgMap,
                                 orderedPlatforms = orderedPlatforms,
                                 selectedHomePlatform = homeSelectedPlatform,
                                 homePlatformItems = visibleHomePlatformItems,

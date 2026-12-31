@@ -74,6 +74,7 @@ import com.example.falcontv.ui.screens.ContentDetailScreen
 import com.example.falcontv.ui.screens.ForceHideImeOnPauseEffect
 import com.example.falcontv.ui.screens.HomeScreen
 import com.example.falcontv.ui.screens.IntroScreen
+import com.example.falcontv.ui.screens.LiveTvEpgManagerSheet
 import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
 import com.example.falcontv.ui.screens.ProfilePersonalizationDialog
@@ -200,6 +201,10 @@ fun FalconTvApp(
     val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
     val isLoadingM3uPlaylist by viewModel.isLoadingM3uPlaylist.collectAsState()
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
+    val epgSources by viewModel.epgSources.collectAsState()
+    val liveTvEpgMap by viewModel.liveTvEpgMap.collectAsState()
+    val isLoadingEpg by viewModel.isLoadingEpg.collectAsState()
+    val showEpgManagerSheet by viewModel.showEpgManagerSheet.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val activeLiveTvChannelId by viewModel.activeLiveTvChannelId.collectAsState()
     val currentPlayingEpisodeUrl by viewModel.currentPlayingEpisodeUrl.collectAsState()
@@ -496,6 +501,7 @@ fun FalconTvApp(
                         contentLogoUrl = if (isLiveTvPlayback) null else selectedContentDetail?.logoUrl,
                         isLiveTv = isLiveTvPlayback,
                         liveTvChannels = orderedPlayerLiveChannels,
+                        liveTvEpgMap = liveTvEpgMap,
                         activeLiveTvChannelId = activeLiveTvChannelId,
                         liveTvFavoriteKeySet = liveTvFavoriteKeySet,
                         onSelectLiveTvChannel = { channel ->
@@ -893,6 +899,27 @@ fun FalconTvApp(
                     viewModel.removeM3uPlaylist(id)
                 },
                 onDismiss = { viewModel.setShowM3uManagerSheet(false) }
+            )
+        }
+
+        // Canlı TV EPG (XMLTV) Link Yöneticisi
+        if (showEpgManagerSheet) {
+            LiveTvEpgManagerSheet(
+                sources = epgSources,
+                isLoading = isLoadingEpg,
+                onAddSource = { name, url, onDone ->
+                    viewModel.addEpgSource(name, url, onDone)
+                },
+                onToggleEnabled = { id, enabled ->
+                    viewModel.toggleEpgSourceEnabled(id, enabled)
+                },
+                onDeleteSource = { id ->
+                    viewModel.removeEpgSource(id)
+                },
+                onRefreshAll = { onDone ->
+                    viewModel.refreshAllEpgSources(onDone)
+                },
+                onDismiss = { viewModel.setShowEpgManagerSheet(false) }
             )
         }
 

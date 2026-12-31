@@ -153,6 +153,7 @@ class TmdbClient(private val apiKey: String) {
         withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         watchProviderIds: List<Int> = emptyList(),
+        companyIds: List<Int> = emptyList(),
         watchRegion: String? = null,
         withWatchMonetizationTypes: String? = null,
         withOriginalLanguage: String? = null,
@@ -188,6 +189,7 @@ class TmdbClient(private val apiKey: String) {
             if (watchProviderId != null && watchProviderId > 0) add(watchProviderId)
             watchProviderIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
+        val validCompanies = companyIds.filter { it > 0 }.distinct()
         val validCast = withCast.filter { it > 0 }.distinct()
         val effectiveCertCountry = certificationCountry?.takeIf { it.isNotBlank() }
             ?: if (kidsActive) KidsContentFilter.TMDB_KIDS_CERTIFICATION_COUNTRY else null
@@ -209,6 +211,9 @@ class TmdbClient(private val apiKey: String) {
             }
             if (validProviders.isNotEmpty()) {
                 append("&with_watch_providers=${validProviders.joinToString("|")}")
+            }
+            if (validCompanies.isNotEmpty()) {
+                append("&with_companies=${validCompanies.joinToString("|")}")
             }
             if (!watchRegion.isNullOrBlank()) {
                 append("&watch_region=${encodeQuery(watchRegion)}")
@@ -270,6 +275,7 @@ class TmdbClient(private val apiKey: String) {
         watchProviderIds: List<Int> = emptyList(),
         networkId: Int? = null,
         networkIds: List<Int> = emptyList(),
+        companyIds: List<Int> = emptyList(),
         watchRegion: String? = null,
         withWatchMonetizationTypes: String? = null,
         withOriginCountry: String? = null,
@@ -306,6 +312,7 @@ class TmdbClient(private val apiKey: String) {
             if (networkId != null && networkId > 0) add(networkId)
             networkIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
+        val validCompanies = companyIds.filter { it > 0 }.distinct()
         val url = buildString {
             append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page&include_adult=false")
             if (validGenres.isNotEmpty()) {
@@ -317,6 +324,9 @@ class TmdbClient(private val apiKey: String) {
             }
             if (validProviders.isNotEmpty()) {
                 append("&with_watch_providers=${validProviders.joinToString("|")}")
+            }
+            if (validCompanies.isNotEmpty()) {
+                append("&with_companies=${validCompanies.joinToString("|")}")
             }
             if (!watchRegion.isNullOrBlank()) {
                 append("&watch_region=${encodeQuery(watchRegion)}")
@@ -367,7 +377,9 @@ class TmdbClient(private val apiKey: String) {
         requireAllGenres: Boolean = false,
         withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
+        companyIds: List<Int> = emptyList(),
         watchRegion: String = "TR",
+        withOriginCountry: String? = null,
         certificationCountry: String? = null,
         certificationLte: String? = null,
         page: Int = 1,
@@ -378,7 +390,9 @@ class TmdbClient(private val apiKey: String) {
         requireAllGenres = requireAllGenres,
         withoutGenres = withoutGenres,
         watchProviderId = watchProviderId,
+        companyIds = companyIds,
         watchRegion = if (watchProviderId != null && watchProviderId > 0) watchRegion else null,
+        withOriginCountry = withOriginCountry,
         certificationCountry = certificationCountry,
         certificationLte = certificationLte,
         page = page,
@@ -392,6 +406,8 @@ class TmdbClient(private val apiKey: String) {
         withoutGenres: List<Int> = emptyList(),
         watchProviderId: Int? = null,
         networkId: Int? = null,
+        networkIds: List<Int> = emptyList(),
+        companyIds: List<Int> = emptyList(),
         watchRegion: String = "TR",
         forceWatchRegion: Boolean = false,
         withWatchMonetizationTypes: String? = null,
@@ -406,6 +422,8 @@ class TmdbClient(private val apiKey: String) {
         withoutGenres = withoutGenres,
         watchProviderId = watchProviderId,
         networkId = networkId,
+        networkIds = networkIds,
+        companyIds = companyIds,
         watchRegion = if (forceWatchRegion || (watchProviderId != null && watchProviderId > 0)) watchRegion else null,
         withWatchMonetizationTypes = withWatchMonetizationTypes,
         withOriginCountry = withOriginCountry,

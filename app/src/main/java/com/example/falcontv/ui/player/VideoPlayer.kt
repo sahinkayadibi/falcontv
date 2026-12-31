@@ -267,6 +267,7 @@ import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.LiveTvChannel
 import com.example.falcontv.data.model.MediaItem
+import com.example.falcontv.data.parser.ChannelEpgInfo
 import com.example.falcontv.data.model.PlaybackSettings
 import com.example.falcontv.data.model.SmartSign
 import com.example.falcontv.data.model.StreamSourceOption
@@ -799,6 +800,7 @@ fun VideoPlayerScreen(
     contentLogoUrl: String? = null,
     isLiveTv: Boolean = false,
     liveTvChannels: List<LiveTvChannel> = emptyList(),
+    liveTvEpgMap: Map<String, ChannelEpgInfo> = emptyMap(),
     activeLiveTvChannelId: String? = null,
     liveTvFavoriteKeySet: Set<String> = emptySet(),
     onSelectLiveTvChannel: (LiveTvChannel) -> Unit = {},
@@ -3125,6 +3127,25 @@ fun VideoPlayerScreen(
         }
     }
 
+    var epgNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isLiveTv, liveTvEpgMap.isNotEmpty()) {
+        if (!isLiveTv || liveTvEpgMap.isEmpty()) return@LaunchedEffect
+        while (true) {
+            epgNowMs = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
+    val activeLiveChannelEpg = remember(isLiveTv, liveTvChannels, activeLiveChannelIndex, activeLiveTvChannelId, mediaItem.id, liveTvEpgMap) {
+        if (!isLiveTv || liveTvEpgMap.isEmpty()) {
+            null
+        } else {
+            val activeChannel = liveTvChannels.getOrNull(activeLiveChannelIndex)
+            val key = activeChannel?.let { DiscoveryCatalogs.liveTvChannelStableKey(it) }
+                ?: (activeLiveTvChannelId ?: mediaItem.id).trim().lowercase(Locale.ROOT)
+            liveTvEpgMap[key]
+        }
+    }
+
     // Önceki / sonraki kanal adları (VM'deki wrap-around mantığıyla aynı)
     val adjacentLiveChannelNames = remember(liveTvChannels, activeLiveChannelIndex, showLiveChannelDrawer) {
         if (!showLiveChannelDrawer || liveTvChannels.size < 2) {
@@ -4934,6 +4955,8 @@ fun VideoPlayerScreen(
                         channels = liveTvChannels,
                         activeChannelIndex = activeLiveChannelIndex,
                         favoriteKeySet = liveTvFavoriteKeySet,
+                        epgMap = liveTvEpgMap,
+                        epgNowMs = epgNowMs,
                         listState = liveChannelListState,
                         activeChannelFocusRequester = activeLiveChannelFocusRequester,
                         hasAdjacentChannels = hasAdjacentLiveChannels,
@@ -5428,6 +5451,97 @@ fun VideoPlayerScreen(
                         if (isTv) {
                             Spacer(modifier = Modifier.height(2.dp))
                         }
+                    } else {
+                        val currentEpg = activeLiveChannelEpg?.activeAt(epgNowMs)
+                        val nextEpg = activeLiveChannelEpg?.upcomingAfter(epgNowMs)
+                        if (currentEpg != null) {
+                            val epgProgress = currentEpg.progressAt(epgNowMs)
+                            val themeAccent = MaterialTheme.colorScheme.primary
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xAA0B1020),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFFEF4444))
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Şu an yayında:",
+                                                color = Color.White.copy(alpha = 0.72f),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = currentEpg.title,
+                                                color = Color.White,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = currentEpg.timeRangeLabel(),
+                                            color = themeAccent,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.22f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(epgProgress)
+                                                .fillMaxHeight()
+                                                .clip(CircleShape)
+                                                .background(themeAccent)
+                                        )
+                                    }
+                                    if (nextEpg != null) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "Sonraki: ${nextEpg.title} • ${nextEpg.timeRangeLabel()}",
+                                            color = Color.White.copy(alpha = 0.68f),
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Minimalist Bottom Bar (left side clean; Live TV channel prev/next when applicable)
@@ -5684,7 +5798,11 @@ fun VideoPlayerScreen(
                 channels = liveTvChannels,
                 activeChannelIndex = activeLiveChannelIndex,
                 highlightedIndex = quickChannelHighlightIndex,
-                activeProgramInfo = mediaItem.description.trim(),
+                activeProgramInfo = activeLiveChannelEpg?.activeAt(epgNowMs)?.let {
+                    "${it.title} (${it.timeRangeLabel()})"
+                } ?: mediaItem.description.trim(),
+                epgMap = liveTvEpgMap,
+                epgNowMs = epgNowMs,
                 listState = quickChannelListState,
                 isSwitching = isSwitchingSource,
                 onSelectChannel = { channel ->
@@ -8907,6 +9025,8 @@ private fun LiveTvPlayerChannelDrawer(
     channels: List<LiveTvChannel>,
     activeChannelIndex: Int,
     favoriteKeySet: Set<String>,
+    epgMap: Map<String, ChannelEpgInfo> = emptyMap(),
+    epgNowMs: Long = System.currentTimeMillis(),
     listState: LazyListState,
     activeChannelFocusRequester: FocusRequester,
     hasAdjacentChannels: Boolean,
@@ -9032,9 +9152,11 @@ private fun LiveTvPlayerChannelDrawer(
                     val isCurrent = index == activeChannelIndex
                     val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
                     val attachActiveRequester = isCurrent || (activeChannelIndex < 0 && index == 0)
+                    val channelProgram = epgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]?.activeAt(epgNowMs)
                     LiveTvPlayerChannelRow(
                         index = index,
                         channel = channel,
+                        currentProgramTitle = channelProgram?.title,
                         isCurrent = isCurrent,
                         isFavorite = isFav,
                         focusRequester = if (attachActiveRequester) activeChannelFocusRequester else null,
@@ -9051,6 +9173,7 @@ private fun LiveTvPlayerChannelDrawer(
 private fun LiveTvPlayerChannelRow(
     index: Int,
     channel: LiveTvChannel,
+    currentProgramTitle: String? = null,
     isCurrent: Boolean,
     isFavorite: Boolean,
     focusRequester: FocusRequester?,
@@ -9164,10 +9287,15 @@ private fun LiveTvPlayerChannelRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (channel.category.isNotBlank()) {
+                val subtitleLine = currentProgramTitle?.takeIf { it.isNotBlank() } ?: channel.category
+                if (subtitleLine.isNotBlank()) {
                     Text(
-                        text = channel.category,
-                        color = Color.White.copy(alpha = 0.62f),
+                        text = subtitleLine,
+                        color = if (!currentProgramTitle.isNullOrBlank()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.White.copy(alpha = 0.62f)
+                        },
                         fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -9208,6 +9336,8 @@ private fun LiveTvQuickChannelStrip(
     activeChannelIndex: Int,
     highlightedIndex: Int,
     activeProgramInfo: String,
+    epgMap: Map<String, ChannelEpgInfo> = emptyMap(),
+    epgNowMs: Long = System.currentTimeMillis(),
     listState: LazyListState,
     isSwitching: Boolean,
     onSelectChannel: (LiveTvChannel) -> Unit,
@@ -9317,7 +9447,9 @@ private fun LiveTvQuickChannelStrip(
                     val accent = Color(channel.accentHex)
                     val rowShape = RoundedCornerShape(12.dp)
 
+                    val channelEpgProgram = epgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]?.activeAt(epgNowMs)
                     val programLine = when {
+                        channelEpgProgram != null -> "${channelEpgProgram.title} (${channelEpgProgram.timeRangeLabel()})"
                         isCurrent && activeProgramInfo.isNotBlank() -> activeProgramInfo
                         channel.category.isNotBlank() && channel.playlistName.isNotBlank() ->
                             "${channel.category} • ${channel.playlistName}"

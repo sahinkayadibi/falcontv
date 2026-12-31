@@ -69,6 +69,9 @@ import com.example.falcontv.data.notification.NewEpisodeChecker
 import com.example.falcontv.data.notification.NewEpisodeNotificationHelper
 import com.example.falcontv.data.notification.NewEpisodeWorkScheduler
 import com.example.falcontv.data.omdb.OmdbClient
+import com.example.falcontv.data.parser.ChannelEpgInfo
+import com.example.falcontv.data.parser.EpgSource
+import com.example.falcontv.data.parser.LiveTvEpgManager
 import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.recommendation.HomeCategoryLoader
 import com.example.falcontv.data.recommendation.RecommendationEngine
@@ -534,6 +537,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isLoadingM3uPlaylist: StateFlow<Boolean> = _isLoadingM3uPlaylist.asStateFlow()
     private val _showM3uManagerSheet = MutableStateFlow(false)
     val showM3uManagerSheet: StateFlow<Boolean> = _showM3uManagerSheet.asStateFlow()
+    private val epgManager = LiveTvEpgManager(application)
+    private val _epgSources = MutableStateFlow<List<EpgSource>>(emptyList())
+    val epgSources: StateFlow<List<EpgSource>> = _epgSources.asStateFlow()
+    private val _liveTvEpgMap = MutableStateFlow<Map<String, ChannelEpgInfo>>(emptyMap())
+    val liveTvEpgMap: StateFlow<Map<String, ChannelEpgInfo>> = _liveTvEpgMap.asStateFlow()
+    private val _isLoadingEpg = MutableStateFlow(false)
+    val isLoadingEpg: StateFlow<Boolean> = _isLoadingEpg.asStateFlow()
+    private val _showEpgManagerSheet = MutableStateFlow(false)
+    val showEpgManagerSheet: StateFlow<Boolean> = _showEpgManagerSheet.asStateFlow()
+    private var epgRefreshJob: Job? = null
+    private var lastEpgRefreshMs: Long = 0L
     private val _excludedM3uCount = MutableStateFlow(0)
     val excludedM3uCount: StateFlow<Int> = _excludedM3uCount.asStateFlow()
     private val _hiddenDefaultLiveChannelsCount = MutableStateFlow(0)
@@ -573,12 +587,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val selectedPlatform: StateFlow<StreamingPlatform?> = _selectedPlatform.asStateFlow()
     private val _platformContentState = MutableStateFlow<CatalogUiState>(CatalogUiState.Success(emptyList()))
     val platformContentState: StateFlow<CatalogUiState> = _platformContentState.asStateFlow()
+    private val _platformPaginationState = MutableStateFlow(CatalogPaginationState())
+    val platformPaginationState: StateFlow<CatalogPaginationState> = _platformPaginationState.asStateFlow()
     private val platformContentCache = ConcurrentHashMap<String, List<ContentItem>>()
+    private val platformPaginationCache = ConcurrentHashMap<String, CatalogPaginationState>()
     private val platformLogoCache = ConcurrentHashMap<Int, PlatformLogoInfo>()
     private val platformLogoTypedCache = ConcurrentHashMap<String, PlatformLogoInfo>()
     private val platformLogoInFlight = ConcurrentHashMap.newKeySet<String>()
     private val platformLogoEnrichSemaphore = Semaphore(4)
     private var platformContentJob: Job? = null
+    private var platformLoadMoreJob: Job? = null
     private var didEnrichPlatformLogos = false
 
     // Home Showcase StateFlows (Hero Carousel + Başlıca Filmler / Diziler / Platform İçerikleri)
@@ -633,6 +651,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshPlatformOrder()
         refreshWatchProgress()
         applyInitialDefaultLiveTvOrder()
+        _epgSources.value = epgManager.getSources()
+        _liveTvEpgMap.value = epgManager.loadCachedEpg()
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = true)
         syncManager.start()
         refreshPairedDevices()
@@ -761,6 +781,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         movieDiscoverCache.clear()
         seriesDiscoverCache.clear()
         platformContentCache.clear()
+        platformPaginationCache.clear()
         homeCategoryLoader.clearTransientRecommendationCache()
 
         _heroBannerItems.value = emptyList()
@@ -2355,6 +2376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             BottomNavTab.LIVE_TV -> {
                 syncManager.checkCloudUpdatesIfDueAsync()
+                refreshEpgIfStale()
             }
             BottomNavTab.MY_LIST -> Unit
             BottomNavTab.SETTINGS -> Unit
@@ -2880,6 +2902,102 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _showM3uManagerSheet.value = show
     }
 
+    fun setShowEpgManagerSheet(show: Boolean) {
+        if (show) {
+            _epgSources.value = epgManager.getSources()
+        }
+        _showEpgManagerSheet.value = show
+    }
+
+    fun addEpgSource(
+        name: String,
+        url: String,
+        onResult: (Result<EpgSource>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val addRes = withContext(Dispatchers.IO) {
+                epgManager.addSource(name, url)
+            }
+            addRes.onSuccess { added ->
+                _epgSources.value = epgManager.getSources()
+                onResult(Result.success(added))
+                refreshAllEpgSources()
+            }.onFailure { err ->
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    fun toggleEpgSourceEnabled(sourceId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                epgManager.setSourceEnabled(sourceId, enabled)
+            }
+            _epgSources.value = updated
+            if (updated.none { it.enabled }) {
+                _liveTvEpgMap.value = emptyMap()
+            } else {
+                refreshAllEpgSources()
+            }
+        }
+    }
+
+    fun removeEpgSource(sourceId: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                epgManager.removeSource(sourceId)
+            }
+            _epgSources.value = updated
+            if (updated.none { it.enabled }) {
+                _liveTvEpgMap.value = emptyMap()
+            } else {
+                refreshAllEpgSources()
+            }
+        }
+    }
+
+    fun refreshAllEpgSources(onResult: ((Result<Int>) -> Unit)? = null) {
+        val sources = _epgSources.value.ifEmpty { epgManager.getSources() }
+        val enabled = sources.filter { it.enabled && it.url.isNotBlank() }
+        if (enabled.isEmpty()) {
+            _liveTvEpgMap.value = emptyMap()
+            onResult?.invoke(Result.success(0))
+            return
+        }
+        epgRefreshJob?.cancel()
+        epgRefreshJob = viewModelScope.launch {
+            _isLoadingEpg.value = true
+            try {
+                val channelsSnapshot = _liveTvChannels.value
+                val summary = epgManager.refreshEnabledSources(channelsSnapshot)
+                _epgSources.value = summary.updatedSources
+                if (summary.epgByChannelKey.isNotEmpty() || summary.failedSourceErrors.isEmpty()) {
+                    _liveTvEpgMap.value = summary.epgByChannelKey
+                }
+                lastEpgRefreshMs = System.currentTimeMillis()
+                if (summary.failedSourceErrors.isNotEmpty() && summary.matchedChannelCount == 0) {
+                    onResult?.invoke(Result.failure(IllegalStateException(summary.failedSourceErrors.first())))
+                } else {
+                    onResult?.invoke(Result.success(summary.matchedChannelCount))
+                }
+            } catch (e: Exception) {
+                onResult?.invoke(Result.failure(e))
+            } finally {
+                _isLoadingEpg.value = false
+            }
+        }
+    }
+
+    fun refreshEpgIfStale(minIntervalMs: Long = 15L * 60L * 1000L) {
+        val sources = _epgSources.value
+        if (sources.none { it.enabled && it.url.isNotBlank() }) return
+        if (_isLoadingEpg.value) return
+        val now = System.currentTimeMillis()
+        if (lastEpgRefreshMs == 0L || (now - lastEpgRefreshMs) >= minIntervalMs) {
+            refreshAllEpgSources()
+        }
+    }
+
     fun refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote: Boolean = false) {
         viewModelScope.launch {
             val payload = withContext(Dispatchers.IO) {
@@ -2951,6 +3069,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_selectedLiveTvCategory.value !in payload.categories) {
                 _selectedLiveTvCategory.value = "Tümü"
             }
+            refreshEpgIfStale()
 
             if (payload.missingRemote.isNotEmpty()) {
                 _isLoadingM3uPlaylist.value = true
@@ -3509,29 +3628,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPlatform.value = platform
         if (platform != null) {
             loadContentForPlatform(platform)
+        } else {
+            platformContentJob?.cancel()
+            platformLoadMoreJob?.cancel()
+            _platformPaginationState.value = CatalogPaginationState(hasMore = false)
         }
     }
 
     fun retrySelectedPlatformContent() {
         val current = _selectedPlatform.value ?: return
         platformContentCache.remove(current.id)
+        platformPaginationCache.remove(current.id)
         loadContentForPlatform(current)
     }
 
     private fun loadContentForPlatform(platform: StreamingPlatform) {
+        platformLoadMoreJob?.cancel()
         val cached = platformContentCache[platform.id]
         if (!cached.isNullOrEmpty()) {
             _platformContentState.value = CatalogUiState.Success(cached)
+            _platformPaginationState.value = platformPaginationCache[platform.id]
+                ?: CatalogPaginationState(currentPage = 2, totalPages = 2, isLoadingMore = false, hasMore = false)
             return
         }
         platformContentJob?.cancel()
         platformContentJob = viewModelScope.launch {
             _platformContentState.value = CatalogUiState.Loading
-            val items = fetchPlatformItems(platform)
-            if (items.isNotEmpty()) {
-                _platformContentState.value = CatalogUiState.Success(items)
+            _platformPaginationState.value = CatalogPaginationState(currentPage = 0, isLoadingMore = false, hasMore = true)
+            val result = fetchInitialPlatformCatalog(platform)
+            if (_selectedPlatform.value?.id != platform.id) return@launch
+            if (result.items.isNotEmpty()) {
+                _platformContentState.value = CatalogUiState.Success(result.items)
+                _platformPaginationState.value = result.pagination
             } else {
+                _platformPaginationState.value = CatalogPaginationState(hasMore = false)
                 _platformContentState.value = CatalogUiState.Error("${platform.name} için başlıca içerikler yüklenemedi.")
+            }
+        }
+    }
+
+    fun loadNextPlatformPage() {
+        val platform = _selectedPlatform.value ?: return
+        val pagination = _platformPaginationState.value
+        if (pagination.isLoadingMore || !pagination.hasMore) return
+        val currentSuccess = _platformContentState.value as? CatalogUiState.Success ?: return
+        if (platformLoadMoreJob?.isActive == true) return
+
+        platformLoadMoreJob = viewModelScope.launch {
+            _platformPaginationState.value = pagination.copy(isLoadingMore = true)
+            try {
+                val existing = currentSuccess.items
+                val seenIds = HashSet<String>(existing.size * 2)
+                val seenUrls = HashSet<String>(existing.size * 2)
+                existing.forEach {
+                    seenIds.add(it.id)
+                    seenUrls.add(it.detailUrl)
+                }
+
+                var pageToFetch = (pagination.currentPage + 1).coerceAtLeast(1)
+                var maxTotalPages = pagination.totalPages
+                val newlyAppended = mutableListOf<ContentItem>()
+                var attempts = 0
+
+                while (attempts < 2 && newlyAppended.isEmpty() && pageToFetch <= maxTotalPages) {
+                    val pageResult = fetchPlatformPage(platform, pageToFetch)
+                    maxTotalPages = pageResult.maxTotalPages.coerceAtLeast(pageToFetch)
+                    val filtered = KidsContentFilter.filterItems(pageResult.items, isKidsModeActive)
+                    for (item in filtered) {
+                        if (seenUrls.add(item.detailUrl) && seenIds.add(item.id)) {
+                            newlyAppended.add(item)
+                        }
+                    }
+                    if (pageToFetch >= pageResult.maxTotalPages || pageResult.items.isEmpty()) {
+                        maxTotalPages = pageToFetch
+                        break
+                    }
+                    if (newlyAppended.isEmpty()) {
+                        pageToFetch++
+                    }
+                    attempts++
+                }
+
+                if (_selectedPlatform.value?.id != platform.id) return@launch
+
+                val merged = if (newlyAppended.isNotEmpty()) existing + newlyAppended else existing
+                val hasMoreNext = newlyAppended.isNotEmpty() && pageToFetch < maxTotalPages
+                val nextPagination = CatalogPaginationState(
+                    currentPage = pageToFetch,
+                    totalPages = maxTotalPages,
+                    isLoadingMore = false,
+                    hasMore = hasMoreNext
+                )
+                platformContentCache[platform.id] = merged
+                platformPaginationCache[platform.id] = nextPagination
+                _platformContentState.value = CatalogUiState.Success(merged)
+                _platformPaginationState.value = nextPagination
+                if (_homeSelectedPlatform.value?.id == platform.id) {
+                    _homePlatformItems.value = merged
+                }
+            } catch (_: Exception) {
+                if (_selectedPlatform.value?.id == platform.id) {
+                    _platformPaginationState.value = pagination.copy(isLoadingMore = false)
+                }
             }
         }
     }
@@ -3722,103 +3920,244 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun fetchPlatformItems(platform: StreamingPlatform): List<ContentItem> {
-        val cached = platformContentCache[platform.id]
-        if (!cached.isNullOrEmpty()) return cached
+    private data class PlatformPageResult(
+        val items: List<ContentItem>,
+        val maxTotalPages: Int
+    )
+
+    private data class PlatformInitialCatalogResult(
+        val items: List<ContentItem>,
+        val pagination: CatalogPaginationState
+    )
+
+    private suspend fun fetchPlatformPage(
+        platform: StreamingPlatform,
+        page: Int
+    ): PlatformPageResult {
         val assignedPlatformLogoUrl = resolveStreamingPlatformLogoUrl(platform)
         val assignedPlatformLogoInfo = buildPlatformLogoInfoForStreamingPlatform(platform)
-        val items = coroutineScope {
+        val allNetworkIds = buildList {
+            platform.tmdbNetworkId?.takeIf { it > 0 }?.let { add(it) }
+            platform.tmdbNetworkIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
+        val companyIds = platform.tmdbCompanyIds.filter { it > 0 }.distinct()
+        val originCountry = platform.tmdbOriginCountry?.takeIf { it.isNotBlank() }
+
+        return coroutineScope {
             val moviesDeferred = async {
-                val pid = platform.tmdbWatchProviderId ?: return@async emptyList()
-                val primary = tmdbClient.discoverMovies(
-                    watchProviderId = pid,
-                    watchRegion = platform.watchRegion
-                ).getOrDefault(emptyList())
-                if (primary.size >= 6 || platform.watchRegion == "US") primary
-                else (primary + tmdbClient.discoverMovies(
-                    watchProviderId = pid,
-                    watchRegion = "US"
-                ).getOrDefault(emptyList())).distinctBy { it.id }
-            }
-            val tvDeferred = async {
+                val collected = mutableListOf<com.example.falcontv.data.tmdb.TmdbMovie>()
+                var maxMoviePages = 0
+
+                if (companyIds.isNotEmpty()) {
+                    val primaryResp = tmdbClient.discoverMoviesPage(
+                        companyIds = companyIds,
+                        withOriginCountry = originCountry,
+                        page = page
+                    ).getOrNull()
+                    if (primaryResp != null) {
+                        collected.addAll(primaryResp.results)
+                        maxMoviePages = maxOf(maxMoviePages, primaryResp.totalPages)
+                    }
+                    // TRT vb. ulusal yapım şirketlerinde originCountry kısıtı az film döndürürse genel şirket aramasıyla tamamla
+                    if (collected.size < 6 && !originCountry.isNullOrBlank()) {
+                        val broadResp = tmdbClient.discoverMoviesPage(
+                            companyIds = companyIds,
+                            page = page
+                        ).getOrNull()
+                        if (broadResp != null) {
+                            collected.addAll(broadResp.results)
+                            maxMoviePages = maxOf(maxMoviePages, broadResp.totalPages)
+                        }
+                    }
+                }
+
                 val pid = platform.tmdbWatchProviderId
-                val nid = platform.tmdbNetworkId
-                val byProvider = if (pid != null) {
-                    tmdbClient.discoverTvShows(
+                if (pid != null && pid > 0) {
+                    val primaryResp = tmdbClient.discoverMoviesPage(
                         watchProviderId = pid,
-                        watchRegion = platform.watchRegion
-                    ).getOrDefault(emptyList())
-                } else emptyList()
-                val byNetwork = if (byProvider.size < 8 && nid != null) {
-                    tmdbClient.discoverTvShows(networkId = nid).getOrDefault(emptyList())
-                } else emptyList()
-                val byUsFallback = if ((byProvider.size + byNetwork.size) < 6 && pid != null && platform.watchRegion != "US") {
-                    tmdbClient.discoverTvShows(watchProviderId = pid, watchRegion = "US").getOrDefault(emptyList())
-                } else emptyList()
-                (byProvider + byNetwork + byUsFallback).distinctBy { it.id }
+                        watchRegion = platform.watchRegion,
+                        page = page
+                    ).getOrNull()
+                    if (primaryResp != null) {
+                        collected.addAll(primaryResp.results)
+                        maxMoviePages = maxOf(maxMoviePages, primaryResp.totalPages)
+                    }
+                    if (collected.size < 6 && platform.watchRegion != "US") {
+                        val usResp = tmdbClient.discoverMoviesPage(
+                            watchProviderId = pid,
+                            watchRegion = "US",
+                            page = page
+                        ).getOrNull()
+                        if (usResp != null) {
+                            collected.addAll(usResp.results)
+                            maxMoviePages = maxOf(maxMoviePages, usResp.totalPages)
+                        }
+                    }
+                }
+                collected.distinctBy { it.id } to maxMoviePages
             }
 
-            val tvItems = tvDeferred.await().mapNotNull { tv ->
-                if (tv.name.isBlank() || tv.fullPosterUrl.isBlank()) null
-                else {
+            val tvDeferred = async {
+                val collected = mutableListOf<com.example.falcontv.data.tmdb.TmdbTvShow>()
+                var maxTvPages = 0
+
+                val pid = platform.tmdbWatchProviderId
+                if (pid != null && pid > 0) {
+                    val byProviderResp = tmdbClient.discoverTvShowsPage(
+                        watchProviderId = pid,
+                        watchRegion = platform.watchRegion,
+                        page = page
+                    ).getOrNull()
+                    if (byProviderResp != null) {
+                        collected.addAll(byProviderResp.results)
+                        maxTvPages = maxOf(maxTvPages, byProviderResp.totalPages)
+                    }
+                }
+
+                if (allNetworkIds.isNotEmpty() && (collected.size < 12 || companyIds.isNotEmpty())) {
+                    val byNetworkResp = tmdbClient.discoverTvShowsPage(
+                        networkIds = allNetworkIds,
+                        page = page
+                    ).getOrNull()
+                    if (byNetworkResp != null) {
+                        collected.addAll(byNetworkResp.results)
+                        maxTvPages = maxOf(maxTvPages, byNetworkResp.totalPages)
+                    }
+                }
+
+                if (companyIds.isNotEmpty()) {
+                    val byCompanyResp = tmdbClient.discoverTvShowsPage(
+                        companyIds = companyIds,
+                        withOriginCountry = originCountry,
+                        page = page
+                    ).getOrNull()
+                    if (byCompanyResp != null) {
+                        collected.addAll(byCompanyResp.results)
+                        maxTvPages = maxOf(maxTvPages, byCompanyResp.totalPages)
+                    }
+                    if (collected.size < 6 && !originCountry.isNullOrBlank()) {
+                        val broadCompanyResp = tmdbClient.discoverTvShowsPage(
+                            companyIds = companyIds,
+                            page = page
+                        ).getOrNull()
+                        if (broadCompanyResp != null) {
+                            collected.addAll(broadCompanyResp.results)
+                            maxTvPages = maxOf(maxTvPages, broadCompanyResp.totalPages)
+                        }
+                    }
+                }
+
+                if (collected.size < 6 && pid != null && pid > 0 && platform.watchRegion != "US") {
+                    val usResp = tmdbClient.discoverTvShowsPage(
+                        watchProviderId = pid,
+                        watchRegion = "US",
+                        page = page
+                    ).getOrNull()
+                    if (usResp != null) {
+                        collected.addAll(usResp.results)
+                        maxTvPages = maxOf(maxTvPages, usResp.totalPages)
+                    }
+                }
+                collected.distinctBy { it.id } to maxTvPages
+            }
+
+            val (movies, maxMoviePages) = moviesDeferred.await()
+            val (tvShows, maxTvPages) = tvDeferred.await()
+
+            val scoredItems = mutableListOf<Pair<Double, ContentItem>>()
+
+            tvShows.forEach { tv ->
+                if (tv.name.isNotBlank() && tv.fullPosterUrl.isNotBlank()) {
                     if (assignedPlatformLogoInfo.hasLogo) {
                         platformLogoTypedCache.putIfAbsent("tv:${tv.id}", assignedPlatformLogoInfo)
                         platformLogoCache.putIfAbsent(tv.id, assignedPlatformLogoInfo)
                     }
-                    ContentItem(
-                        id = "plat_tv_${platform.id}_${tv.id}",
-                        title = tv.name,
-                        posterUrl = tv.fullPosterUrl,
-                        backdropUrl = tv.fullBackdropUrl.takeIf { it.isNotBlank() },
-                        detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
-                        category = "Dizi",
-                        providerName = platform.name,
-                        year = tv.releaseYear,
-                        rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
-                        genreIds = tv.genreIds,
-                        platforms = listOf(platform.id),
-                        platformLogoUrl = assignedPlatformLogoUrl,
-                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon,
-                        overview = tv.overview?.trim()?.takeIf { it.isNotBlank() }
+                    scoredItems.add(
+                        tv.popularity to ContentItem(
+                            id = "plat_tv_${platform.id}_${tv.id}",
+                            title = tv.name,
+                            posterUrl = tv.fullPosterUrl,
+                            backdropUrl = tv.fullBackdropUrl.takeIf { it.isNotBlank() },
+                            detailUrl = "tmdb://tv/${tv.id}?title=${URLEncoder.encode(tv.name, "UTF-8")}",
+                            category = "Dizi",
+                            providerName = platform.name,
+                            year = tv.releaseYear,
+                            rating = DiscoveryCatalogs.formatImdbScore(tv.voteAverage),
+                            genreIds = tv.genreIds,
+                            platforms = listOf(platform.id),
+                            platformLogoUrl = assignedPlatformLogoUrl,
+                            isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon,
+                            overview = tv.overview?.trim()?.takeIf { it.isNotBlank() }
+                        )
                     )
                 }
             }
-            val movieItems = moviesDeferred.await().mapNotNull { m ->
-                if (m.title.isBlank() || m.fullPosterUrl.isBlank()) null
-                else {
+
+            movies.forEach { m ->
+                if (m.title.isNotBlank() && m.fullPosterUrl.isNotBlank()) {
                     if (assignedPlatformLogoInfo.hasLogo) {
                         platformLogoTypedCache.putIfAbsent("movie:${m.id}", assignedPlatformLogoInfo)
                         platformLogoCache.putIfAbsent(m.id, assignedPlatformLogoInfo)
                     }
-                    ContentItem(
-                        id = "plat_m_${platform.id}_${m.id}",
-                        title = m.title,
-                        posterUrl = m.fullPosterUrl,
-                        backdropUrl = m.fullBackdropUrl.takeIf { it.isNotBlank() },
-                        detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
-                        category = "Film",
-                        providerName = platform.name,
-                        year = m.releaseYear,
-                        rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
-                        genreIds = m.genreIds,
-                        platforms = listOf(platform.id),
-                        platformLogoUrl = assignedPlatformLogoUrl,
-                        isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon,
-                        overview = m.overview?.trim()?.takeIf { it.isNotBlank() }
+                    scoredItems.add(
+                        m.popularity to ContentItem(
+                            id = "plat_m_${platform.id}_${m.id}",
+                            title = m.title,
+                            posterUrl = m.fullPosterUrl,
+                            backdropUrl = m.fullBackdropUrl.takeIf { it.isNotBlank() },
+                            detailUrl = "tmdb://movie/${m.id}?title=${URLEncoder.encode(m.title, "UTF-8")}",
+                            category = "Film",
+                            providerName = platform.name,
+                            year = m.releaseYear,
+                            rating = DiscoveryCatalogs.formatImdbScore(m.voteAverage),
+                            genreIds = m.genreIds,
+                            platforms = listOf(platform.id),
+                            platformLogoUrl = assignedPlatformLogoUrl,
+                            isPlatformLogoSquare = assignedPlatformLogoInfo.isSquareIcon,
+                            overview = m.overview?.trim()?.takeIf { it.isNotBlank() }
+                        )
                     )
                 }
             }
 
-            val combined = mutableListOf<ContentItem>()
-            val maxLen = maxOf(tvItems.size, movieItems.size)
-            for (i in 0 until maxLen) {
-                if (i < tvItems.size) combined.add(tvItems[i])
-                if (i < movieItems.size) combined.add(movieItems[i])
-            }
-            val initialDistinct = combined.distinctBy { it.detailUrl }
+            val blended = scoredItems
+                .sortedByDescending { it.first }
+                .map { it.second }
+                .distinctBy { it.detailUrl }
+                .distinctBy { it.id }
 
-            // Yerli / özel platformlarda TMDb watch_provider boş dönerse başlık aramasıyla zenginleştir
-            if (initialDistinct.size < 8 && platform.fallbackSearchQueries.isNotEmpty()) {
+            PlatformPageResult(
+                items = blended,
+                maxTotalPages = maxOf(maxMoviePages, maxTvPages).coerceAtMost(500)
+            )
+        }
+    }
+
+    private suspend fun fetchInitialPlatformCatalog(platform: StreamingPlatform): PlatformInitialCatalogResult {
+        val cached = platformContentCache[platform.id]
+        if (!cached.isNullOrEmpty()) {
+            val cachedPagination = platformPaginationCache[platform.id]
+                ?: CatalogPaginationState(currentPage = 2, totalPages = 2, isLoadingMore = false, hasMore = false)
+            return PlatformInitialCatalogResult(cached, cachedPagination)
+        }
+
+        val assignedPlatformLogoUrl = resolveStreamingPlatformLogoUrl(platform)
+        val assignedPlatformLogoInfo = buildPlatformLogoInfoForStreamingPlatform(platform)
+
+        val (mergedItems, pagination) = coroutineScope {
+            val page1Deferred = async { fetchPlatformPage(platform, page = 1) }
+            val page2Deferred = async { fetchPlatformPage(platform, page = 2) }
+            val page1 = page1Deferred.await()
+            val page2 = page2Deferred.await()
+
+            val maxTotalPages = maxOf(page1.maxTotalPages, page2.maxTotalPages)
+            val loadedPages = if (page2.items.isNotEmpty() || maxTotalPages >= 2) 2 else 1
+            val combined = (page1.items + page2.items)
+                .distinctBy { it.detailUrl }
+                .distinctBy { it.id }
+
+            // Yerli / özel platformlarda TMDb discover az içerik döndürürse başlık aramasıyla zenginleştir
+            val enriched = if (combined.size < 24 && platform.fallbackSearchQueries.isNotEmpty()) {
                 val fallbackItems = platform.fallbackSearchQueries.map { query ->
                     async {
                         val results = tmdbClient.searchMulti(query).getOrDefault(emptyList())
@@ -3853,15 +4192,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.awaitAll().filterNotNull()
 
-                (initialDistinct + fallbackItems).distinctBy { it.detailUrl }
+                (combined + fallbackItems)
+                    .distinctBy { it.detailUrl }
+                    .distinctBy { it.id }
             } else {
-                initialDistinct
+                combined
             }
-        }.let { KidsContentFilter.filterItems(it, isKidsModeActive) }
-        if (items.isNotEmpty()) {
-            platformContentCache[platform.id] = items
+
+            val finalItems = KidsContentFilter.filterItems(enriched, isKidsModeActive)
+            val nextPagination = CatalogPaginationState(
+                currentPage = loadedPages,
+                totalPages = maxTotalPages,
+                isLoadingMore = false,
+                hasMore = maxTotalPages > loadedPages
+            )
+            finalItems to nextPagination
         }
-        return items
+
+        if (mergedItems.isNotEmpty()) {
+            platformContentCache[platform.id] = mergedItems
+            platformPaginationCache[platform.id] = pagination
+        }
+        return PlatformInitialCatalogResult(mergedItems, pagination)
+    }
+
+    private suspend fun fetchPlatformItems(platform: StreamingPlatform): List<ContentItem> {
+        return fetchInitialPlatformCatalog(platform).items
     }
 
     fun loadHomeShowcaseData() {

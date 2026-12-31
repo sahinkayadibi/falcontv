@@ -85,6 +85,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -144,6 +145,7 @@ import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.UserProfile
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.parser.ChannelEpgInfo
 import com.example.falcontv.data.tmdb.TmdbClient
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import kotlinx.coroutines.FlowPreview
@@ -1797,6 +1799,7 @@ fun HomeShowcaseFeed(
     continueWatchingItems: List<WatchProgress>,
     homeCategoryRows: Map<HomeCategoryType, HomeCategoryRowState>,
     liveTvChannels: List<LiveTvChannel>,
+    liveTvEpgMap: Map<String, ChannelEpgInfo> = emptyMap(),
     orderedPlatforms: List<StreamingPlatform>,
     selectedHomePlatform: StreamingPlatform?,
     homePlatformItems: List<ContentItem>,
@@ -3111,9 +3114,11 @@ fun HomeShowcaseFeed(
                             key = { idx, ch -> "htv_${idx}_${ch.id}" }
                         ) { idx, channel ->
                             val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
+                            val channelEpg = liveTvEpgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]
                             HomeLiveTvMiniCard(
                                 channel = channel,
                                 isFavorite = isFav,
+                                epgInfo = channelEpg,
                                 onClick = { onPlayLiveTvChannel(channel) },
                                 modifier = Modifier
                                     .stackedDeckScrollEffect(liveTvRowState, idx)
@@ -3784,10 +3789,20 @@ fun Top10PosterCard(
 private fun HomeLiveTvMiniCard(
     channel: LiveTvChannel,
     isFavorite: Boolean = false,
+    epgInfo: ChannelEpgInfo? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
+    var epgNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(epgInfo) {
+        if (epgInfo == null) return@LaunchedEffect
+        while (true) {
+            epgNowMs = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
+    val activeProgram = epgInfo?.activeAt(epgNowMs)
     val accent = Color(channel.accentHex)
 
     Surface(
@@ -3899,6 +3914,34 @@ private fun HomeLiveTvMiniCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (activeProgram != null) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = activeProgram.title,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(activeProgram.progressAt(epgNowMs))
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
         }
     }
 }
@@ -3917,6 +3960,7 @@ private fun HomePlatformLogoChip(
 
     val localLogoRes = platform.localLogoRes
 
+    val hasRemoteLogo = platform.logoUrl.isNotBlank()
     Box(
         modifier = modifier
             .size(width = 72.dp, height = 56.dp)
@@ -3927,7 +3971,17 @@ private fun HomePlatformLogoChip(
                 glowColor = brandBg
             )
             .clip(chipShape)
-            .background(if (localLogoRes != null) Color.White else Color(0xFF14141E))
+            .then(
+                when {
+                    localLogoRes != null -> Modifier.background(Color.White)
+                    !hasRemoteLogo -> Modifier.background(
+                        Brush.linearGradient(
+                            colors = listOf(brandBg.copy(alpha = 0.96f), brandBg.copy(alpha = 0.68f))
+                        )
+                    )
+                    else -> Modifier.background(Color(0xFF14141E))
+                }
+            )
             .border(
                 width = if (isSelected) 2.5.dp else 1.dp,
                 color = if (isSelected) (if (localLogoRes != null) MaterialTheme.colorScheme.primary else brandBg) else Color.White.copy(alpha = 0.15f),
@@ -3951,13 +4005,19 @@ private fun HomePlatformLogoChip(
                     text = platform.shortMark,
                     color = brandText,
                     fontWeight = FontWeight.Black,
-                    fontSize = if (platform.shortMark.length <= 2) 18.sp else 12.sp,
+                    fontSize = when {
+                        platform.shortMark.length <= 2 -> 18.sp
+                        platform.shortMark.length <= 5 -> 12.sp
+                        else -> 9.5.sp
+                    },
+                    letterSpacing = if (platform.shortMark.equals("PIXAR", ignoreCase = true)) 1.sp else 0.2.sp,
                     maxLines = 1,
+                    softWrap = false,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
-            if (platform.logoUrl.isNotBlank()) {
+            if (hasRemoteLogo) {
                 AsyncImage(
                     model = platform.logoUrl,
                     contentDescription = platform.name,
