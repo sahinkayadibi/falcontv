@@ -1708,46 +1708,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetSubtitleStyle() =
         updatePlaybackSettings { it.resetSubtitleStyle() }
 
-    fun updateAppSettings(transform: (AppSettings) -> AppSettings) {
-        val updated = transform(_appSettings.value)
-        repository.saveAppSettings(updated)
+    fun updateAppSettings(
+        syncToCloud: Boolean = true,
+        transform: (AppSettings) -> AppSettings
+    ) {
+        val updated = transform(_appSettings.value).normalized()
+        repository.saveAppSettings(updated, updateTimestamp = syncToCloud)
         _appSettings.value = updated
+        if (syncToCloud) {
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
     }
 
     fun showAppSettingsDialog(focusSection: String?) {
         _appSettingsSection.value = focusSection
     }
 
-    fun setAppThemeMode(mode: AppThemeMode) {
-        val updated = _appSettings.value.copy(themeMode = mode)
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
-    }
+    fun setAppThemeMode(mode: AppThemeMode) =
+        updateAppSettings { it.copy(themeMode = mode) }
 
-    fun setAppLanguage(language: AppLanguage) {
-        val updated = _appSettings.value.copy(language = language)
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
-    }
+    fun setAppLanguage(language: AppLanguage) =
+        updateAppSettings { it.copy(language = language) }
 
-    fun setShowSplashAnimation(enabled: Boolean) {
-        val updated = _appSettings.value.copy(showSplashAnimation = enabled)
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
-    }
+    fun setShowSplashAnimation(enabled: Boolean) =
+        updateAppSettings { it.copy(showSplashAnimation = enabled) }
 
-    fun setPlayIntroSound(enabled: Boolean) {
-        val updated = _appSettings.value.copy(playIntroSound = enabled)
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
-    }
+    fun setPlayIntroSound(enabled: Boolean) =
+        updateAppSettings { it.copy(playIntroSound = enabled) }
 
     fun toggleHomeCategoryVisibility(categoryId: String, isVisible: Boolean) {
-        val currentHidden = _appSettings.value.hiddenHomeCategoryIds
-        val newHidden = if (isVisible) currentHidden - categoryId else currentHidden + categoryId
-        val updated = _appSettings.value.copy(hiddenHomeCategoryIds = newHidden)
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
+        updateAppSettings { current ->
+            val currentHidden = current.hiddenHomeCategoryIds
+            val newHidden = if (isVisible) currentHidden - categoryId else currentHidden + categoryId
+            current.copy(hiddenHomeCategoryIds = newHidden)
+        }
     }
 
     fun saveOmdbApiKey(apiKey: String): Boolean {
@@ -1773,28 +1767,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setAppOrientationMode(mode: AppOrientationMode) {
-        val updated = _appSettings.value.copy(orientationMode = mode)
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
-    }
+    fun setAppOrientationMode(mode: AppOrientationMode) =
+        updateAppSettings { it.copy(orientationMode = mode) }
 
     fun setAutoCheckUpdates(enabled: Boolean) {
-        val updated = _appSettings.value.copy(autoCheckUpdates = enabled)
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
+        updateAppSettings { it.copy(autoCheckUpdates = enabled) }
         UpdateWorkScheduler.syncSchedule(getApplication(), enabled)
     }
 
     fun setUpdateFeedUrl(rawUrl: String): String {
         val normalized = AppUpdateHelper.normalizeFeedUrl(rawUrl)
-        val updated = _appSettings.value.copy(
-            updateFeedUrl = normalized,
-            dismissedUpdateVersion = "",
-            lastNotifiedUpdateVersion = ""
-        )
-        repository.saveAppSettings(updated)
-        _appSettings.value = updated
+        updateAppSettings {
+            it.copy(
+                updateFeedUrl = normalized,
+                dismissedUpdateVersion = "",
+                lastNotifiedUpdateVersion = ""
+            )
+        }
         return normalized
     }
 
@@ -1979,9 +1968,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _appUpdateState.value
         if (state is AppUpdateState.Available && state.info.mandatory) return
         if (remindLater && state is AppUpdateState.Available) {
-            val updated = _appSettings.value.copy(dismissedUpdateVersion = state.info.versionName)
-            repository.saveAppSettings(updated)
-            _appSettings.value = updated
+            updateAppSettings(syncToCloud = false) {
+                it.copy(dismissedUpdateVersion = state.info.versionName)
+            }
         }
         UpdateNotificationHelper.cancelUpdateNotification(getApplication())
         _isUpdateDialogVisible.value = false
@@ -2461,12 +2450,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             emptyList()
         }
-        val watchProviderIds = matchedPlatforms.mapNotNull { it.tmdbWatchProviderId }.distinct()
-        val networkIds = if (query.isSeries && watchProviderIds.isEmpty()) {
-            matchedPlatforms.mapNotNull { it.tmdbNetworkId }.distinct()
-        } else {
-            emptyList()
+        val platformFilterParams = DiscoveryCatalogs.buildDiscoverFilterPlatformParams(
+            platforms = matchedPlatforms,
+            isSeries = query.isSeries
+        )
+        // Seçilen platform(lar) ilgili uç noktayı desteklemiyorsa (ör. sadece TV ağı olan platformda Film sekmesi)
+        // filtresiz genel popüler listeye düşmesini kesinlikle engelle.
+        if (matchedPlatforms.isNotEmpty() && !platformFilterParams.hasAnyPlatformFilter) {
+            return DiscoverPageFetchResult(emptyList(), 0, true)
         }
+        val watchProviderIds = platformFilterParams.watchProviderIds
+        val networkIds = if (watchProviderIds.isEmpty()) platformFilterParams.networkIds else emptyList()
+        val companyIds = platformFilterParams.companyIds
+        val platformOriginCountry = platformFilterParams.originCountry
         val watchRegion = when {
             watchProviderIds.isNotEmpty() -> {
                 if (matchedPlatforms.all { it.watchRegion.equals("US", ignoreCase = true) }) "US" else "TR"
@@ -2474,7 +2470,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             query.trDubOnly -> "TR"
             else -> null
         }
-        val monetization = if (query.trDubOnly && watchProviderIds.isEmpty() && networkIds.isEmpty()) {
+        val monetization = if (query.trDubOnly && watchProviderIds.isEmpty() && networkIds.isEmpty() && companyIds.isEmpty()) {
             "flatrate|free|ads|rent|buy"
         } else {
             null
@@ -2513,8 +2509,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     genreIds = effectiveGenres,
                     watchProviderIds = watchProviderIds,
                     networkIds = networkIds,
+                    companyIds = companyIds,
                     watchRegion = watchRegionOverride,
                     withWatchMonetizationTypes = monetizationOverride,
+                    withOriginCountry = platformOriginCountry,
                     withOriginalLanguage = effectiveWithLang,
                     withoutOriginalLanguage = effectiveWithoutLang,
                     firstAirDateGte = dateGte,
@@ -2555,8 +2553,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val res = tmdbClient.discoverMoviesPage(
                     genreIds = effectiveGenres,
                     watchProviderIds = watchProviderIds,
+                    companyIds = companyIds,
                     watchRegion = watchRegionOverride,
                     withWatchMonetizationTypes = monetizationOverride,
+                    withOriginCountry = platformOriginCountry,
                     withOriginalLanguage = effectiveWithLang,
                     withoutOriginalLanguage = effectiveWithoutLang,
                     primaryReleaseDateGte = dateGte,
@@ -3379,6 +3379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repository.hideDefaultLiveChannel(channel)
                 }
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
             }
         }
     }
@@ -3389,6 +3390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.restoreHiddenDefaultLiveChannels()
             }
             refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
@@ -3399,6 +3401,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.excludeM3uChannel(channel.playlistId, channel.id)
             }
             refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
@@ -3413,6 +3416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _selectedLiveTvCategory.value = "Tümü"
             }
             refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
@@ -3422,6 +3426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.restoreM3uExclusions(playlistId)
             }
             refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
@@ -3437,6 +3442,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val snapshot = _liveTvCategories.value
         viewModelScope.launch(Dispatchers.IO) {
             repository.saveLiveTvCategoryOrder(snapshot)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
@@ -3481,6 +3487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     orderedChannelIds = catIds
                 )
             }
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
@@ -3936,53 +3943,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): PlatformPageResult {
         val assignedPlatformLogoUrl = resolveStreamingPlatformLogoUrl(platform)
         val assignedPlatformLogoInfo = buildPlatformLogoInfoForStreamingPlatform(platform)
-        val allNetworkIds = buildList {
-            platform.tmdbNetworkId?.takeIf { it > 0 }?.let { add(it) }
-            platform.tmdbNetworkIds.filter { it > 0 }.forEach { add(it) }
-        }.distinct()
-        val companyIds = platform.tmdbCompanyIds.filter { it > 0 }.distinct()
-        val originCountry = platform.tmdbOriginCountry?.takeIf { it.isNotBlank() }
+        val queryPlan = DiscoveryCatalogs.buildPlatformTmdbQueryPlan(platform)
 
         return coroutineScope {
             val moviesDeferred = async {
+                if (!queryPlan.shouldQueryMovies) {
+                    return@async emptyList<com.example.falcontv.data.tmdb.TmdbMovie>() to 0
+                }
                 val collected = mutableListOf<com.example.falcontv.data.tmdb.TmdbMovie>()
                 var maxMoviePages = 0
 
-                if (companyIds.isNotEmpty()) {
+                if (queryPlan.movieCompanyIds.isNotEmpty()) {
                     val primaryResp = tmdbClient.discoverMoviesPage(
-                        companyIds = companyIds,
-                        withOriginCountry = originCountry,
+                        companyIds = queryPlan.movieCompanyIds,
+                        withOriginCountry = queryPlan.originCountry,
                         page = page
                     ).getOrNull()
                     if (primaryResp != null) {
                         collected.addAll(primaryResp.results)
                         maxMoviePages = maxOf(maxMoviePages, primaryResp.totalPages)
-                    }
-                    // TRT vb. ulusal yapım şirketlerinde originCountry kısıtı az film döndürürse genel şirket aramasıyla tamamla
-                    if (collected.size < 6 && !originCountry.isNullOrBlank()) {
-                        val broadResp = tmdbClient.discoverMoviesPage(
-                            companyIds = companyIds,
-                            page = page
-                        ).getOrNull()
-                        if (broadResp != null) {
-                            collected.addAll(broadResp.results)
-                            maxMoviePages = maxOf(maxMoviePages, broadResp.totalPages)
-                        }
                     }
                 }
 
-                val pid = platform.tmdbWatchProviderId
+                val pid = queryPlan.movieWatchProviderId
                 if (pid != null && pid > 0) {
                     val primaryResp = tmdbClient.discoverMoviesPage(
                         watchProviderId = pid,
-                        watchRegion = platform.watchRegion,
+                        watchRegion = queryPlan.watchRegion,
+                        withOriginCountry = queryPlan.originCountry,
                         page = page
                     ).getOrNull()
                     if (primaryResp != null) {
                         collected.addAll(primaryResp.results)
                         maxMoviePages = maxOf(maxMoviePages, primaryResp.totalPages)
                     }
-                    if (collected.size < 6 && platform.watchRegion != "US") {
+                    if (collected.size < 6 && queryPlan.watchRegion != "US" && queryPlan.originCountry == null) {
                         val usResp = tmdbClient.discoverMoviesPage(
                             watchProviderId = pid,
                             watchRegion = "US",
@@ -3998,14 +3993,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val tvDeferred = async {
+                if (!queryPlan.shouldQueryTv) {
+                    return@async emptyList<com.example.falcontv.data.tmdb.TmdbTvShow>() to 0
+                }
                 val collected = mutableListOf<com.example.falcontv.data.tmdb.TmdbTvShow>()
                 var maxTvPages = 0
 
-                val pid = platform.tmdbWatchProviderId
+                val pid = queryPlan.tvWatchProviderId
                 if (pid != null && pid > 0) {
                     val byProviderResp = tmdbClient.discoverTvShowsPage(
                         watchProviderId = pid,
-                        watchRegion = platform.watchRegion,
+                        watchRegion = queryPlan.watchRegion,
+                        withOriginCountry = queryPlan.originCountry,
                         page = page
                     ).getOrNull()
                     if (byProviderResp != null) {
@@ -4014,9 +4013,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                if (allNetworkIds.isNotEmpty() && (collected.size < 12 || companyIds.isNotEmpty())) {
+                if (queryPlan.tvNetworkIds.isNotEmpty() && (collected.size < 12 || queryPlan.tvCompanyIds.isNotEmpty())) {
                     val byNetworkResp = tmdbClient.discoverTvShowsPage(
-                        networkIds = allNetworkIds,
+                        networkIds = queryPlan.tvNetworkIds,
+                        withOriginCountry = queryPlan.originCountry,
                         page = page
                     ).getOrNull()
                     if (byNetworkResp != null) {
@@ -4025,29 +4025,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                if (companyIds.isNotEmpty()) {
+                if (queryPlan.tvCompanyIds.isNotEmpty()) {
                     val byCompanyResp = tmdbClient.discoverTvShowsPage(
-                        companyIds = companyIds,
-                        withOriginCountry = originCountry,
+                        companyIds = queryPlan.tvCompanyIds,
+                        withOriginCountry = queryPlan.originCountry,
                         page = page
                     ).getOrNull()
                     if (byCompanyResp != null) {
                         collected.addAll(byCompanyResp.results)
                         maxTvPages = maxOf(maxTvPages, byCompanyResp.totalPages)
                     }
-                    if (collected.size < 6 && !originCountry.isNullOrBlank()) {
-                        val broadCompanyResp = tmdbClient.discoverTvShowsPage(
-                            companyIds = companyIds,
-                            page = page
-                        ).getOrNull()
-                        if (broadCompanyResp != null) {
-                            collected.addAll(broadCompanyResp.results)
-                            maxTvPages = maxOf(maxTvPages, broadCompanyResp.totalPages)
-                        }
-                    }
                 }
 
-                if (collected.size < 6 && pid != null && pid > 0 && platform.watchRegion != "US") {
+                if (collected.size < 6 && pid != null && pid > 0 && queryPlan.watchRegion != "US" && queryPlan.originCountry == null) {
                     val usResp = tmdbClient.discoverTvShowsPage(
                         watchProviderId = pid,
                         watchRegion = "US",

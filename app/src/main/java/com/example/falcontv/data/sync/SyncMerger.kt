@@ -115,10 +115,30 @@ object SyncMerger {
         for ((k, v) in raw) {
             val key = k as? String ?: continue
             val ex = v as? M3uPlaylistExclusions ?: continue
+            val cleanCats = safeStringSet(ex.excludedCategories)
+            val cleanChannels = safeStringSet(ex.excludedChannelIds)
+            val cleanCatTs = safeLongMap(ex.excludedCategoryDeletedAt)
+            val cleanChannelTs = safeLongMap(ex.excludedChannelDeletedAt)
             result[key] = M3uPlaylistExclusions(
-                excludedCategories = safeStringSet(ex.excludedCategories),
-                excludedChannelIds = safeStringSet(ex.excludedChannelIds)
+                excludedCategories = cleanCats,
+                excludedChannelIds = cleanChannels,
+                excludedCategoryDeletedAt = cleanCatTs,
+                excludedChannelDeletedAt = cleanChannelTs,
+                restoredAt = ex.restoredAt.coerceAtLeast(0L)
             )
+        }
+        return result
+    }
+
+    fun sanitizeStringListMap(raw: Map<*, *>?): Map<String, List<String>> {
+        if (raw == null) return emptyMap()
+        val result = LinkedHashMap<String, List<String>>(raw.size)
+        for ((k, v) in raw) {
+            val key = (k as? String)?.trim()?.takeIf { it.isNotBlank() } ?: continue
+            val list = (v as? List<*>)?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotBlank() } }
+                ?.distinct()
+                .orEmpty()
+            result[key] = list
         }
         return result
     }
@@ -144,7 +164,26 @@ object SyncMerger {
         userM3uPlaylists = safeList(snapshot.userM3uPlaylists).map(::sanitizeUserM3uPlaylist),
         userM3uPlaylistsDeletedAt = safeLongMap(snapshot.userM3uPlaylistsDeletedAt),
         m3uExclusions = sanitizeM3uExclusionsMap(snapshot.m3uExclusions),
+        m3uExclusionsRestoredAt = snapshot.m3uExclusionsRestoredAt.coerceAtLeast(0L),
+        hiddenDefaultLiveChannelKeys = safeStringSet(snapshot.hiddenDefaultLiveChannelKeys)
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+            .toSet(),
+        hiddenDefaultLiveChannelDeletedAt = safeLongMap(snapshot.hiddenDefaultLiveChannelDeletedAt)
+            .entries
+            .associate { (k, v) -> k.trim().lowercase(Locale.ROOT) to v }
+            .filterKeys { it.isNotBlank() },
+        hiddenDefaultLiveChannelRestoredAt = snapshot.hiddenDefaultLiveChannelRestoredAt.coerceAtLeast(0L),
+        liveTvChannelOrderMap = sanitizeStringListMap(snapshot.liveTvChannelOrderMap),
+        liveTvChannelOrderUpdatedAt = snapshot.liveTvChannelOrderUpdatedAt.coerceAtLeast(0L),
+        liveTvChannelOrderCategoryUpdatedAt = safeLongMap(snapshot.liveTvChannelOrderCategoryUpdatedAt),
+        liveTvCategoryOrder = safeList(snapshot.liveTvCategoryOrder)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != "Tümü" }
+            .distinct(),
+        liveTvCategoryOrderUpdatedAt = snapshot.liveTvCategoryOrderUpdatedAt.coerceAtLeast(0L),
         appSettings = snapshot.appSettings?.normalized(),
+        appSettingsUpdatedAt = snapshot.appSettingsUpdatedAt.coerceAtLeast(0L),
         playbackSettings = snapshot.playbackSettings?.normalized(),
         playbackSettingsUpdatedAt = snapshot.playbackSettingsUpdatedAt,
         omdbApiKey = safeString(snapshot.omdbApiKey),
@@ -252,17 +291,32 @@ object SyncMerger {
 
         val remoteIsNewer = safeRemote.updatedAt > safeLocal.updatedAt
 
-        val mergedM3uExclusions = if (remoteIsNewer) {
-            safeRemote.m3uExclusions.ifEmpty { safeLocal.m3uExclusions }
-        } else {
-            safeLocal.m3uExclusions.ifEmpty { safeRemote.m3uExclusions }
-        }
+        val (mergedM3uExclusions, mergedM3uExclusionsRestoredAt) = mergeM3uExclusions(
+            local = safeLocal,
+            remote = safeRemote
+        )
 
-        val mergedAppSettings = if (remoteIsNewer) {
-            (safeRemote.appSettings ?: safeLocal.appSettings)?.normalized()
-        } else {
-            (safeLocal.appSettings ?: safeRemote.appSettings)?.normalized()
-        }
+        val (mergedHiddenDefaultKeys, mergedHiddenDefaultDeletedAt, mergedHiddenDefaultRestoredAt) =
+            mergeHiddenDefaultLiveChannels(
+                local = safeLocal,
+                remote = safeRemote
+            )
+
+        val (mergedChannelOrderMap, mergedChannelOrderUpdatedAt, mergedChannelOrderCatUpdatedAt) =
+            mergeLiveTvChannelOrder(
+                local = safeLocal,
+                remote = safeRemote
+            )
+
+        val (mergedCategoryOrder, mergedCategoryOrderUpdatedAt) = mergeLiveTvCategoryOrder(
+            local = safeLocal,
+            remote = safeRemote
+        )
+
+        val (mergedAppSettings, mergedAppSettingsUpdatedAt) = mergeAppSettings(
+            local = safeLocal,
+            remote = safeRemote
+        )
 
         val (mergedPlaybackSettings, mergedPlaybackUpdatedAt) = mergePlaybackSettings(
             local = safeLocal,
@@ -314,12 +368,244 @@ object SyncMerger {
             savedRepositoriesDeletedAt = trimTombstones(mergedReposDeleted),
             activeRepositoryUrl = mergedActiveRepoUrl,
             m3uExclusions = mergedM3uExclusions,
+            m3uExclusionsRestoredAt = mergedM3uExclusionsRestoredAt,
+            hiddenDefaultLiveChannelKeys = mergedHiddenDefaultKeys,
+            hiddenDefaultLiveChannelDeletedAt = trimTombstones(mergedHiddenDefaultDeletedAt),
+            hiddenDefaultLiveChannelRestoredAt = mergedHiddenDefaultRestoredAt,
+            liveTvChannelOrderMap = mergedChannelOrderMap,
+            liveTvChannelOrderUpdatedAt = mergedChannelOrderUpdatedAt,
+            liveTvChannelOrderCategoryUpdatedAt = mergedChannelOrderCatUpdatedAt,
+            liveTvCategoryOrder = mergedCategoryOrder,
+            liveTvCategoryOrderUpdatedAt = mergedCategoryOrderUpdatedAt,
             appSettings = mergedAppSettings,
+            appSettingsUpdatedAt = mergedAppSettingsUpdatedAt,
             playbackSettings = mergedPlaybackSettings,
             playbackSettingsUpdatedAt = mergedPlaybackUpdatedAt,
             omdbApiKey = mergedOmdbApiKey,
             omdbApiKeyUpdatedAt = mergedOmdbApiKeyUpdatedAt
         )
+    }
+
+    private fun mergeAppSettings(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Pair<com.example.falcontv.data.model.AppSettings?, Long> {
+        val localSettings = local.appSettings?.normalized()
+        val remoteSettings = remote.appSettings?.normalized()
+        if (localSettings == null && remoteSettings == null) return null to 0L
+        if (localSettings == null) {
+            val ts = remote.appSettingsUpdatedAt.takeIf { it > 0L } ?: remote.updatedAt
+            return remoteSettings to ts
+        }
+        if (remoteSettings == null) {
+            return localSettings to local.appSettingsUpdatedAt
+        }
+
+        val localTs = local.appSettingsUpdatedAt
+        val remoteTs = remote.appSettingsUpdatedAt
+
+        if (localTs > 0L || remoteTs > 0L) {
+            return when {
+                remoteTs > localTs -> remoteSettings to remoteTs
+                localTs > remoteTs -> localSettings to localTs
+                remote.updatedAt > local.updatedAt -> remoteSettings to remoteTs
+                else -> localSettings to localTs
+            }
+        }
+
+        // Migration protection: both timestamps are 0L (legacy cloud snapshot or untouched install)
+        val localCustomized = localSettings.isDifferentFromDefaults()
+        val remoteCustomized = remoteSettings.isDifferentFromDefaults()
+        return when {
+            remoteCustomized && !localCustomized -> {
+                remoteSettings to (remote.updatedAt.takeIf { it > 0L } ?: 1L)
+            }
+            localCustomized && !remoteCustomized -> {
+                localSettings to (local.updatedAt.takeIf { it > 0L } ?: 1L)
+            }
+            remote.updatedAt > local.updatedAt -> {
+                remoteSettings to remote.updatedAt
+            }
+            else -> {
+                localSettings to local.updatedAt
+            }
+        }
+    }
+
+    private fun mergeM3uExclusions(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Pair<Map<String, M3uPlaylistExclusions>, Long> {
+        val globalRestoredAt = maxOf(local.m3uExclusionsRestoredAt, remote.m3uExclusionsRestoredAt)
+        val allPlaylistIds = LinkedHashSet<String>().apply {
+            addAll(local.m3uExclusions.keys)
+            addAll(remote.m3uExclusions.keys)
+        }
+        val localFallbackTs = local.updatedAt.takeIf { it > 0L } ?: 1L
+        val remoteFallbackTs = remote.updatedAt.takeIf { it > 0L } ?: 1L
+        val merged = LinkedHashMap<String, M3uPlaylistExclusions>(allPlaylistIds.size)
+
+        for (pid in allPlaylistIds) {
+            val lEx = local.m3uExclusions[pid]
+            val rEx = remote.m3uExclusions[pid]
+            val playlistRestoredAt = maxOf(
+                globalRestoredAt,
+                lEx?.restoredAt ?: 0L,
+                rEx?.restoredAt ?: 0L
+            )
+
+            val allChannelIds = LinkedHashSet<String>().apply {
+                lEx?.let { addAll(it.excludedChannelIds); addAll(it.excludedChannelDeletedAt.keys) }
+                rEx?.let { addAll(it.excludedChannelIds); addAll(it.excludedChannelDeletedAt.keys) }
+            }
+            val mergedChannelIds = LinkedHashSet<String>()
+            val mergedChannelDeletedAt = LinkedHashMap<String, Long>()
+            for (chId in allChannelIds) {
+                val lTs = lEx?.excludedChannelDeletedAt?.get(chId)
+                    ?: if (lEx != null && chId in lEx.excludedChannelIds) localFallbackTs else 0L
+                val rTs = rEx?.excludedChannelDeletedAt?.get(chId)
+                    ?: if (rEx != null && chId in rEx.excludedChannelIds) remoteFallbackTs else 0L
+                val bestTs = maxOf(lTs, rTs)
+                if (bestTs > 0L && bestTs > playlistRestoredAt) {
+                    mergedChannelIds.add(chId)
+                    mergedChannelDeletedAt[chId] = bestTs
+                }
+            }
+
+            val allCatKeys = LinkedHashSet<String>().apply {
+                lEx?.let { addAll(it.excludedCategories); addAll(it.excludedCategoryDeletedAt.keys) }
+                rEx?.let { addAll(it.excludedCategories); addAll(it.excludedCategoryDeletedAt.keys) }
+            }
+            val mergedCatKeys = LinkedHashSet<String>()
+            val mergedCatDeletedAt = LinkedHashMap<String, Long>()
+            for (cat in allCatKeys) {
+                val lTs = lEx?.excludedCategoryDeletedAt?.get(cat)
+                    ?: if (lEx != null && cat in lEx.excludedCategories) localFallbackTs else 0L
+                val rTs = rEx?.excludedCategoryDeletedAt?.get(cat)
+                    ?: if (rEx != null && cat in rEx.excludedCategories) remoteFallbackTs else 0L
+                val bestTs = maxOf(lTs, rTs)
+                if (bestTs > 0L && bestTs > playlistRestoredAt) {
+                    mergedCatKeys.add(cat)
+                    mergedCatDeletedAt[cat] = bestTs
+                }
+            }
+
+            val effectiveEntry = M3uPlaylistExclusions(
+                excludedCategories = mergedCatKeys,
+                excludedChannelIds = mergedChannelIds,
+                excludedCategoryDeletedAt = trimTombstones(mergedCatDeletedAt),
+                excludedChannelDeletedAt = trimTombstones(mergedChannelDeletedAt),
+                restoredAt = playlistRestoredAt
+            )
+            if (effectiveEntry.totalExcludedCount > 0 || effectiveEntry.restoredAt > 0L) {
+                merged[pid] = effectiveEntry
+            }
+        }
+        return merged to globalRestoredAt
+    }
+
+    private fun mergeHiddenDefaultLiveChannels(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Triple<Set<String>, Map<String, Long>, Long> {
+        val restoredAt = maxOf(
+            local.hiddenDefaultLiveChannelRestoredAt,
+            remote.hiddenDefaultLiveChannelRestoredAt
+        )
+        val localFallbackTs = local.updatedAt.takeIf { it > 0L } ?: 1L
+        val remoteFallbackTs = remote.updatedAt.takeIf { it > 0L } ?: 1L
+
+        val allKeys = LinkedHashSet<String>().apply {
+            addAll(local.hiddenDefaultLiveChannelKeys)
+            addAll(local.hiddenDefaultLiveChannelDeletedAt.keys)
+            addAll(remote.hiddenDefaultLiveChannelKeys)
+            addAll(remote.hiddenDefaultLiveChannelDeletedAt.keys)
+        }
+        val activeHidden = LinkedHashSet<String>()
+        val deletedAt = LinkedHashMap<String, Long>()
+
+        for (key in allKeys) {
+            val lTs = local.hiddenDefaultLiveChannelDeletedAt[key]
+                ?: if (key in local.hiddenDefaultLiveChannelKeys) localFallbackTs else 0L
+            val rTs = remote.hiddenDefaultLiveChannelDeletedAt[key]
+                ?: if (key in remote.hiddenDefaultLiveChannelKeys) remoteFallbackTs else 0L
+            val bestTs = maxOf(lTs, rTs)
+            if (bestTs > 0L && bestTs > restoredAt) {
+                activeHidden.add(key)
+                deletedAt[key] = bestTs
+            }
+        }
+        return Triple(activeHidden, deletedAt, restoredAt)
+    }
+
+    private fun mergeLiveTvChannelOrder(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Triple<Map<String, List<String>>, Long, Map<String, Long>> {
+        val allCategories = LinkedHashSet<String>().apply {
+            addAll(local.liveTvChannelOrderMap.keys)
+            addAll(remote.liveTvChannelOrderMap.keys)
+        }
+        val mergedMap = LinkedHashMap<String, List<String>>(allCategories.size)
+        val mergedCatTs = LinkedHashMap<String, Long>(allCategories.size)
+
+        for (cat in allCategories) {
+            val lOrder = local.liveTvChannelOrderMap[cat]
+            val rOrder = remote.liveTvChannelOrderMap[cat]
+            val lTs = local.liveTvChannelOrderCategoryUpdatedAt[cat]
+                ?: if (lOrder != null) local.liveTvChannelOrderUpdatedAt else 0L
+            val rTs = remote.liveTvChannelOrderCategoryUpdatedAt[cat]
+                ?: if (rOrder != null) remote.liveTvChannelOrderUpdatedAt else 0L
+
+            val pickRemote = when {
+                lOrder == null && rOrder != null -> true
+                lOrder != null && rOrder == null -> false
+                rTs > lTs -> true
+                lTs > rTs -> false
+                else -> remote.updatedAt > local.updatedAt
+            }
+            if (pickRemote && rOrder != null) {
+                mergedMap[cat] = rOrder
+                val ts = rTs.takeIf { it > 0L } ?: remote.liveTvChannelOrderUpdatedAt
+                if (ts > 0L) mergedCatTs[cat] = ts
+            } else if (lOrder != null) {
+                mergedMap[cat] = lOrder
+                val ts = lTs.takeIf { it > 0L } ?: local.liveTvChannelOrderUpdatedAt
+                if (ts > 0L) mergedCatTs[cat] = ts
+            }
+        }
+
+        val overallTs = maxOf(
+            local.liveTvChannelOrderUpdatedAt,
+            remote.liveTvChannelOrderUpdatedAt,
+            mergedCatTs.values.maxOrNull() ?: 0L
+        )
+        return Triple(mergedMap, overallTs, mergedCatTs)
+    }
+
+    private fun mergeLiveTvCategoryOrder(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Pair<List<String>, Long> {
+        val lOrder = local.liveTvCategoryOrder
+        val rOrder = remote.liveTvCategoryOrder
+        if (lOrder.isEmpty() && rOrder.isEmpty()) {
+            return emptyList<String>() to maxOf(local.liveTvCategoryOrderUpdatedAt, remote.liveTvCategoryOrderUpdatedAt)
+        }
+        val lTs = local.liveTvCategoryOrderUpdatedAt
+        val rTs = remote.liveTvCategoryOrderUpdatedAt
+        val pickRemote = when {
+            lOrder.isEmpty() -> true
+            rOrder.isEmpty() -> false
+            rTs > lTs -> true
+            lTs > rTs -> false
+            else -> remote.updatedAt > local.updatedAt
+        }
+        return if (pickRemote) {
+            rOrder to maxOf(rTs, lTs)
+        } else {
+            lOrder to maxOf(lTs, rTs)
+        }
     }
 
     private fun mergeOmdbApiKey(

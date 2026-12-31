@@ -64,6 +64,8 @@ data class UserM3uPlaylist(
 
 private val GAIN_WORD_REGEX = Regex("""\bgain\b""")
 private val TOD_WORD_REGEX = Regex("""\btod\b""")
+private val TRT_WORD_REGEX = Regex("""\btrt\b""")
+private val WB_WORD_REGEX = Regex("""\bwb\b""")
 
 private fun normalizePlatformKey(nameOrId: String): String =
     nameOrId.trim()
@@ -82,6 +84,10 @@ fun getPlatformLogoRes(nameOrId: String?): Int? {
         key == "blutv" || key == "hbo max (blutv)" || key.contains("blutv") -> R.drawable.logo_blutv
         key == "gain" || key == "gain tv" || GAIN_WORD_REGEX.containsMatchIn(key) -> R.drawable.logo_gain
         key == "tod" || key == "tod tv" || key == "bein connect" || TOD_WORD_REGEX.containsMatchIn(key) || key.contains("bein") -> R.drawable.logo_tod
+        key == "trt" || key == "trt1" || key == "trt 1" || key.startsWith("trt ") || TRT_WORD_REGEX.containsMatchIn(key) -> R.drawable.ic_platform_trt
+        key == "pixar" || key.contains("pixar") -> R.drawable.ic_platform_pixar
+        key == "warner_bros" || key.contains("warner") || WB_WORD_REGEX.containsMatchIn(key) -> R.drawable.ic_platform_warner_bros
+        key == "universal" || key.contains("universal") -> R.drawable.ic_platform_universal
         else -> null
     }
 }
@@ -91,6 +97,16 @@ fun isCompactPlatformLogoRes(resId: Int?): Boolean {
         resId == R.drawable.logo_kanald_dark ||
         resId == R.drawable.logo_startv_dark ||
         resId == R.drawable.logo_hbomax_dark
+}
+
+/**
+ * Koyu cam/poster zeminlerde görünürlüğü artırmak için beyaz/açık renklendirme (tint)
+ * gerektiren koyu mürekkepli şeffaf yerel platform logoları.
+ */
+fun requiresLightTintOnDarkSurface(resId: Int?): Boolean {
+    return resId == R.drawable.ic_platform_pixar ||
+        resId == R.drawable.ic_platform_warner_bros ||
+        resId == R.drawable.ic_platform_universal
 }
 
 @DrawableRes
@@ -107,6 +123,10 @@ fun getPlatformTransparentLogoRes(nameOrId: String?): Int? {
         key == "hbo max" || key == "max" || key == "max (hbo)" || key == "hbo" || key.contains("hbo max") || key.contains("hbo") -> R.drawable.logo_hbomax_dark
         key == "gain" || key == "gain tv" || GAIN_WORD_REGEX.containsMatchIn(key) -> R.drawable.logo_gain_dark
         key == "tod" || key == "tod tv" || key == "bein connect" || TOD_WORD_REGEX.containsMatchIn(key) || key.contains("bein") -> R.drawable.logo_tod_dark
+        key == "trt" || key == "trt1" || key == "trt 1" || key.startsWith("trt ") || TRT_WORD_REGEX.containsMatchIn(key) -> R.drawable.ic_platform_trt
+        key == "pixar" || key.contains("pixar") -> R.drawable.ic_platform_pixar
+        key == "warner_bros" || key.contains("warner") || WB_WORD_REGEX.containsMatchIn(key) -> R.drawable.ic_platform_warner_bros
+        key == "universal" || key.contains("universal") -> R.drawable.ic_platform_universal
         else -> null
     }
 }
@@ -131,7 +151,8 @@ data class PlatformLogoInfo(
 data class ResolvedPlatformLogo(
     val model: Any,
     val isSquareIcon: Boolean,
-    val isCompactLogo: Boolean = false
+    val isCompactLogo: Boolean = false,
+    val requiresLightTintOnDark: Boolean = false
 )
 
 private fun isLikelyWatchProviderSquareUrl(url: String): Boolean {
@@ -199,14 +220,16 @@ fun resolvePlatformLogo(
         return ResolvedPlatformLogo(
             model = resId,
             isSquareIcon = false,
-            isCompactLogo = isCompactPlatformLogoRes(resId)
+            isCompactLogo = isCompactPlatformLogoRes(resId),
+            requiresLightTintOnDark = requiresLightTintOnDarkSurface(resId)
         )
     }
     platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogoRes(it) }?.let { resId ->
         return ResolvedPlatformLogo(
             model = resId,
             isSquareIcon = false,
-            isCompactLogo = isCompactPlatformLogoRes(resId)
+            isCompactLogo = isCompactPlatformLogoRes(resId),
+            requiresLightTintOnDark = requiresLightTintOnDarkSurface(resId)
         )
     }
 
@@ -214,17 +237,28 @@ fun resolvePlatformLogo(
         return ResolvedPlatformLogo(
             model = url,
             isSquareIcon = isSquareIcon || isLikelyWatchProviderSquareUrl(url),
-            isCompactLogo = false
+            isCompactLogo = false,
+            requiresLightTintOnDark = false
         )
     }
 
     getPlatformTransparentLogo(providerName)?.let { model ->
-        val compact = (model as? Int)?.let { isCompactPlatformLogoRes(it) } ?: false
-        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int, isCompactLogo = compact)
+        val resId = model as? Int
+        return ResolvedPlatformLogo(
+            model = model,
+            isSquareIcon = resId == null,
+            isCompactLogo = isCompactPlatformLogoRes(resId),
+            requiresLightTintOnDark = requiresLightTintOnDarkSurface(resId)
+        )
     }
     platformIds?.firstNotNullOfOrNull { getPlatformTransparentLogo(it) }?.let { model ->
-        val compact = (model as? Int)?.let { isCompactPlatformLogoRes(it) } ?: false
-        return ResolvedPlatformLogo(model = model, isSquareIcon = model !is Int, isCompactLogo = compact)
+        val resId = model as? Int
+        return ResolvedPlatformLogo(
+            model = model,
+            isSquareIcon = resId == null,
+            isCompactLogo = isCompactPlatformLogoRes(resId),
+            requiresLightTintOnDark = requiresLightTintOnDarkSurface(resId)
+        )
     }
 
     return null
@@ -731,7 +765,10 @@ object DiscoveryCatalogs {
             brandColorHex = 0xFF00C48C,
             accentTextColorHex = 0xFF061B15,
             shortMark = "tabii",
-            tmdbNetworkId = 6502,
+            tmdbNetworkId = 6854,
+            tmdbNetworkIds = listOf(6854),
+            tmdbCompanyIds = listOf(295652),
+            tmdbOriginCountry = "TR",
             inatBoxCategoryName = "Tabii",
             fallbackSearchQueries = listOf(
                 "Gassal", "Mevlana Celaleddin-i Rumi", "Kudüs Fatihi Selahaddin Eyyubi",
@@ -785,9 +822,11 @@ object DiscoveryCatalogs {
             brandColorHex = 0xFFE30A17,
             accentTextColorHex = 0xFFFFFFFF,
             shortMark = "TRT",
-            tmdbNetworkId = 148,
-            tmdbNetworkIds = listOf(148, 6502, 2324, 1744, 3449),
-            tmdbCompanyIds = listOf(1757, 17697, 152509, 174880),
+            // Verified TMDB IDs: 869=TRT 1 (TR), 6854=tabii (TR), 937=TRT Çocuk (TR), 4232=TRT Belgesel (TR)
+            tmdbNetworkId = 869,
+            tmdbNetworkIds = listOf(869, 6854, 937, 4232),
+            // Verified TMDB companies: 85580=TRT, 157936=TRT BELGESEL, 178407=TRT 12 PUNTO, 295652=TRT Tabii, 320065=TRT Sinema
+            tmdbCompanyIds = listOf(85580, 157936, 178407, 295652, 320065),
             tmdbOriginCountry = "TR",
             inatBoxCategoryName = "Tabii",
             fallbackSearchQueries = listOf(
@@ -796,7 +835,8 @@ object DiscoveryCatalogs {
                 "Uyanış: Büyük Selçuklu", "Alparslan: Büyük Selçuklu", "Barbaroslar: Akdeniz'in Kılıcı",
                 "Seksenler", "Leyla ile Mecnun", "Yeşil Deniz", "Rafadan Tayfa",
                 "Mevlana Celaleddin-i Rumi", "Kesişme: İyi ki Varsın Eren", "Son Akşam Yemeği"
-            )
+            ),
+            logoResId = R.drawable.ic_platform_trt
         ),
         StreamingPlatform(
             id = "pixar",
@@ -806,7 +846,8 @@ object DiscoveryCatalogs {
             brandColorHex = 0xFF0B2E59,
             accentTextColorHex = 0xFFFFFFFF,
             shortMark = "PIXAR",
-            tmdbCompanyIds = listOf(3)
+            tmdbCompanyIds = listOf(3),
+            logoResId = R.drawable.ic_platform_pixar
         ),
         StreamingPlatform(
             id = "warner_bros",
@@ -816,7 +857,9 @@ object DiscoveryCatalogs {
             brandColorHex = 0xFF0047AB,
             accentTextColorHex = 0xFFFFD166,
             shortMark = "WB",
-            tmdbCompanyIds = listOf(174, 1957, 6194)
+            // Verified TMDB companies: 174=Warner Bros. Pictures, 1957=Warner Bros. Television
+            tmdbCompanyIds = listOf(174, 1957),
+            logoResId = R.drawable.ic_platform_warner_bros
         ),
         StreamingPlatform(
             id = "universal",
@@ -826,9 +869,107 @@ object DiscoveryCatalogs {
             brandColorHex = 0xFF0F2B5B,
             accentTextColorHex = 0xFFE2E8F0,
             shortMark = "UNIVERSAL",
-            tmdbCompanyIds = listOf(33)
+            tmdbCompanyIds = listOf(33),
+            logoResId = R.drawable.ic_platform_universal
         )
     )
+
+    data class PlatformTmdbQueryPlan(
+        val movieCompanyIds: List<Int>,
+        val movieWatchProviderId: Int?,
+        val tvNetworkIds: List<Int>,
+        val tvCompanyIds: List<Int>,
+        val tvWatchProviderId: Int?,
+        val originCountry: String?,
+        val watchRegion: String
+    ) {
+        val shouldQueryMovies: Boolean
+            get() = movieCompanyIds.isNotEmpty() || (movieWatchProviderId != null && movieWatchProviderId > 0)
+
+        val shouldQueryTv: Boolean
+            get() = tvNetworkIds.isNotEmpty() ||
+                tvCompanyIds.isNotEmpty() ||
+                (tvWatchProviderId != null && tvWatchProviderId > 0)
+    }
+
+    data class DiscoverFilterPlatformParams(
+        val watchProviderIds: List<Int>,
+        val networkIds: List<Int>,
+        val companyIds: List<Int>,
+        val originCountry: String?,
+        val hasAnyPlatformFilter: Boolean
+    )
+
+    /**
+     * Platform için güvenli TMDB /discover/movie ve /discover/tv filtre planı üretir.
+     * - `/discover/movie` uç noktası `with_networks` desteklemediğinden film sorgusunda yalnızca
+     *   `with_companies` ve/veya `with_watch_providers` kullanılır; ikisi de yoksa film sorgusu atlanır.
+     * - `tmdbOriginCountry` (ör. "TR") tanımlıysa hem film hem dizi sorgularında korunur.
+     */
+    fun buildPlatformTmdbQueryPlan(platform: StreamingPlatform): PlatformTmdbQueryPlan {
+        val networkIds = buildList {
+            platform.tmdbNetworkId?.takeIf { it > 0 }?.let { add(it) }
+            platform.tmdbNetworkIds.filter { it > 0 }.forEach { add(it) }
+        }.distinct()
+        val companyIds = platform.tmdbCompanyIds.filter { it > 0 }.distinct()
+        val watchProviderId = platform.tmdbWatchProviderId?.takeIf { it > 0 }
+        val originCountry = platform.tmdbOriginCountry?.trim()?.takeIf { it.isNotBlank() }
+        val watchRegion = platform.watchRegion.trim().ifBlank { "TR" }
+        return PlatformTmdbQueryPlan(
+            movieCompanyIds = companyIds,
+            movieWatchProviderId = watchProviderId,
+            tvNetworkIds = networkIds,
+            tvCompanyIds = companyIds,
+            tvWatchProviderId = watchProviderId,
+            originCountry = originCountry,
+            watchRegion = watchRegion
+        )
+    }
+
+    fun buildDiscoverFilterPlatformParams(
+        platforms: List<StreamingPlatform>,
+        isSeries: Boolean
+    ): DiscoverFilterPlatformParams {
+        if (platforms.isEmpty()) {
+            return DiscoverFilterPlatformParams(
+                watchProviderIds = emptyList(),
+                networkIds = emptyList(),
+                companyIds = emptyList(),
+                originCountry = null,
+                hasAnyPlatformFilter = false
+            )
+        }
+        val watchProviderIds = platforms.mapNotNull { it.tmdbWatchProviderId?.takeIf { id -> id > 0 } }.distinct()
+        val companyIds = platforms.flatMap { it.tmdbCompanyIds }.filter { it > 0 }.distinct()
+        val networkIds = if (isSeries) {
+            platforms.flatMap { p ->
+                buildList {
+                    p.tmdbNetworkId?.takeIf { it > 0 }?.let { add(it) }
+                    p.tmdbNetworkIds.filter { it > 0 }.forEach { add(it) }
+                }
+            }.distinct()
+        } else {
+            emptyList()
+        }
+        val originCountries = platforms.mapNotNull { it.tmdbOriginCountry?.trim()?.takeIf { c -> c.isNotBlank() } }.distinct()
+        val originCountry = if (originCountries.size == 1 && platforms.all { !it.tmdbOriginCountry.isNullOrBlank() }) {
+            originCountries.first()
+        } else {
+            null
+        }
+        val hasAnyFilter = if (isSeries) {
+            watchProviderIds.isNotEmpty() || networkIds.isNotEmpty() || companyIds.isNotEmpty()
+        } else {
+            watchProviderIds.isNotEmpty() || companyIds.isNotEmpty()
+        }
+        return DiscoverFilterPlatformParams(
+            watchProviderIds = watchProviderIds,
+            networkIds = networkIds,
+            companyIds = companyIds,
+            originCountry = originCountry,
+            hasAnyPlatformFilter = hasAnyFilter
+        )
+    }
 
     fun applyPlatformOrder(
         platforms: List<StreamingPlatform>,

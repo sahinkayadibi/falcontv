@@ -692,6 +692,110 @@ class AccountSyncTest {
         assertEquals("192.168.1.44", phone.lastHost)
         assertFalse(phone.isCurrentDevice)
     }
+
+    @Test
+    fun syncMerger_preservesNewerLocalThemeEvenWhenRemoteGeneralUpdatedAtIsNewer() {
+        val localCinema = com.example.falcontv.data.model.AppSettings(
+            themeMode = com.example.falcontv.data.model.AppThemeMode.CINEMA
+        )
+        val remoteDark = com.example.falcontv.data.model.AppSettings(
+            themeMode = com.example.falcontv.data.model.AppThemeMode.DARK
+        )
+
+        val local = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 5_000L,
+            appSettings = localCinema,
+            appSettingsUpdatedAt = 25_000L
+        )
+        val remote = SyncSnapshot(
+            deviceId = "dev_tv",
+            updatedAt = 50_000L, // Other data updated later on TV, but theme is older
+            appSettings = remoteDark,
+            appSettingsUpdatedAt = 10_000L
+        )
+
+        val merged = SyncMerger.merge(local = local, remote = remote, localDeviceId = "dev_phone")
+        assertEquals(com.example.falcontv.data.model.AppThemeMode.CINEMA, merged.appSettings?.themeMode)
+        assertEquals(25_000L, merged.appSettingsUpdatedAt)
+
+        // Fresh install (default DARK, appSettingsUpdatedAt == 0L) must never overwrite cloud CINEMA theme
+        val freshLocal = SyncSnapshot(
+            deviceId = "dev_new",
+            updatedAt = 0L,
+            appSettings = com.example.falcontv.data.model.AppSettings(),
+            appSettingsUpdatedAt = 0L
+        )
+        val cloudLegacy = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 12_000L,
+            appSettings = localCinema,
+            appSettingsUpdatedAt = 0L
+        )
+        val mergedFresh = SyncMerger.merge(local = freshLocal, remote = cloudLegacy, localDeviceId = "dev_new")
+        assertEquals(com.example.falcontv.data.model.AppThemeMode.CINEMA, mergedFresh.appSettings?.themeMode)
+    }
+
+    @Test
+    fun syncMerger_mergesLiveTvChannelDeletionsTombstonesAndLatestChannelOrder() {
+        val local = SyncSnapshot(
+            deviceId = "dev_tv",
+            updatedAt = 10_000L,
+            m3uExclusions = mapOf(
+                "m3u_1" to com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions(
+                    excludedChannelIds = setOf("ch_deleted_1"),
+                    excludedChannelDeletedAt = mapOf("ch_deleted_1" to 22_000L)
+                )
+            ),
+            hiddenDefaultLiveChannelKeys = setOf("tv_trt1"),
+            hiddenDefaultLiveChannelDeletedAt = mapOf("tv_trt1" to 22_000L),
+            liveTvChannelOrderMap = mapOf(
+                "spor" to listOf("ch_s3", "ch_s1", "ch_s2")
+            ),
+            liveTvChannelOrderUpdatedAt = 30_000L,
+            liveTvChannelOrderCategoryUpdatedAt = mapOf("spor" to 30_000L)
+        )
+
+        val remote = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 60_000L, // Newer general snapshot without local deletions
+            m3uExclusions = emptyMap(),
+            hiddenDefaultLiveChannelKeys = emptySet(),
+            liveTvChannelOrderMap = mapOf(
+                "spor" to listOf("ch_s1", "ch_s2", "ch_s3"),
+                "ulusal" to listOf("ch_u2", "ch_u1")
+            ),
+            liveTvChannelOrderUpdatedAt = 20_000L,
+            liveTvChannelOrderCategoryUpdatedAt = mapOf(
+                "spor" to 15_000L,
+                "ulusal" to 20_000L
+            )
+        )
+
+        val merged = SyncMerger.merge(local = local, remote = remote, localDeviceId = "dev_tv")
+
+        // Deleted M3U channel and hidden default channel must NOT come back on cloud merge
+        assertTrue(merged.m3uExclusions["m3u_1"]?.excludedChannelIds?.contains("ch_deleted_1") == true)
+        assertTrue("tv_trt1" in merged.hiddenDefaultLiveChannelKeys)
+
+        // Newer per-category order wins ("spor" from local t=30k, "ulusal" preserved from remote t=20k)
+        assertEquals(listOf("ch_s3", "ch_s1", "ch_s2"), merged.liveTvChannelOrderMap["spor"])
+        assertEquals(listOf("ch_u2", "ch_u1"), merged.liveTvChannelOrderMap["ulusal"])
+        assertEquals(30_000L, merged.liveTvChannelOrderUpdatedAt)
+
+        // Explicit restore with a newer timestamp clears the older deletion tombstone
+        val restoredRemote = merged.copy(
+            deviceId = "dev_phone",
+            m3uExclusions = emptyMap(),
+            m3uExclusionsRestoredAt = 40_000L,
+            hiddenDefaultLiveChannelKeys = emptySet(),
+            hiddenDefaultLiveChannelDeletedAt = emptyMap(),
+            hiddenDefaultLiveChannelRestoredAt = 40_000L
+        )
+        val afterRestore = SyncMerger.merge(local = merged, remote = restoredRemote, localDeviceId = "dev_tv")
+        assertTrue(afterRestore.m3uExclusions["m3u_1"]?.excludedChannelIds.orEmpty().isEmpty())
+        assertTrue(afterRestore.hiddenDefaultLiveChannelKeys.isEmpty())
+    }
 }
 
 

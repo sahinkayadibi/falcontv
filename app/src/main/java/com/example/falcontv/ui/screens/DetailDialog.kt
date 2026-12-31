@@ -969,6 +969,11 @@ fun ContentDetailScreen(
                                     isSquareIcon = detail.isPlatformLogoSquare
                                 )
                                 if (platformLogo != null) {
+                                    val logoColorFilter = if (platformLogo.requiresLightTintOnDark) {
+                                        androidx.compose.ui.graphics.ColorFilter.tint(Color.White)
+                                    } else {
+                                        null
+                                    }
                                     when {
                                         platformLogo.isCompactLogo -> {
                                             AsyncImage(
@@ -976,6 +981,7 @@ fun ContentDetailScreen(
                                                 contentDescription = detail.providerName.ifBlank { "Platform" },
                                                 contentScale = ContentScale.Fit,
                                                 alignment = Alignment.TopStart,
+                                                colorFilter = logoColorFilter,
                                                 modifier = Modifier
                                                     .align(Alignment.TopStart)
                                                     .padding(6.dp)
@@ -987,6 +993,7 @@ fun ContentDetailScreen(
                                                 model = platformLogo.model,
                                                 contentDescription = detail.providerName.ifBlank { "Platform" },
                                                 contentScale = ContentScale.Crop,
+                                                colorFilter = logoColorFilter,
                                                 modifier = Modifier
                                                     .align(Alignment.TopStart)
                                                     .padding(6.dp)
@@ -1000,6 +1007,7 @@ fun ContentDetailScreen(
                                                 contentDescription = detail.providerName.ifBlank { "Platform" },
                                                 contentScale = ContentScale.Fit,
                                                 alignment = Alignment.TopStart,
+                                                colorFilter = logoColorFilter,
                                                 modifier = Modifier
                                                     .align(Alignment.TopStart)
                                                     .padding(6.dp)
@@ -4146,12 +4154,18 @@ private fun DetailQualityAndRatingsRow(
         itemVerticalAlignment = Alignment.CenterVertically
     ) {
         if (platformLogo != null) {
+            val logoColorFilter = if (platformLogo.requiresLightTintOnDark) {
+                androidx.compose.ui.graphics.ColorFilter.tint(Color.White)
+            } else {
+                null
+            }
             when {
                 platformLogo.isCompactLogo -> {
                     AsyncImage(
                         model = platformLogo.model,
                         contentDescription = providerName.ifBlank { "Platform" },
                         contentScale = ContentScale.Fit,
+                        colorFilter = logoColorFilter,
                         modifier = Modifier.sizeIn(maxWidth = 32.dp, maxHeight = 22.dp)
                     )
                 }
@@ -4160,6 +4174,7 @@ private fun DetailQualityAndRatingsRow(
                         model = platformLogo.model,
                         contentDescription = providerName.ifBlank { "Platform" },
                         contentScale = ContentScale.Crop,
+                        colorFilter = logoColorFilter,
                         modifier = Modifier
                             .size(20.dp)
                             .clip(RoundedCornerShape(5.dp))
@@ -4170,6 +4185,7 @@ private fun DetailQualityAndRatingsRow(
                         model = platformLogo.model,
                         contentDescription = providerName.ifBlank { "Platform" },
                         contentScale = ContentScale.Fit,
+                        colorFilter = logoColorFilter,
                         modifier = Modifier.sizeIn(maxWidth = 56.dp, maxHeight = 20.dp)
                     )
                 }

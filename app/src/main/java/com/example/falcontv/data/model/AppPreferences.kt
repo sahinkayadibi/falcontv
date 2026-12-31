@@ -496,10 +496,83 @@ data class AppSettings(
         )
     }
 
-    private companion object {
-        fun <T> safeValueOrDefault(value: T?, default: T): T = value ?: default
+    fun isDifferentFromDefaults(): Boolean {
+        val defaults = AppSettings()
+        val norm = normalized()
+        return norm.copy(dismissedUpdateVersion = "", lastNotifiedUpdateVersion = "") !=
+            defaults.copy(dismissedUpdateVersion = "", lastNotifiedUpdateVersion = "")
+    }
 
-        fun sanitizeStringSet(raw: Set<String?>?): Set<String> =
+    companion object {
+        /**
+         * Alan alan (field-by-field) tolerant JSON ayrıştırma.
+         * Yeni eklenen tema/ayar alanları veya kısmi/eski JSON kayıtları nedeniyle
+         * kullanıcı temasının (ör. CINEMA, OCEAN, AURORA) DARK varsayılanına düşmesini engeller.
+         */
+        fun fromJsonLenient(json: String?): AppSettings? {
+            if (json.isNullOrBlank()) return null
+            val obj = try {
+                com.google.gson.JsonParser.parseString(json).takeIf { it.isJsonObject }?.asJsonObject
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            val d = AppSettings()
+
+            fun str(name: String): String? = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asString
+            } catch (_: Exception) {
+                null
+            }
+
+            fun bool(name: String, def: Boolean): Boolean = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asBoolean ?: def
+            } catch (_: Exception) {
+                def
+            }
+
+            fun nullableBool(name: String, def: Boolean?): Boolean? = try {
+                val el = obj.get(name)
+                if (el == null || el.isJsonNull) def else el.takeIf { it.isJsonPrimitive }?.asBoolean ?: def
+            } catch (_: Exception) {
+                def
+            }
+
+            fun <E : Enum<E>> enumOf(name: String, values: Array<E>, def: E): E {
+                val raw = str(name)?.trim() ?: return def
+                return values.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: def
+            }
+
+            fun stringSet(name: String): Set<String> = try {
+                val arr = obj.get(name)?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptySet()
+                buildSet {
+                    for (el in arr) {
+                        if (el != null && el.isJsonPrimitive) {
+                            val s = el.asString.trim()
+                            if (s.isNotBlank()) add(s)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                emptySet()
+            }
+
+            return AppSettings(
+                themeMode = enumOf("themeMode", AppThemeMode.values(), d.themeMode),
+                language = enumOf("language", AppLanguage.values(), d.language),
+                showSplashAnimation = bool("showSplashAnimation", d.showSplashAnimation),
+                playIntroSound = nullableBool("playIntroSound", d.playIntroSound),
+                orientationMode = enumOf("orientationMode", AppOrientationMode.values(), d.orientationMode),
+                autoCheckUpdates = bool("autoCheckUpdates", d.autoCheckUpdates),
+                updateFeedUrl = str("updateFeedUrl") ?: d.updateFeedUrl,
+                dismissedUpdateVersion = str("dismissedUpdateVersion") ?: d.dismissedUpdateVersion,
+                lastNotifiedUpdateVersion = str("lastNotifiedUpdateVersion") ?: d.lastNotifiedUpdateVersion,
+                hiddenHomeCategoryIds = stringSet("hiddenHomeCategoryIds")
+            ).normalized()
+        }
+
+        private fun <T> safeValueOrDefault(value: T?, default: T): T = value ?: default
+
+        private fun sanitizeStringSet(raw: Set<String?>?): Set<String> =
             raw?.filterNotNull()?.filter { it.isNotBlank() }?.toSet().orEmpty()
     }
 }

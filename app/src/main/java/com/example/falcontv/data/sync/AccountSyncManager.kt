@@ -492,9 +492,22 @@ class AccountSyncManager(
     }
 
     private fun snapshotHasAdditionalLocalItems(merged: SyncSnapshot, remote: SyncSnapshot): Boolean {
+        val appSettingsChanged = merged.appSettings != null &&
+            (merged.appSettings.normalized() != remote.appSettings?.normalized() ||
+                merged.appSettingsUpdatedAt > remote.appSettingsUpdatedAt)
         val playbackChanged = merged.playbackSettings != null &&
             (merged.playbackSettings.normalized() != remote.playbackSettings?.normalized() ||
                 merged.playbackSettingsUpdatedAt > remote.playbackSettingsUpdatedAt)
+        val m3uExclusionsChanged = merged.m3uExclusions != remote.m3uExclusions ||
+            merged.m3uExclusionsRestoredAt > remote.m3uExclusionsRestoredAt
+        val hiddenDefaultChannelsChanged =
+            merged.hiddenDefaultLiveChannelKeys != remote.hiddenDefaultLiveChannelKeys ||
+                merged.hiddenDefaultLiveChannelDeletedAt != remote.hiddenDefaultLiveChannelDeletedAt ||
+                merged.hiddenDefaultLiveChannelRestoredAt > remote.hiddenDefaultLiveChannelRestoredAt
+        val liveTvOrderChanged = merged.liveTvChannelOrderMap != remote.liveTvChannelOrderMap ||
+            merged.liveTvChannelOrderUpdatedAt > remote.liveTvChannelOrderUpdatedAt ||
+            merged.liveTvCategoryOrder != remote.liveTvCategoryOrder ||
+            merged.liveTvCategoryOrderUpdatedAt > remote.liveTvCategoryOrderUpdatedAt
         val omdbApiKeyChanged = merged.omdbApiKey.orEmpty().trim() != remote.omdbApiKey.orEmpty().trim() ||
             merged.omdbApiKeyUpdatedAt > remote.omdbApiKeyUpdatedAt
         val devicesChanged = merged.pairedDevices.size != remote.pairedDevices.size ||
@@ -505,7 +518,11 @@ class AccountSyncManager(
             merged.userM3uPlaylists.size > remote.userM3uPlaylists.size ||
             merged.savedRepositories.size > remote.savedRepositories.size ||
             merged.customSiteProviders.size > remote.customSiteProviders.size ||
+            appSettingsChanged ||
             playbackChanged ||
+            m3uExclusionsChanged ||
+            hiddenDefaultChannelsChanged ||
+            liveTvOrderChanged ||
             omdbApiKeyChanged ||
             devicesChanged
     }

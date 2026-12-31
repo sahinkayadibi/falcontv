@@ -6359,40 +6359,93 @@ fun VideoPlayerScreen(
                         .fillMaxSize()
                         .scale(kbScale)
                 )
-                // Vignette & Alt gradyan (sol alttaki yazıların okunaklı kalması için)
+                // Vignette & genişletilmiş sol-alt karartma gradyanı (yükseltilmiş logo ve uzun özetin okunaklı kalması için)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.30f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.85f)
+                                colorStops = arrayOf(
+                                    0.0f to Color.Black.copy(alpha = 0.28f),
+                                    0.24f to Color.Black.copy(alpha = 0.12f),
+                                    0.44f to Color.Black.copy(alpha = 0.56f),
+                                    0.70f to Color.Black.copy(alpha = 0.84f),
+                                    1.0f to Color.Black.copy(alpha = 0.94f)
+                                )
+                            )
+                        )
+                        .background(
+                            Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Black.copy(alpha = 0.62f),
+                                    0.55f to Color.Black.copy(alpha = 0.28f),
+                                    1.0f to Color.Transparent
                                 )
                             )
                         )
                 )
-                
-                // Information
+
+                val posterLogoUrl = pausedContentInfo.logoUrl.takeIf { it.isNotBlank() }
+                    ?: contentLogoUrl?.takeIf { it.isNotBlank() }
+                    ?: ""
+                val metaLine = listOf(
+                    pausedContentInfo.year.trim(),
+                    pausedContentInfo.rating.trim(),
+                    pausedContentInfo.genresLabel.trim()
+                ).filter { it.isNotBlank() }.joinToString(" • ")
+
+                // Information (TV & telefon için ekranın ortasına daha yakın konumlandırılmış logo ve geniş özet bloğu)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(32.dp)
+                        .navigationBarsPadding()
+                        .fillMaxWidth(if (isTv) 0.72f else 0.92f)
+                        .padding(
+                            start = if (isTv) 52.dp else 24.dp,
+                            end = if (isTv) 40.dp else 24.dp,
+                            bottom = if (isTv) 108.dp else 76.dp
+                        )
                 ) {
-                    if (pausedContentInfo.logoUrl.isNotBlank()) {
+                    if (posterLogoUrl.isNotBlank()) {
                         AsyncImage(
-                            model = pausedContentInfo.logoUrl,
-                            contentDescription = null,
-                            modifier = Modifier.widthIn(max = 240.dp).heightIn(max = 100.dp)
+                            model = posterLogoUrl,
+                            contentDescription = pausedContentInfo.title,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .widthIn(max = if (isTv) 320.dp else 240.dp)
+                                .heightIn(max = if (isTv) 112.dp else 88.dp)
                         )
                     } else {
-                        Text(pausedContentInfo.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = pausedContentInfo.title,
+                            color = Color.White,
+                            fontSize = if (isTv) 32.sp else 26.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("${pausedContentInfo.year} • ${pausedContentInfo.rating} • ${pausedContentInfo.genresLabel}", color = Color.White.copy(alpha=0.7f), fontSize = 16.sp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(pausedContentInfo.description, color = Color.White.copy(alpha=0.8f), fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 600.dp))
+                    if (metaLine.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = metaLine,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = if (isTv) 16.sp else 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (pausedContentInfo.description.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = pausedContentInfo.description,
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontSize = if (isTv) 15.sp else 14.sp,
+                            lineHeight = if (isTv) 22.sp else 20.sp,
+                            maxLines = if (isTv) 7 else 6,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             } else if (ambientStage == PauseAmbientStage.LOGO && !ambientLogoUrl.isNullOrBlank() && !ambientLogoLoadFailed) {
                 val ambientTransition = rememberInfiniteTransition(label = "ambientLogoBreathing")

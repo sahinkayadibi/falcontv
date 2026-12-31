@@ -555,6 +555,11 @@ fun TvCinematicHeroArea(
                             }
 
                             if (platformLogo != null) {
+                                val logoColorFilter = if (platformLogo.requiresLightTintOnDark) {
+                                    androidx.compose.ui.graphics.ColorFilter.tint(Color.White)
+                                } else {
+                                    null
+                                }
                                 when {
                                     platformLogo.isCompactLogo -> {
                                         AsyncImage(
@@ -562,6 +567,7 @@ fun TvCinematicHeroArea(
                                             contentDescription = item.providerName.ifBlank { "Platform" },
                                             contentScale = ContentScale.Fit,
                                             alignment = Alignment.CenterStart,
+                                            colorFilter = logoColorFilter,
                                             modifier = Modifier
                                                 .padding(bottom = 6.dp)
                                                 .sizeIn(maxWidth = 36.dp, maxHeight = 22.dp)
@@ -572,6 +578,7 @@ fun TvCinematicHeroArea(
                                             model = platformLogo.model,
                                             contentDescription = item.providerName.ifBlank { "Platform" },
                                             contentScale = ContentScale.Crop,
+                                            colorFilter = logoColorFilter,
                                             modifier = Modifier
                                                 .padding(bottom = 6.dp)
                                                 .size(24.dp)
@@ -584,6 +591,7 @@ fun TvCinematicHeroArea(
                                             contentDescription = item.providerName.ifBlank { "Platform" },
                                             contentScale = ContentScale.Fit,
                                             alignment = Alignment.CenterStart,
+                                            colorFilter = logoColorFilter,
                                             modifier = Modifier
                                                 .padding(bottom = 6.dp)
                                                 .height(22.dp)

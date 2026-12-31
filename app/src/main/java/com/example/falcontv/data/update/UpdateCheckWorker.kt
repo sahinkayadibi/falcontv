@@ -48,7 +48,8 @@ class UpdateCheckWorker(
                         )
                         if (posted) {
                             repository.saveAppSettings(
-                                settings.copy(lastNotifiedUpdateVersion = info.versionName)
+                                settings.copy(lastNotifiedUpdateVersion = info.versionName),
+                                updateTimestamp = false
                             )
                         }
                     }

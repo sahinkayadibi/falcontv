@@ -56,6 +56,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -85,6 +86,7 @@ import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.getPlatformTransparentLogoRes
+import com.example.falcontv.data.model.requiresLightTintOnDarkSurface
 import com.example.falcontv.ui.theme.GlassChip
 import com.example.falcontv.ui.theme.GlassTheme
 import com.example.falcontv.ui.viewmodel.CatalogUiState
@@ -590,8 +592,10 @@ private fun CircularPlatformLogoItem(
     modifier: Modifier = Modifier
 ) {
     val label = remember(platform.id, platform.name) { resolvePlatformShortLabel(platform) }
-    val transparentLogoRes = remember(platform.id, platform.name) {
-        getPlatformTransparentLogoRes(platform.id) ?: getPlatformTransparentLogoRes(platform.name)
+    val localLogoRes = remember(platform.id, platform.name, platform.logoResId) {
+        getPlatformTransparentLogoRes(platform.id)
+            ?: getPlatformTransparentLogoRes(platform.name)
+            ?: platform.localLogoRes
     }
     var remoteLogoLoaded by remember(platform.logoUrl) { mutableStateOf(false) }
     var remoteLogoFailed by remember(platform.logoUrl) { mutableStateOf(false) }
@@ -671,7 +675,12 @@ private fun CircularPlatformLogoItem(
                     )
                     .border(width = borderWidth, brush = borderBrush, shape = CircleShape)
             ) {
-                if (transparentLogoRes != null) {
+                if (localLogoRes != null) {
+                    val logoTintColorFilter = if (requiresLightTintOnDarkSurface(localLogoRes)) {
+                        ColorFilter.tint(GlassTheme.TextPrimary)
+                    } else {
+                        null
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -686,9 +695,10 @@ private fun CircularPlatformLogoItem(
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            painter = painterResource(id = transparentLogoRes),
+                            painter = painterResource(id = localLogoRes),
                             contentDescription = platform.name,
                             contentScale = ContentScale.Fit,
+                            colorFilter = logoTintColorFilter,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(10.dp)

@@ -196,56 +196,30 @@ class TmdbClient(private val apiKey: String) {
         val effectiveCertLte = certificationLte?.takeIf { it.isNotBlank() }
             ?: if (kidsActive) KidsContentFilter.TMDB_KIDS_MAX_CERTIFICATION else null
 
-        fun buildDiscoverMovieUrl(includeCert: Boolean): String = buildString {
-            append("$baseUrl/discover/movie?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page&include_adult=false")
-            if (validGenres.isNotEmpty()) {
-                val sep = if (effectiveRequireAll) "," else "|"
-                append("&with_genres=${validGenres.joinToString(sep)}")
-            }
-            if (validWithoutGenres.isNotEmpty()) {
-                append("&without_genres=${validWithoutGenres.joinToString(",")}")
-            }
-            if (includeCert && !effectiveCertCountry.isNullOrBlank() && !effectiveCertLte.isNullOrBlank()) {
-                append("&certification_country=${encodeQuery(effectiveCertCountry)}")
-                append("&certification.lte=${encodeQuery(effectiveCertLte)}")
-            }
-            if (validProviders.isNotEmpty()) {
-                append("&with_watch_providers=${validProviders.joinToString("|")}")
-            }
-            if (validCompanies.isNotEmpty()) {
-                append("&with_companies=${validCompanies.joinToString("|")}")
-            }
-            if (!watchRegion.isNullOrBlank()) {
-                append("&watch_region=${encodeQuery(watchRegion)}")
-            }
-            if (!withWatchMonetizationTypes.isNullOrBlank()) {
-                append("&with_watch_monetization_types=${encodeQuery(withWatchMonetizationTypes)}")
-            }
-            if (!withOriginCountry.isNullOrBlank()) {
-                append("&with_origin_country=${encodeQuery(withOriginCountry)}")
-            }
-            if (!withOriginalLanguage.isNullOrBlank()) {
-                append("&with_original_language=${encodeQuery(withOriginalLanguage)}")
-            }
-            if (!withoutOriginalLanguage.isNullOrBlank()) {
-                append("&without_original_language=${encodeQuery(withoutOriginalLanguage)}")
-            }
-            if (!primaryReleaseDateGte.isNullOrBlank()) {
-                append("&primary_release_date.gte=${encodeQuery(primaryReleaseDateGte)}")
-            }
-            if (!primaryReleaseDateLte.isNullOrBlank()) {
-                append("&primary_release_date.lte=${encodeQuery(primaryReleaseDateLte)}")
-            }
-            if (validCast.isNotEmpty()) {
-                append("&with_cast=${validCast.joinToString("|")}")
-            }
-            if (voteCountGte != null && voteCountGte > 0) {
-                append("&vote_count.gte=$voteCountGte")
-            }
-            if (voteAverageGte != null && voteAverageGte > 0.0) {
-                append("&vote_average.gte=$voteAverageGte")
-            }
-        }
+        fun buildDiscoverMovieUrl(includeCert: Boolean): String = buildDiscoverMovieQueryUrl(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            language = defaultLanguage,
+            sortBy = sortBy,
+            page = page,
+            validGenres = validGenres,
+            requireAllGenres = effectiveRequireAll,
+            validWithoutGenres = validWithoutGenres,
+            certificationCountry = if (includeCert) effectiveCertCountry else null,
+            certificationLte = if (includeCert) effectiveCertLte else null,
+            validProviders = validProviders,
+            validCompanies = validCompanies,
+            watchRegion = watchRegion,
+            withWatchMonetizationTypes = withWatchMonetizationTypes,
+            withOriginCountry = withOriginCountry,
+            withOriginalLanguage = withOriginalLanguage,
+            withoutOriginalLanguage = withoutOriginalLanguage,
+            primaryReleaseDateGte = primaryReleaseDateGte,
+            primaryReleaseDateLte = primaryReleaseDateLte,
+            validCast = validCast,
+            voteCountGte = voteCountGte,
+            voteAverageGte = voteAverageGte
+        )
 
         val primaryRes = fetchData<TmdbResponse<TmdbMovie>>(buildDiscoverMovieUrl(includeCert = true))
         val effectiveRes = if (kidsActive && primaryRes.getOrNull()?.results.isNullOrEmpty() && !effectiveCertLte.isNullOrBlank()) {
@@ -313,52 +287,28 @@ class TmdbClient(private val apiKey: String) {
             networkIds.filter { it > 0 }.forEach { add(it) }
         }.distinct()
         val validCompanies = companyIds.filter { it > 0 }.distinct()
-        val url = buildString {
-            append("$baseUrl/discover/tv?api_key=$apiKey&language=$defaultLanguage&sort_by=$sortBy&page=$page&include_adult=false")
-            if (validGenres.isNotEmpty()) {
-                val sep = if (effectiveRequireAll) "," else "|"
-                append("&with_genres=${validGenres.joinToString(sep)}")
-            }
-            if (validWithoutGenres.isNotEmpty()) {
-                append("&without_genres=${validWithoutGenres.joinToString(",")}")
-            }
-            if (validProviders.isNotEmpty()) {
-                append("&with_watch_providers=${validProviders.joinToString("|")}")
-            }
-            if (validCompanies.isNotEmpty()) {
-                append("&with_companies=${validCompanies.joinToString("|")}")
-            }
-            if (!watchRegion.isNullOrBlank()) {
-                append("&watch_region=${encodeQuery(watchRegion)}")
-            }
-            if (!withWatchMonetizationTypes.isNullOrBlank()) {
-                append("&with_watch_monetization_types=${encodeQuery(withWatchMonetizationTypes)}")
-            }
-            if (!withOriginCountry.isNullOrBlank()) {
-                append("&with_origin_country=${encodeQuery(withOriginCountry)}")
-            }
-            if (validNetworks.isNotEmpty()) {
-                append("&with_networks=${validNetworks.joinToString("|")}")
-            }
-            if (!withOriginalLanguage.isNullOrBlank()) {
-                append("&with_original_language=${encodeQuery(withOriginalLanguage)}")
-            }
-            if (!withoutOriginalLanguage.isNullOrBlank()) {
-                append("&without_original_language=${encodeQuery(withoutOriginalLanguage)}")
-            }
-            if (!firstAirDateGte.isNullOrBlank()) {
-                append("&first_air_date.gte=${encodeQuery(firstAirDateGte)}")
-            }
-            if (!firstAirDateLte.isNullOrBlank()) {
-                append("&first_air_date.lte=${encodeQuery(firstAirDateLte)}")
-            }
-            if (voteCountGte != null && voteCountGte > 0) {
-                append("&vote_count.gte=$voteCountGte")
-            }
-            if (voteAverageGte != null && voteAverageGte > 0.0) {
-                append("&vote_average.gte=$voteAverageGte")
-            }
-        }
+        val url = buildDiscoverTvQueryUrl(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            language = defaultLanguage,
+            sortBy = sortBy,
+            page = page,
+            validGenres = validGenres,
+            requireAllGenres = effectiveRequireAll,
+            validWithoutGenres = validWithoutGenres,
+            validProviders = validProviders,
+            validCompanies = validCompanies,
+            watchRegion = watchRegion,
+            withWatchMonetizationTypes = withWatchMonetizationTypes,
+            withOriginCountry = withOriginCountry,
+            validNetworks = validNetworks,
+            withOriginalLanguage = withOriginalLanguage,
+            withoutOriginalLanguage = withoutOriginalLanguage,
+            firstAirDateGte = firstAirDateGte,
+            firstAirDateLte = firstAirDateLte,
+            voteCountGte = voteCountGte,
+            voteAverageGte = voteAverageGte
+        )
         fetchData<TmdbResponse<TmdbTvShow>>(url).map { resp ->
             if (!kidsActive) resp
             else {
@@ -602,6 +552,153 @@ class TmdbClient(private val apiKey: String) {
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    internal companion object {
+        private fun encodeQueryParam(value: String): String =
+            URLEncoder.encode(value.trim(), "UTF-8")
+
+        fun buildDiscoverMovieQueryUrl(
+            baseUrl: String = "https://api.themoviedb.org/3",
+            apiKey: String = "test",
+            language: String = "tr-TR",
+            sortBy: String = "popularity.desc",
+            page: Int = 1,
+            validGenres: List<Int> = emptyList(),
+            requireAllGenres: Boolean = false,
+            validWithoutGenres: List<Int> = emptyList(),
+            certificationCountry: String? = null,
+            certificationLte: String? = null,
+            validProviders: List<Int> = emptyList(),
+            validCompanies: List<Int> = emptyList(),
+            watchRegion: String? = null,
+            withWatchMonetizationTypes: String? = null,
+            withOriginCountry: String? = null,
+            withOriginalLanguage: String? = null,
+            withoutOriginalLanguage: String? = null,
+            primaryReleaseDateGte: String? = null,
+            primaryReleaseDateLte: String? = null,
+            validCast: List<Int> = emptyList(),
+            voteCountGte: Int? = null,
+            voteAverageGte: Double? = null
+        ): String = buildString {
+            append("$baseUrl/discover/movie?api_key=$apiKey&language=$language&sort_by=$sortBy&page=$page&include_adult=false")
+            if (validGenres.isNotEmpty()) {
+                val sep = if (requireAllGenres) "," else "|"
+                append("&with_genres=${validGenres.joinToString(sep)}")
+            }
+            if (validWithoutGenres.isNotEmpty()) {
+                append("&without_genres=${validWithoutGenres.joinToString(",")}")
+            }
+            if (!certificationCountry.isNullOrBlank() && !certificationLte.isNullOrBlank()) {
+                append("&certification_country=${encodeQueryParam(certificationCountry)}")
+                append("&certification.lte=${encodeQueryParam(certificationLte)}")
+            }
+            if (validProviders.isNotEmpty()) {
+                append("&with_watch_providers=${validProviders.joinToString("|")}")
+            }
+            if (validCompanies.isNotEmpty()) {
+                append("&with_companies=${validCompanies.joinToString("|")}")
+            }
+            if (!watchRegion.isNullOrBlank()) {
+                append("&watch_region=${encodeQueryParam(watchRegion)}")
+            }
+            if (!withWatchMonetizationTypes.isNullOrBlank()) {
+                append("&with_watch_monetization_types=${encodeQueryParam(withWatchMonetizationTypes)}")
+            }
+            if (!withOriginCountry.isNullOrBlank()) {
+                append("&with_origin_country=${encodeQueryParam(withOriginCountry)}")
+            }
+            if (!withOriginalLanguage.isNullOrBlank()) {
+                append("&with_original_language=${encodeQueryParam(withOriginalLanguage)}")
+            }
+            if (!withoutOriginalLanguage.isNullOrBlank()) {
+                append("&without_original_language=${encodeQueryParam(withoutOriginalLanguage)}")
+            }
+            if (!primaryReleaseDateGte.isNullOrBlank()) {
+                append("&primary_release_date.gte=${encodeQueryParam(primaryReleaseDateGte)}")
+            }
+            if (!primaryReleaseDateLte.isNullOrBlank()) {
+                append("&primary_release_date.lte=${encodeQueryParam(primaryReleaseDateLte)}")
+            }
+            if (validCast.isNotEmpty()) {
+                append("&with_cast=${validCast.joinToString("|")}")
+            }
+            if (voteCountGte != null && voteCountGte > 0) {
+                append("&vote_count.gte=$voteCountGte")
+            }
+            if (voteAverageGte != null && voteAverageGte > 0.0) {
+                append("&vote_average.gte=$voteAverageGte")
+            }
+        }
+
+        fun buildDiscoverTvQueryUrl(
+            baseUrl: String = "https://api.themoviedb.org/3",
+            apiKey: String = "test",
+            language: String = "tr-TR",
+            sortBy: String = "popularity.desc",
+            page: Int = 1,
+            validGenres: List<Int> = emptyList(),
+            requireAllGenres: Boolean = false,
+            validWithoutGenres: List<Int> = emptyList(),
+            validProviders: List<Int> = emptyList(),
+            validCompanies: List<Int> = emptyList(),
+            watchRegion: String? = null,
+            withWatchMonetizationTypes: String? = null,
+            withOriginCountry: String? = null,
+            validNetworks: List<Int> = emptyList(),
+            withOriginalLanguage: String? = null,
+            withoutOriginalLanguage: String? = null,
+            firstAirDateGte: String? = null,
+            firstAirDateLte: String? = null,
+            voteCountGte: Int? = null,
+            voteAverageGte: Double? = null
+        ): String = buildString {
+            append("$baseUrl/discover/tv?api_key=$apiKey&language=$language&sort_by=$sortBy&page=$page&include_adult=false")
+            if (validGenres.isNotEmpty()) {
+                val sep = if (requireAllGenres) "," else "|"
+                append("&with_genres=${validGenres.joinToString(sep)}")
+            }
+            if (validWithoutGenres.isNotEmpty()) {
+                append("&without_genres=${validWithoutGenres.joinToString(",")}")
+            }
+            if (validProviders.isNotEmpty()) {
+                append("&with_watch_providers=${validProviders.joinToString("|")}")
+            }
+            if (validCompanies.isNotEmpty()) {
+                append("&with_companies=${validCompanies.joinToString("|")}")
+            }
+            if (!watchRegion.isNullOrBlank()) {
+                append("&watch_region=${encodeQueryParam(watchRegion)}")
+            }
+            if (!withWatchMonetizationTypes.isNullOrBlank()) {
+                append("&with_watch_monetization_types=${encodeQueryParam(withWatchMonetizationTypes)}")
+            }
+            if (!withOriginCountry.isNullOrBlank()) {
+                append("&with_origin_country=${encodeQueryParam(withOriginCountry)}")
+            }
+            if (validNetworks.isNotEmpty()) {
+                append("&with_networks=${validNetworks.joinToString("|")}")
+            }
+            if (!withOriginalLanguage.isNullOrBlank()) {
+                append("&with_original_language=${encodeQueryParam(withOriginalLanguage)}")
+            }
+            if (!withoutOriginalLanguage.isNullOrBlank()) {
+                append("&without_original_language=${encodeQueryParam(withoutOriginalLanguage)}")
+            }
+            if (!firstAirDateGte.isNullOrBlank()) {
+                append("&first_air_date.gte=${encodeQueryParam(firstAirDateGte)}")
+            }
+            if (!firstAirDateLte.isNullOrBlank()) {
+                append("&first_air_date.lte=${encodeQueryParam(firstAirDateLte)}")
+            }
+            if (voteCountGte != null && voteCountGte > 0) {
+                append("&vote_count.gte=$voteCountGte")
+            }
+            if (voteAverageGte != null && voteAverageGte > 0.0) {
+                append("&vote_average.gte=$voteAverageGte")
+            }
         }
     }
 }

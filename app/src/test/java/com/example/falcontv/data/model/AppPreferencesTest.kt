@@ -95,4 +95,91 @@ class AppPreferencesTest {
         assertEquals("Landscape", en.orientationLandscape)
         assertEquals("Automatic", en.orientationAuto)
     }
+
+    @Test
+    fun appSettings_allThemesNormalizeAndParseLenientlyWithoutRevertingToDark() {
+        for (mode in AppThemeMode.entries) {
+            val settings = AppSettings(themeMode = mode)
+            assertEquals(mode, settings.normalized().themeMode)
+            val json = gson.toJson(settings)
+            val parsed = AppSettings.fromJsonLenient(json)
+            assertEquals(mode, parsed?.themeMode)
+        }
+        assertTrue(AppSettings(themeMode = AppThemeMode.CINEMA).isDifferentFromDefaults())
+        assertFalse(AppSettings().isDifferentFromDefaults())
+    }
+
+    @Test
+    fun platformCatalog_trtAndStudiosHaveLocalLogosAndSafeTmdbQueries() {
+        val byId = DiscoveryCatalogs.DEFAULT_PLATFORMS.associateBy { it.id }
+
+        val trt = byId.getValue("trt")
+        val pixar = byId.getValue("pixar")
+        val warner = byId.getValue("warner_bros")
+        val universal = byId.getValue("universal")
+
+        // Local drawable logos wired for all 4 platforms
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_trt, trt.localLogoRes)
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_trt, getPlatformTransparentLogoRes("trt"))
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_pixar, pixar.localLogoRes)
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_pixar, getPlatformTransparentLogoRes("pixar"))
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_warner_bros, warner.localLogoRes)
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_warner_bros, getPlatformTransparentLogoRes("warner_bros"))
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_universal, universal.localLogoRes)
+        assertEquals(com.example.falcontv.R.drawable.ic_platform_universal, getPlatformTransparentLogoRes("universal"))
+
+        // TRT TMDB query plan: verified TR company & network IDs, never bogus foreign IDs, never with_networks on /discover/movie
+        val trtPlan = DiscoveryCatalogs.buildPlatformTmdbQueryPlan(trt)
+        assertTrue(trtPlan.shouldQueryMovies)
+        assertTrue(trtPlan.shouldQueryTv)
+        assertEquals("TR", trtPlan.originCountry)
+        assertTrue(85580 in trtPlan.movieCompanyIds)
+        assertFalse(1757 in trtPlan.movieCompanyIds)
+        assertTrue(869 in trtPlan.tvNetworkIds)
+        assertTrue(6854 in trtPlan.tvNetworkIds)
+        assertFalse(148 in trtPlan.tvNetworkIds)
+
+        val trtMovieUrl = com.example.falcontv.data.tmdb.TmdbClient.buildDiscoverMovieQueryUrl(
+            validCompanies = trtPlan.movieCompanyIds,
+            withOriginCountry = trtPlan.originCountry
+        )
+        assertTrue(trtMovieUrl.contains("/discover/movie"))
+        assertTrue(trtMovieUrl.contains("with_companies=85580"))
+        assertTrue(trtMovieUrl.contains("with_origin_country=TR"))
+        assertFalse(trtMovieUrl.contains("with_networks"))
+
+        val trtTvUrl = com.example.falcontv.data.tmdb.TmdbClient.buildDiscoverTvQueryUrl(
+            validNetworks = trtPlan.tvNetworkIds,
+            withOriginCountry = trtPlan.originCountry
+        )
+        assertTrue(trtTvUrl.contains("/discover/tv"))
+        assertTrue(trtTvUrl.contains("with_networks=869|6854|937|4232"))
+        assertTrue(trtTvUrl.contains("with_origin_country=TR"))
+
+        // A network-only platform must NEVER fall back to an unfiltered /discover/movie query
+        val networkOnlyPlatform = StreamingPlatform(
+            id = "network_only_test",
+            name = "Network Only",
+            category = "Yerli",
+            logoUrl = "",
+            brandColorHex = 0xFF000000,
+            shortMark = "NET",
+            tmdbNetworkId = 869,
+            tmdbOriginCountry = "TR"
+        )
+        val networkOnlyPlan = DiscoveryCatalogs.buildPlatformTmdbQueryPlan(networkOnlyPlatform)
+        assertFalse(networkOnlyPlan.shouldQueryMovies)
+        assertTrue(networkOnlyPlan.shouldQueryTv)
+        assertFalse(
+            DiscoveryCatalogs.buildDiscoverFilterPlatformParams(
+                platforms = listOf(networkOnlyPlatform),
+                isSeries = false
+            ).hasAnyPlatformFilter
+        )
+
+        // PIXAR, Warner Bros., Universal company filters valid for both movie and TV endpoints
+        assertEquals(listOf(3), DiscoveryCatalogs.buildPlatformTmdbQueryPlan(pixar).movieCompanyIds)
+        assertEquals(listOf(174, 1957), DiscoveryCatalogs.buildPlatformTmdbQueryPlan(warner).movieCompanyIds)
+        assertEquals(listOf(33), DiscoveryCatalogs.buildPlatformTmdbQueryPlan(universal).movieCompanyIds)
+    }
 }
