@@ -1534,12 +1534,15 @@ fun ContentDetailScreen(
                 }
                 
                 item(key = "section_tab_bar") {
-                    Column(modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp).focusGroup()) {
+                    Column(modifier = Modifier.fillMaxWidth().focusGroup()) {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(24.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp)
                         ) {
                             itemsIndexed(sectionTabs) { index, tab ->
                                 val isSelected = activeTab == tab
+                                val tabShape = RoundedCornerShape(6.dp)
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
@@ -1580,9 +1583,13 @@ fun ContentDetailScreen(
                                                 Modifier
                                             }
                                         )
-                                        .tvFocusHighlight(shape = RoundedCornerShape(4.dp), scaleOnFocus = 1.05f)
+                                        .tvFocusHighlight(
+                                            shape = tabShape,
+                                            scaleFactor = 1.02f,
+                                            isTv = isTv
+                                        )
                                         .clickable { activeTab = tab }
-                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .padding(vertical = 8.dp, horizontal = 8.dp)
                                 ) {
                                     Text(
                                         text = tab.uppercase(),
@@ -1599,7 +1606,11 @@ fun ContentDetailScreen(
                                 }
                             }
                         }
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.1f), thickness = 1.dp)
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            thickness = 1.dp,
+                            modifier = Modifier.padding(horizontal = 32.dp)
+                        )
                     }
                 }
             } else {
@@ -2180,18 +2191,20 @@ fun ContentDetailScreen(
             // 4. NUVIO-ONE STYLE INTERACTIVE SECTION TAB BAR
             item(key = "section_tab_bar") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
-                        .padding(vertical = 12.dp)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
                         .focusGroup()
                 ) {
                     itemsIndexed(sectionTabs) { index, tab ->
                         val isSelected = activeTab == tab
                         val isFirst = index == 0
                         val isLast = index == sectionTabs.lastIndex
+                        val pillShape = RoundedCornerShape(20.dp)
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = pillShape,
                             color = if (isSelected) themeAccentColor else ambientButtonColor,
                             border = if (isSelected) null else BorderStroke(1.dp, ambientBorderColor),
                             modifier = Modifier
@@ -2203,7 +2216,7 @@ fun ContentDetailScreen(
                                     if (isFirst) left = FocusRequester.Cancel
                                     if (isLast) right = FocusRequester.Cancel
                                 }
-                                .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.02f)
+                                .tvFocusHighlight(shape = pillShape, scaleFactor = 1.02f, isTv = isTv)
                                 .clickable { activeTab = tab }
                         ) {
                             Text(
@@ -2222,9 +2235,11 @@ fun ContentDetailScreen(
             // 5. BÖLÜMLER SEKSİYONU (SADECE DİZİLER İÇİN)
             if (isSeries && activeTab == "Bölümler") {
                 item(key = "episodes_header_section") {
-                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2240,20 +2255,24 @@ fun ContentDetailScreen(
                                 color = Color.Gray
                             )
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         if (episodesBySeason.isNotEmpty()) {
                             val seasonList = episodesBySeason.keys.toList()
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(vertical = 2.dp),
-                                modifier = Modifier.focusGroup()
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusGroup()
                             ) {
                                 itemsIndexed(seasonList) { index, season ->
                                     val isSelected = season == selectedSeason
                                     val isFirst = index == 0
                                     val isLast = index == seasonList.lastIndex
                                     val attachSeasonRequester = isSelected || (selectedSeason !in seasonList && isFirst)
+                                    val seasonShape = RoundedCornerShape(14.dp)
+                                    var isSeasonFocused by remember { mutableStateOf(false) }
                                     Surface(
                                         modifier = Modifier
                                             .then(
@@ -2294,14 +2313,34 @@ fun ContentDetailScreen(
                                                 if (isFirst) left = FocusRequester.Cancel
                                                 if (isLast) right = FocusRequester.Cancel
                                             }
-                                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleOnFocus = 1.04f)
+                                            .then(
+                                                if (isTv) {
+                                                    Modifier.onFocusChanged { state ->
+                                                        val focusedNow = state.isFocused
+                                                        if (isSeasonFocused != focusedNow) {
+                                                            isSeasonFocused = focusedNow
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .tvFocusHighlight(
+                                                shape = seasonShape,
+                                                scaleFactor = 1.02f,
+                                                isTv = isTv
+                                            )
                                             .clickable { selectedSeason = season },
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = seasonShape,
                                         color = if (isSelected) Color(0xFF39352B) else ambientCardColor,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isSelected) Color(0xFF8B8068) else ambientBorderColor
-                                        )
+                                        border = if (isTv && isSeasonFocused) {
+                                            null
+                                        } else {
+                                            BorderStroke(
+                                                1.dp,
+                                                if (isSelected) Color(0xFF8B8068) else ambientBorderColor
+                                            )
+                                        }
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -2322,7 +2361,7 @@ fun ContentDetailScreen(
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                         }
 
                         if (detail.episodes.size > 5) {
@@ -2333,6 +2372,7 @@ fun ContentDetailScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
                                     .height(48.dp)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
@@ -2356,7 +2396,7 @@ fun ContentDetailScreen(
 
                             LazyRow(
                                 state = tvEpisodesRowState,
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2712,9 +2752,11 @@ fun ContentDetailScreen(
 
                         LazyRow(
                             state = castRowState,
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.focusGroup()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusGroup()
                         ) {
                             itemsIndexed(
                                 items = displayCast,
@@ -2749,7 +2791,7 @@ fun ContentDetailScreen(
                                             }
                                         )
                                         .then(
-                                            if (isFirst) {
+                                            if (isTv && isFirst) {
                                                 Modifier.onFocusChanged { state ->
                                                     val focusedNow = state.isFocused
                                                     if (focusedNow != isCastCardFocused) {
@@ -2999,7 +3041,7 @@ fun ContentDetailScreen(
                             )
                         } else {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3226,7 +3268,8 @@ fun ContentDetailScreen(
 
         streamExtractError?.let { error ->
             val okFocusRequester = remember { FocusRequester() }
-            LaunchedEffect(error) {
+            LaunchedEffect(error, isTv) {
+                if (!isTv) return@LaunchedEffect
                 delay(80L)
                 okFocusRequester.safeRequestFocus()
             }
@@ -3730,9 +3773,12 @@ fun DetailTableRow(
                             isTv = true
                         )
                         .onFocusChanged { state ->
-                            isFocused = state.isFocused
-                            if (state.isFocused) {
-                                onFocused?.invoke()
+                            val focusedNow = state.isFocused
+                            if (focusedNow != isFocused) {
+                                isFocused = focusedNow
+                                if (focusedNow) {
+                                    onFocused?.invoke()
+                                }
                             }
                         }
                         .clip(rowShape)
@@ -3917,7 +3963,7 @@ private fun LazyListScope.episodeRatingMapItems(
                 LazyRow(
                     state = seasonRowState,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 6.dp)
@@ -3939,12 +3985,13 @@ private fun LazyListScope.episodeRatingMapItems(
                                 else -> cardColor
                             },
                             border = when {
+                                isTv && isFocused -> null
                                 isSelected -> BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
                                 else -> BorderStroke(1.dp, cardBorderColor)
                             },
                             shadowElevation = if (isTv && isFocused) 8.dp else 0.dp,
                             modifier = Modifier
-                                .tvFocusHighlight(shape = chipShape, scaleFactor = 1.05f, isTv = isTv)
+                                .tvFocusHighlight(shape = chipShape, scaleFactor = 1.02f, isTv = isTv)
                                 .then(
                                     if (index == selectedSeasonIdx && seasonFocusRequester != null) {
                                         Modifier.focusRequester(seasonFocusRequester)
@@ -3954,33 +4001,34 @@ private fun LazyListScope.episodeRatingMapItems(
                                 )
                                 .then(
                                     if (isTv) {
-                                        Modifier.onPreviewKeyEvent { keyEvent ->
-                                            if (keyEvent.type == KeyEventType.KeyDown) {
-                                                when (keyEvent.key) {
-                                                    Key.DirectionLeft -> isFirst
-                                                    Key.DirectionRight -> isLast
-                                                    Key.DirectionUp -> onMoveUpToEpisodes?.invoke() ?: false
-                                                    Key.DirectionDown -> onMoveDownFromSeasonChips?.invoke() ?: false
-                                                    else -> false
+                                        Modifier
+                                            .onPreviewKeyEvent { keyEvent ->
+                                                if (keyEvent.type == KeyEventType.KeyDown) {
+                                                    when (keyEvent.key) {
+                                                        Key.DirectionLeft -> isFirst
+                                                        Key.DirectionRight -> isLast
+                                                        Key.DirectionUp -> onMoveUpToEpisodes?.invoke() ?: false
+                                                        Key.DirectionDown -> onMoveDownFromSeasonChips?.invoke() ?: false
+                                                        else -> false
+                                                    }
+                                                } else {
+                                                    false
                                                 }
-                                            } else {
-                                                false
                                             }
-                                        }
+                                            .onFocusChanged { state ->
+                                                val focusedNow = state.isFocused
+                                                if (focusedNow != isFocused) {
+                                                    isFocused = focusedNow
+                                                    Log.d(
+                                                        "FocusTrace",
+                                                        "focus rating_map_season season=$season hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                                                    )
+                                                }
+                                            }
                                     } else {
                                         Modifier
                                     }
                                 )
-                                .onFocusChanged { state ->
-                                    val focusedNow = state.isFocused
-                                    if (focusedNow != isFocused) {
-                                        isFocused = focusedNow
-                                        Log.d(
-                                            "FocusTrace",
-                                            "focus rating_map_season season=$season hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
-                                        )
-                                    }
-                                }
                                 .clip(chipShape)
                                 .clickable { onSeasonSelected(season) }
                         ) {
@@ -4114,16 +4162,22 @@ private fun LazyListScope.episodeRatingMapItems(
                                     Modifier
                                 }
                             )
-                            .onFocusChanged { state ->
-                                val focusedNow = state.isFocused
-                                if (focusedNow != isFocused) {
-                                    isFocused = focusedNow
-                                    Log.d(
-                                        "FocusTrace",
-                                        "focus rating_box row=$rowIndex col=$colIndex code=${ep.episodeCode} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
-                                    )
+                            .then(
+                                if (isTv) {
+                                    Modifier.onFocusChanged { state ->
+                                        val focusedNow = state.isFocused
+                                        if (focusedNow != isFocused) {
+                                            isFocused = focusedNow
+                                            Log.d(
+                                                "FocusTrace",
+                                                "focus rating_box row=$rowIndex col=$colIndex code=${ep.episodeCode} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Modifier
                                 }
-                            }
+                            )
                             .clip(boxShape)
                             .clickable { onTogglePreviewEpisode(ep) }
                     ) {
@@ -4230,16 +4284,22 @@ private fun LazyListScope.episodeRatingMapItems(
                                         Modifier
                                     }
                                 )
-                                .onFocusChanged { state ->
-                                    val focusedNow = state.isFocused
-                                    if (focusedNow != isPlayFocused) {
-                                        isPlayFocused = focusedNow
-                                        Log.d(
-                                            "FocusTrace",
-                                            "focus rating_preview_play code=${ep.episodeCode} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
-                                        )
+                                .then(
+                                    if (isTv) {
+                                        Modifier.onFocusChanged { state ->
+                                            val focusedNow = state.isFocused
+                                            if (focusedNow != isPlayFocused) {
+                                                isPlayFocused = focusedNow
+                                                Log.d(
+                                                    "FocusTrace",
+                                                    "focus rating_preview_play code=${ep.episodeCode} hasFocus=${state.hasFocus} isFocused=${state.isFocused}"
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
                                     }
-                                }
+                                )
                                 .clip(playShape)
                                 .clickable { onPlayEpisode(ep) }
                         ) {
@@ -4738,7 +4798,7 @@ private fun DetailSourcePickerSheet(
     val firstItemFocusRequester = remember { FocusRequester() }
     val closeFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(isTv, scanState.sources.size) {
+    LaunchedEffect(isTv, scanState.sources.isNotEmpty()) {
         if (isTv) {
             delay(80L)
             if (scanState.sources.isNotEmpty()) {
@@ -4992,6 +5052,8 @@ private fun DetailSourcePickerRow(
     }
 }
 
+private val TV_EPISODE_CARD_HEIGHT = 222.dp
+
 @Composable
 private fun TvHorizontalEpisodeCard(
     episode: Episode,
@@ -5014,8 +5076,8 @@ private fun TvHorizontalEpisodeCard(
     Surface(
         modifier = Modifier
             .width(252.dp)
-            .height(222.dp)
-            .tvFocusHighlight(shape = cardShape, scaleFactor = 1.04f, isTv = true)
+            .height(TV_EPISODE_CARD_HEIGHT)
+            .tvFocusHighlight(shape = cardShape, scaleFactor = 1.02f, isTv = true)
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
                 else Modifier
@@ -5050,14 +5112,18 @@ private fun TvHorizontalEpisodeCard(
             .clip(cardShape)
             .clickable(onClick = onClick),
         color = if (isFocused) Color.White.copy(alpha = 0.14f) else ambientCardColor,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isInProgress -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                isCompleted -> Color(0xFF10B981).copy(alpha = 0.35f)
-                else -> ambientBorderColor
-            }
-        ),
+        border = if (isFocused) {
+            null
+        } else {
+            BorderStroke(
+                width = 1.dp,
+                color = when {
+                    isInProgress -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    isCompleted -> Color(0xFF10B981).copy(alpha = 0.35f)
+                    else -> ambientBorderColor
+                }
+            )
+        },
         shape = cardShape
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -5181,7 +5247,9 @@ private fun TvHorizontalEpisodeCard(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -5757,7 +5825,7 @@ private fun FranchiseCollectionSection(
 
         LazyRow(
             state = rowState,
-            contentPadding = PaddingValues(horizontal = 20.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -5793,11 +5861,17 @@ private fun FranchiseCollectionSection(
                                 Modifier
                             }
                         )
-                        .onFocusChanged { state ->
-                            if (state.isFocused) {
-                                lastFocusedIndex = index
+                        .then(
+                            if (isTv) {
+                                Modifier.onFocusChanged { state ->
+                                    if (state.isFocused && lastFocusedIndex != index) {
+                                        lastFocusedIndex = index
+                                    }
+                                }
+                            } else {
+                                Modifier
                             }
-                        }
+                        )
                         .focusProperties {
                             if (isFirst) left = FocusRequester.Cancel
                             if (isLast) right = FocusRequester.Cancel

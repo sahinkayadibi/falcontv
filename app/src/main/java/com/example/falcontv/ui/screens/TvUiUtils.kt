@@ -311,24 +311,41 @@ fun Modifier.tvFocusHighlight(
             val currentPulse = pulseAlphaState?.value ?: return@drawWithContent
             if (isFocused) {
                 val strokePx = strokeWidth.toPx()
-                val gapPx = 1.5.dp.toPx()
-                val outsetPx = gapPx + strokePx / 2f
-                val expandedSize = Size(
-                    width = this.size.width + outsetPx * 2f,
-                    height = this.size.height + outsetPx * 2f
-                )
-                val outline = shape.createOutline(expandedSize, layoutDirection, this)
-                translate(left = -outsetPx, top = -outsetPx) {
-                    drawOutline(
-                        outline = outline,
-                        color = borderColor.copy(alpha = currentPulse * 0.28f),
-                        style = Stroke(width = strokePx + 3.dp.toPx())
+                val insetPx = strokePx / 2f
+                val insetWidth = (this.size.width - strokePx).coerceAtLeast(0f)
+                val insetHeight = (this.size.height - strokePx).coerceAtLeast(0f)
+                if (insetWidth > 0f && insetHeight > 0f) {
+                    val haloStrokePx = strokePx + 2.dp.toPx()
+                    val haloInsetPx = haloStrokePx / 2f
+                    val haloWidth = (this.size.width - haloStrokePx).coerceAtLeast(0f)
+                    val haloHeight = (this.size.height - haloStrokePx).coerceAtLeast(0f)
+                    if (haloWidth > 0f && haloHeight > 0f) {
+                        val haloOutline = shape.createOutline(
+                            Size(width = haloWidth, height = haloHeight),
+                            layoutDirection,
+                            this
+                        )
+                        translate(left = haloInsetPx, top = haloInsetPx) {
+                            drawOutline(
+                                outline = haloOutline,
+                                color = borderColor.copy(alpha = currentPulse * 0.22f),
+                                style = Stroke(width = haloStrokePx)
+                            )
+                        }
+                    }
+
+                    val outline = shape.createOutline(
+                        Size(width = insetWidth, height = insetHeight),
+                        layoutDirection,
+                        this
                     )
-                    drawOutline(
-                        outline = outline,
-                        color = borderColor.copy(alpha = currentPulse),
-                        style = Stroke(width = strokePx)
-                    )
+                    translate(left = insetPx, top = insetPx) {
+                        drawOutline(
+                            outline = outline,
+                            color = borderColor.copy(alpha = currentPulse),
+                            style = Stroke(width = strokePx)
+                        )
+                    }
                 }
             }
         }
