@@ -6789,11 +6789,12 @@ fun VideoPlayerScreen(
         // --- TRACK & SETTINGS MODALS ---
         when (activeModal) {
             PlayerSettingsModal.SOURCE -> {
+                val fallbackProvider = mediaItem.category.substringBefore(" • ").ifBlank { "Kaynaklar" }
                 val providerGroups = mediaItem.sourceOptions.groupBy {
-                    it.providerName.ifBlank { mediaItem.category.substringBefore(" • ").ifBlank { "Kaynaklar" } }
+                    it.providerName.ifBlank { fallbackProvider }
                 }
                 PlayerSelectionDialog(
-                    title = "Kaynak Seçimi",
+                    title = if (providerGroups.size > 1) "Kaynak Seçimi (${providerGroups.size} Site)" else "Kaynak Seçimi",
                     onDismiss = { activeModal = PlayerSettingsModal.NONE }
                 ) {
                     if (mediaItem.sourceOptions.isNotEmpty()) {
@@ -6804,8 +6805,13 @@ fun VideoPlayerScreen(
                             SectionHeader(providerLabel)
                             options.forEach { opt ->
                                 val isSelected = opt.id == mediaItem.activeSourceId
+                                val displayLabel = if (opt.label.startsWith(providerLabel, ignoreCase = true)) {
+                                    opt.label
+                                } else {
+                                    "$providerLabel • ${opt.label}"
+                                }
                                 SelectionRow(
-                                    label = opt.label,
+                                    label = displayLabel,
                                     selected = isSelected,
                                     onClick = {
                                         activeModal = PlayerSettingsModal.NONE
@@ -6833,8 +6839,9 @@ fun VideoPlayerScreen(
             }
 
             PlayerSettingsModal.AUDIO_LANGUAGE -> {
+                val fallbackProvider = mediaItem.category.substringBefore(" • ").ifBlank { "Kaynak / Oynatıcı" }
                 val providerGroups = mediaItem.sourceOptions.groupBy {
-                    it.providerName.ifBlank { "Kaynak / Oynatıcı" }
+                    it.providerName.ifBlank { fallbackProvider }
                 }
                 PlayerSelectionDialog(
                     title = if (providerGroups.size > 1) "Ses & Kaynak Seçimi" else "Ses & Dil Seçimi",
@@ -6877,17 +6884,22 @@ fun VideoPlayerScreen(
                         )
                     }
 
-                    if (mediaItem.sourceOptions.size > 1 || (audioTracks.isEmpty() && mediaItem.sourceOptions.isNotEmpty())) {
+                    if (mediaItem.sourceOptions.isNotEmpty()) {
+                        if (audioTracks.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
                         if (providerGroups.size > 1) {
-                            providerGroups.entries.forEachIndexed { groupIdx, (providerLabel, options) ->
-                                if (audioTracks.isNotEmpty() || groupIdx > 0) {
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                }
-                                SectionHeader(providerLabel)
+                            SectionHeader("Kaynaklar (${providerGroups.size} Site)")
+                            providerGroups.entries.forEach { (providerLabel, options) ->
                                 options.forEach { opt ->
                                     val isSelected = opt.id == mediaItem.activeSourceId
+                                    val displayLabel = if (opt.label.startsWith(providerLabel, ignoreCase = true)) {
+                                        opt.label
+                                    } else {
+                                        "$providerLabel • ${opt.label}"
+                                    }
                                     SelectionRow(
-                                        label = opt.label,
+                                        label = displayLabel,
                                         selected = isSelected,
                                         onClick = {
                                             activeModal = PlayerSettingsModal.NONE
@@ -6899,20 +6911,26 @@ fun VideoPlayerScreen(
                                 }
                             }
                         } else {
-                            if (audioTracks.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(12.dp))
-                            }
                             val singleProvider = providerGroups.keys.firstOrNull()
                             val headerTitle = if (!singleProvider.isNullOrBlank() && singleProvider != "Kaynak / Oynatıcı") {
                                 "Kaynaklar • $singleProvider"
                             } else {
-                                "Kaynak / Oynatıcı Alternatifleri"
+                                "Kaynaklar"
                             }
                             SectionHeader(headerTitle)
                             mediaItem.sourceOptions.forEach { opt ->
                                 val isSelected = opt.id == mediaItem.activeSourceId
+                                val providerLabel = opt.providerName.ifBlank { singleProvider.orEmpty() }
+                                val displayLabel = if (providerLabel.isNotBlank() &&
+                                    providerLabel != "Kaynak / Oynatıcı" &&
+                                    !opt.label.startsWith(providerLabel, ignoreCase = true)
+                                ) {
+                                    "$providerLabel • ${opt.label}"
+                                } else {
+                                    opt.label
+                                }
                                 SelectionRow(
-                                    label = opt.label,
+                                    label = displayLabel,
                                     selected = isSelected,
                                     onClick = {
                                         activeModal = PlayerSettingsModal.NONE

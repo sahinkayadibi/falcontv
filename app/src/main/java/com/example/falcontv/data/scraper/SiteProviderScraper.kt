@@ -4236,7 +4236,8 @@ class SiteProviderScraper(
     fun inspectHlsQualityAndDuration(
         streamUrl: String,
         headers: Map<String, String>,
-        fetchVariantDuration: Boolean = true
+        fetchVariantDuration: Boolean = true,
+        timeoutSeconds: Long = 4L
     ): HlsStreamProbe {
         val lower = streamUrl.lowercase()
         val looksLikeHls = lower.contains(".m3u8") ||
@@ -4247,14 +4248,15 @@ class SiteProviderScraper(
             lower.contains("/m8/") ||
             lower.contains("/m3u8")
         if (!looksLikeHls) return HlsStreamProbe()
+        val effectiveTimeoutSec = timeoutSeconds.coerceIn(2L, 8L)
         return try {
             val quickClient = client.newBuilder()
-                .connectTimeout(4, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS)
+                .connectTimeout(effectiveTimeoutSec, TimeUnit.SECONDS)
+                .readTimeout(effectiveTimeoutSec, TimeUnit.SECONDS)
                 .build()
 
-            fun fetchText(targetUrl: String, readTimeoutSec: Long = 4L): Pair<String, String>? {
-                val c = if (readTimeoutSec == 4L) {
+            fun fetchText(targetUrl: String, readTimeoutSec: Long = effectiveTimeoutSec): Pair<String, String>? {
+                val c = if (readTimeoutSec == effectiveTimeoutSec) {
                     quickClient
                 } else {
                     client.newBuilder()
@@ -4276,7 +4278,7 @@ class SiteProviderScraper(
                 }
             }
 
-            val (effectiveUrl, body) = fetchText(streamUrl, readTimeoutSec = 4L) ?: return HlsStreamProbe()
+            val (effectiveUrl, body) = fetchText(streamUrl, readTimeoutSec = effectiveTimeoutSec) ?: return HlsStreamProbe()
             val (bestW, bestH, bestVariantRel) = parseHlsMaxResolutionAndVariant(body)
             val directDurationMs = parseHlsPlaylistDurationMs(body)
 

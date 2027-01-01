@@ -169,6 +169,7 @@ fun FalconTvApp(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedContentDetail by viewModel.selectedContentDetail.collectAsState()
     val selectedContentDetailUrl by viewModel.selectedContentDetailUrl.collectAsState()
+    val detailSourceScanState by viewModel.detailSourceScanState.collectAsState()
     val isLoadingDetail by viewModel.isLoadingDetail.collectAsState()
     val isExtractingStream by viewModel.isExtractingStream.collectAsState()
     val sniffingPageUrl by viewModel.sniffingPageUrl.collectAsState()
@@ -755,6 +756,9 @@ fun FalconTvApp(
                     onPlayFromBeginning = { episode -> viewModel.playEpisode(episode, startFromBeginning = true) },
                     watchProgressByEpisodeKey = watchProgressByEpisodeKey,
                     onDismiss = { viewModel.dismissContentDetail() },
+                    detailUrl = selectedContentDetailUrl,
+                    sourceScanState = detailSourceScanState,
+                    onSelectPreScannedSource = { source -> viewModel.playSelectedDetailSource(source) },
                     onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
                     onLoadActorCredits = { actor -> viewModel.loadActorFilmography(actor) },
                     isSaved = isDetailSaved,

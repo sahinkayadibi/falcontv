@@ -3625,8 +3625,15 @@ class MediaRepository(
      * Quickly probes the maximum available video resolution `(width, height)` for an extracted stream
      * by inspecting its HLS master playlist (`#EXT-X-STREAM-INF:RESOLUTION=WxH`) or URL hints.
      */
-    suspend fun probeStreamMaxResolution(mediaItem: MediaItem): Pair<Int, Int> {
-        val probe = probeStreamQualityAndDuration(mediaItem, fetchVariantDuration = false)
+    suspend fun probeStreamMaxResolution(
+        mediaItem: MediaItem,
+        timeoutSeconds: Long = 4L
+    ): Pair<Int, Int> {
+        val probe = probeStreamQualityAndDuration(
+            mediaItem = mediaItem,
+            fetchVariantDuration = false,
+            timeoutSeconds = timeoutSeconds
+        )
         return probe.width to probe.height
     }
 
@@ -3636,13 +3643,15 @@ class MediaRepository(
      */
     suspend fun probeStreamQualityAndDuration(
         mediaItem: MediaItem,
-        fetchVariantDuration: Boolean = true
+        fetchVariantDuration: Boolean = true,
+        timeoutSeconds: Long = 4L
     ): SiteProviderScraper.HlsStreamProbe = withContext(Dispatchers.IO) {
         val normalized = StreamPlaybackUtils.normalizeHeadersForMediaItem(mediaItem)
         val manifestProbe = siteScraper.inspectHlsQualityAndDuration(
             streamUrl = mediaItem.streamUrl,
             headers = normalized.requestHeaders,
-            fetchVariantDuration = fetchVariantDuration
+            fetchVariantDuration = fetchVariantDuration,
+            timeoutSeconds = timeoutSeconds
         )
         if (manifestProbe.height > 0 || manifestProbe.width > 0) {
             return@withContext manifestProbe

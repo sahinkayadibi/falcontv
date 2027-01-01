@@ -10,7 +10,12 @@ import android.net.Uri
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -53,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
@@ -147,6 +153,11 @@ import com.example.falcontv.data.model.KidsContentFilter
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.resolvePlatformLogo
+import com.example.falcontv.ui.viewmodel.DetailSourceScanState
+import com.example.falcontv.ui.viewmodel.TargetEpisodeResolution
+import com.example.falcontv.ui.viewmodel.VerifiedDetailSource
+import com.example.falcontv.ui.viewmodel.formatTargetEpisodeLabel
+import com.example.falcontv.ui.viewmodel.resolveNextTargetEpisodeDetails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -171,6 +182,9 @@ fun ContentDetailScreen(
     onDismiss: () -> Unit,
     onPlayFromBeginning: (Episode) -> Unit = onPlayEpisode,
     watchProgressByEpisodeKey: Map<String, WatchProgress> = emptyMap(),
+    detailUrl: String = "",
+    sourceScanState: DetailSourceScanState = DetailSourceScanState(),
+    onSelectPreScannedSource: ((VerifiedDetailSource) -> Unit)? = null,
     onSelectSimilarContent: ((ContentItem) -> Unit)? = null,
     onLoadActorCredits: (suspend (CastMember) -> Result<List<ContentItem>>)? = null,
     isSaved: Boolean = false,
@@ -257,6 +271,7 @@ fun ContentDetailScreen(
     val castRowState = rememberLazyListState()
     var episodeSearchQuery by remember { mutableStateOf("") }
     var selectedActor by remember(detail.title) { mutableStateOf<CastMember?>(null) }
+    var showSourcePicker by remember(detail.title, detailUrl) { mutableStateOf(false) }
 
     val youtubeId = remember(detail.trailerUrl) {
         extractYouTubeId(detail.trailerUrl)
@@ -471,14 +486,47 @@ fun ContentDetailScreen(
             seasonPattern.find(episode.episodeCode)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
         }.toSortedMap()
     }
-    val resumeCandidate = remember(detail.episodes, watchProgressByEpisodeKey) {
-        detail.episodes.mapNotNull { ep ->
-            val progress = watchProgressByEpisodeKey[WatchProgressHelper.normalizeEpisodeKey(ep.url)]
-            if (progress != null && progress.isResumable) ep to progress else null
-        }.maxByOrNull { it.second.lastWatchedAt }
+    val seriesContentKey = remember(detailUrl, detail.episodes) {
+        WatchProgressHelper.extractContentKey(
+            episodeUrl = detail.episodes.firstOrNull()?.url.orEmpty(),
+            contentDetailUrl = detailUrl
+        )
+    }
+    val targetEpisodeResolution = remember(seriesContentKey, detail.episodes, watchProgressByEpisodeKey, isSeries) {
+        if (isSeries) {
+            resolveNextTargetEpisodeDetails(
+                seriesId = seriesContentKey,
+                episodes = detail.episodes,
+                watchHistory = watchProgressByEpisodeKey
+            )
+        } else {
+            val movieEp = detail.episodes.firstOrNull()
+            if (movieEp != null) {
+                val progress = watchProgressByEpisodeKey[WatchProgressHelper.normalizeEpisodeKey(movieEp.url)]
+                    ?.takeIf { it.isResumable }
+                TargetEpisodeResolution(
+                    episode = movieEp,
+                    resumeProgress = progress,
+                    isNextAfterCompleted = false
+                )
+            } else {
+                null
+            }
+        }
+    }
+    val primaryTargetEpisode = targetEpisodeResolution?.episode ?: detail.episodes.firstOrNull()
+    val resumeCandidate = remember(targetEpisodeResolution) {
+        val res = targetEpisodeResolution ?: return@remember null
+        if (res.resumeProgress != null) res.episode to res.resumeProgress else null
+    }
+    val isContinueWatchingNextEpisode = targetEpisodeResolution?.isNextAfterCompleted == true
+    val resolvedTargetEpisodeLabel = remember(sourceScanState.targetEpisodeLabel, primaryTargetEpisode, isSeries) {
+        sourceScanState.targetEpisodeLabel.ifBlank {
+            formatTargetEpisodeLabel(primaryTargetEpisode, isSeries)
+        }
     }
     var selectedSeason by remember(detail) {
-        val initialSeason = resumeCandidate?.first?.let { ep ->
+        val initialSeason = primaryTargetEpisode?.let { ep ->
             Regex("""(?:s|sezon\s*)(\d+)""", RegexOption.IGNORE_CASE)
                 .find(ep.episodeCode)?.groupValues?.getOrNull(1)?.toIntOrNull()
         } ?: episodesBySeason.keys.firstOrNull() ?: 1
@@ -1065,6 +1113,10 @@ fun ContentDetailScreen(
                                     platformLogo = resolvedHeroPlatformLogo,
                                     providerName = detail.providerName,
                                     technicalBadges = technicalBadges,
+                                    sourceScanState = sourceScanState,
+                                    onQualityBadgeClick = { showSourcePicker = true },
+                                    accentColor = themeAccentColor,
+                                    accentTextColor = themeSoftAccentText,
                                     statusText = detail.status,
                                     resolvedTmdbVoteAverage = resolvedTmdbVoteAverage,
                                     tmdbVoteCount = detail.tmdbVoteCount,
@@ -1090,7 +1142,7 @@ fun ContentDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.focusGroup()
                                 ) {
-                                    val primaryEpisode = resumeCandidate?.first ?: detail.episodes.firstOrNull()
+                                    val primaryEpisode = primaryTargetEpisode
                                     val resumeProgress = resumeCandidate?.second
 
                                     Button(
@@ -1116,8 +1168,19 @@ fun ContentDetailScreen(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = when {
+                                                    resumeProgress != null && isSeries -> {
+                                                        val code = primaryEpisode?.episodeCode?.trim().orEmpty()
+                                                        if (code.isNotBlank()) "İzlemeye Devam Et • $code" else "İzlemeye Devam Et"
+                                                    }
                                                     resumeProgress != null -> "İzlemeye Devam Et"
-                                                    isSeries -> "Oynat"
+                                                    isContinueWatchingNextEpisode && isSeries -> {
+                                                        val code = primaryEpisode?.episodeCode?.trim().orEmpty()
+                                                        if (code.isNotBlank()) "İzlemeye Devam Et • $code" else "İzlemeye Devam Et"
+                                                    }
+                                                    isSeries -> {
+                                                        val code = primaryEpisode?.episodeCode?.trim().orEmpty()
+                                                        if (code.isNotBlank()) "Oynat • $code" else "Oynat"
+                                                    }
                                                     else -> "Oynat"
                                                 },
                                                 fontWeight = FontWeight.Bold,
@@ -1405,6 +1468,10 @@ fun ContentDetailScreen(
                             platformLogo = resolvedHeroPlatformLogo,
                             providerName = detail.providerName,
                             technicalBadges = technicalBadges,
+                            sourceScanState = sourceScanState,
+                            onQualityBadgeClick = { showSourcePicker = true },
+                            accentColor = themeAccentColor,
+                            accentTextColor = themeSoftAccentText,
                             statusText = detail.status,
                             resolvedTmdbVoteAverage = resolvedTmdbVoteAverage,
                             tmdbVoteCount = detail.tmdbVoteCount,
@@ -1420,7 +1487,7 @@ fun ContentDetailScreen(
             // 2. MAIN PLAY & ACTION BUTTONS ROW
             item {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-                    val primaryEpisode = resumeCandidate?.first ?: detail.episodes.firstOrNull()
+                    val primaryEpisode = primaryTargetEpisode
                     val resumeProgress = resumeCandidate?.second
 
                     Row(
@@ -1480,14 +1547,18 @@ fun ContentDetailScreen(
                                         resumeProgress != null -> {
                                             "İzlemeye Devam Et • ${WatchProgressHelper.formatTimestamp(resumeProgress.positionMs)}"
                                         }
+                                        isContinueWatchingNextEpisode && isSeries -> {
+                                            val code = primaryEpisode?.episodeCode?.ifBlank { "1. Bölüm" } ?: "1. Bölüm"
+                                            "İzlemeye Devam Et • $code"
+                                        }
                                         isSeries -> {
-                                            val code = detail.episodes.firstOrNull()?.episodeCode?.ifBlank { "1. Bölüm" } ?: "1. Bölüm"
+                                            val code = primaryEpisode?.episodeCode?.ifBlank { "1. Bölüm" } ?: "1. Bölüm"
                                             "Oynat • $code"
                                         }
                                         else -> "Oynat"
                                     },
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = if (resumeProgress != null) 14.sp else 16.sp,
+                                    fontSize = if (resumeProgress != null || isContinueWatchingNextEpisode) 14.sp else 16.sp,
                                     color = themeOnAccentColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2899,6 +2970,25 @@ fun ContentDetailScreen(
                 onDismiss = { selectedActor = null }
             )
         }
+
+        if (showSourcePicker) {
+            val pickerHeaderTitle = if (isSeries && resolvedTargetEpisodeLabel.isNotBlank()) {
+                "$resolvedTargetEpisodeLabel — Kaynaklar"
+            } else {
+                "${detail.title} — Kaynaklar"
+            }
+            DetailSourcePickerSheet(
+                title = pickerHeaderTitle,
+                scanState = sourceScanState,
+                accentColor = themeAccentColor,
+                isTv = isTv,
+                onSelectSource = { selectedSource ->
+                    showSourcePicker = false
+                    onSelectPreScannedSource?.invoke(selectedSource)
+                },
+                onDismiss = { showSourcePicker = false }
+            )
+        }
     }
 }
 
@@ -4010,33 +4100,8 @@ private fun buildDetailTechnicalBadges(
     accentColor: Color,
     accentTextColor: Color
 ): List<DetailTechBadge> {
-    val badges = mutableListOf<DetailTechBadge>()
-    val combinedText = buildString {
-        append(detail.title).append(' ')
-        append(detail.originalTitle).append(' ')
-        append(detail.category).append(' ')
-        append(detail.description).append(' ')
-        append(detail.country).append(' ')
-        detail.episodes.take(3).forEach {
-            append(it.title).append(' ')
-            append(it.url).append(' ')
-        }
-    }.lowercase(Locale.ROOT)
-
-    // Çözünürlük rozeti (mevcut veriye göre 4K / 720p / 1080p)
-    val qualityLabel = when {
-        combinedText.contains("2160p") || combinedText.contains("4k") -> "4K UHD"
-        combinedText.contains("720p") -> "720p"
-        else -> "1080p"
-    }
-    badges += DetailTechBadge(
-        label = qualityLabel,
-        containerColor = accentColor.copy(alpha = 0.20f),
-        borderColor = accentColor.copy(alpha = 0.65f),
-        textColor = accentTextColor
-    )
-
-    return badges
+    // Canlı taranan çözünürlük rozeti LiveQualityScanBadge tarafından gösterilir.
+    return emptyList()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -4139,6 +4204,10 @@ private fun DetailQualityAndRatingsRow(
     platformLogo: com.example.falcontv.data.model.ResolvedPlatformLogo?,
     providerName: String,
     technicalBadges: List<DetailTechBadge>,
+    sourceScanState: DetailSourceScanState,
+    onQualityBadgeClick: () -> Unit,
+    accentColor: Color,
+    accentTextColor: Color,
     statusText: String,
     resolvedTmdbVoteAverage: Double?,
     tmdbVoteCount: Int?,
@@ -4191,6 +4260,13 @@ private fun DetailQualityAndRatingsRow(
                 }
             }
         }
+
+        LiveQualityScanBadge(
+            scanState = sourceScanState,
+            accentColor = accentColor,
+            accentTextColor = accentTextColor,
+            onClick = onQualityBadgeClick
+        )
 
         technicalBadges.forEach { badge ->
             Surface(
@@ -4254,6 +4330,380 @@ private fun DetailQualityAndRatingsRow(
             ImdbRatingBadge(
                 rating = resolvedImdbRating,
                 onClick = onImdbBadgeClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveQualityScanBadge(
+    scanState: DetailSourceScanState,
+    accentColor: Color,
+    accentTextColor: Color,
+    onClick: () -> Unit
+) {
+    val isScanning = scanState.isScanning
+    val hasSources = scanState.sources.isNotEmpty()
+    val isNoSource = !isScanning && !hasSources &&
+        scanState.bestVerifiedQualityLabel.equals(
+            com.example.falcontv.ui.viewmodel.PlaybackSourceScanCoordinator.NO_SOURCE_LABEL,
+            ignoreCase = true
+        )
+
+    val pulseAlpha = if (isScanning) {
+        val infiniteTransition = rememberInfiniteTransition(label = "detail_quality_pulse")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "detail_quality_pulse_alpha"
+        )
+        animated
+    } else {
+        1f
+    }
+
+    val badgeLabel = when {
+        isScanning && !hasSources -> "Taranıyor..."
+        isScanning && hasSources -> "${scanState.bestVerifiedQualityLabel.ifBlank { "HD" }}..."
+        hasSources -> scanState.bestVerifiedQualityLabel.ifBlank { "HD" }
+        isNoSource -> com.example.falcontv.ui.viewmodel.PlaybackSourceScanCoordinator.NO_SOURCE_LABEL
+        else -> "Taranıyor..."
+    }
+
+    val baseBorderColor = when {
+        isNoSource -> Color(0xFF9CA3AF)
+        badgeLabel.startsWith("4K", ignoreCase = true) -> Color(0xFFF59E0B)
+        else -> accentColor
+    }
+    val containerColor = when {
+        isNoSource -> Color.White.copy(alpha = 0.08f)
+        badgeLabel.startsWith("4K", ignoreCase = true) -> Color(0xFFF59E0B).copy(alpha = 0.18f * pulseAlpha)
+        else -> accentColor.copy(alpha = 0.22f * pulseAlpha)
+    }
+    val textColor = when {
+        isNoSource -> Color(0xFFD1D5DB)
+        badgeLabel.startsWith("4K", ignoreCase = true) -> Color(0xFFFDE68A)
+        else -> accentTextColor
+    }
+
+    Surface(
+        color = containerColor,
+        border = BorderStroke(
+            width = if (isScanning) 1.25.dp else 1.dp,
+            color = baseBorderColor.copy(alpha = if (isScanning) pulseAlpha else 0.72f)
+        ),
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(6.dp),
+                borderColor = baseBorderColor,
+                borderWidth = 2.dp,
+                scaleOnFocus = 1.08f
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(
+                start = 7.dp,
+                end = if (!isScanning) 4.dp else 7.dp,
+                top = 3.dp,
+                bottom = 3.dp
+            )
+        ) {
+            if (isScanning) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(10.dp),
+                    strokeWidth = 1.5.dp,
+                    color = baseBorderColor.copy(alpha = pulseAlpha)
+                )
+            }
+            Text(
+                text = badgeLabel,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.sp,
+                color = textColor.copy(alpha = if (isScanning) (0.72f + 0.28f * pulseAlpha) else 1f),
+                letterSpacing = 0.3.sp,
+                maxLines = 1
+            )
+            if (!isScanning) {
+                Icon(
+                    imageVector = Icons.Default.ArrowDropDown,
+                    contentDescription = "Kaynakları Seç",
+                    tint = textColor,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailSourcePickerSheet(
+    title: String,
+    scanState: DetailSourceScanState,
+    accentColor: Color,
+    isTv: Boolean,
+    onSelectSource: (VerifiedDetailSource) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val firstItemFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(isTv, scanState.sources.size) {
+        if (isTv) {
+            delay(80L)
+            if (scanState.sources.isNotEmpty()) {
+                firstItemFocusRequester.safeRequestFocus()
+            } else {
+                closeFocusRequester.safeRequestFocus()
+            }
+        }
+    }
+
+    AdaptiveSheetContainer(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (scanState.isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.8.dp,
+                                color = accentColor
+                            )
+                            Text(
+                                text = "Siteler taranıyor (${scanState.scannedCount}/${scanState.totalSites})...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = accentColor,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else if (scanState.sources.isNotEmpty()) {
+                            Text(
+                                text = "${scanState.sources.size} kaynak bulundu • En yüksek: ${scanState.bestVerifiedQualityLabel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                text = "Aktif sitelerde oynatılabilir kaynak bulunamadı.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .focusRequester(closeFocusRequester)
+                        .tvFocusHighlight(shape = CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Kapat",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (scanState.sources.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp)
+                        .padding(vertical = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (scanState.isScanning) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.6.dp,
+                                color = accentColor
+                            )
+                            Text(
+                                text = "Aktif sitelerden kaynaklar aranıyor...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Şu an için bu içerikte kaynak bulunamadı.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = if (isTv) 420.dp else 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(
+                        items = scanState.sources,
+                        key = { _, src -> src.id }
+                    ) { index, source ->
+                        DetailSourcePickerRow(
+                            source = source,
+                            accentColor = accentColor,
+                            modifier = if (index == 0) {
+                                Modifier.focusRequester(firstItemFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                            onClick = { onSelectSource(source) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailSourcePickerRow(
+    source: VerifiedDetailSource,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val qualityText = source.verifiedQualityLabel.ifBlank { "HD" }
+    val qualityColor = when {
+        source.verifiedHeight >= 2160 -> Color(0xFFF59E0B)
+        source.verifiedHeight >= 1080 -> Color(0xFF10B981)
+        source.verifiedHeight >= 720 -> Color(0xFF38BDF8)
+        else -> Color(0xFF9CA3AF)
+    }
+    val langLower = source.languageLabel.lowercase(Locale.ROOT)
+    val langColor = when {
+        langLower.contains("dual") || langLower.contains("çift") -> Color(0xFFA855F7)
+        langLower.contains("dublaj") -> Color(0xFF22C55E)
+        else -> accentColor
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(14.dp),
+                borderColor = accentColor,
+                borderWidth = 2.dp,
+                scaleOnFocus = 1.02f
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = source.providerName.ifBlank { "Kaynak" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (source.languageLabel.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = langColor.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, langColor.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = source.languageLabel,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = langColor,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (source.serverName.isNotBlank()) {
+                        Text(
+                            text = source.serverName,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = qualityColor.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, qualityColor.copy(alpha = 0.6f))
+            ) {
+                Text(
+                    text = qualityText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = qualityColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "Oynat",
+                tint = accentColor,
+                modifier = Modifier.size(22.dp)
             )
         }
     }

@@ -314,6 +314,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedContentDetailUrl = MutableStateFlow("")
     val selectedContentDetailUrl: StateFlow<String> = _selectedContentDetailUrl.asStateFlow()
 
+    private val _detailSourceScanState = MutableStateFlow(DetailSourceScanState())
+    val detailSourceScanState: StateFlow<DetailSourceScanState> = _detailSourceScanState.asStateFlow()
+
     private val _isLoadingDetail = MutableStateFlow(false)
     val isLoadingDetail: StateFlow<Boolean> = _isLoadingDetail.asStateFlow()
 
@@ -434,6 +437,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentSelectedContentItem: ContentItem? = null
     private var activeWatchProgressMeta: WatchProgress? = null
     private var activePlaybackOriginalTitle: String = ""
+    private var activePlayerScanCacheKey: String? = null
+    private var activePlayerExpectedTitle: String = ""
     private var pendingResumePositionMs: Long = 0L
     private var returnDetailOnPlayerDismiss: ContentItem? = null
     private var continueWatchingDetailPreloadJob: Job? = null
@@ -5439,6 +5444,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         activeDetailJob?.cancel()
+        if (currentContentDetailUrl != contentItem.detailUrl) {
+            sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
+        }
         activeDetailJob = viewModelScope.launch {
             currentContentDetailUrl = contentItem.detailUrl
             _selectedContentDetailUrl.value = contentItem.detailUrl
@@ -5693,13 +5701,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                _selectedContentDetail.value = baseTmdbDetail.copy(
+                val resolvedTmdbDetail = baseTmdbDetail.copy(
                     similarItems = KidsContentFilter.filterItems(
                         getSimilarItems(contentItem, baseTmdbDetail, tmdbRecs),
                         isKidsMode = isKidsModeActive,
                         prioritizeKids = false
                     )
                 )
+                _selectedContentDetail.value = resolvedTmdbDetail
                 _isLoadingDetail.value = false
                 if (resolvedPlatformInfo?.hasLogo == true) {
                     applyPlatformLogosToCatalogStates()
@@ -5712,40 +5721,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                // Pre-resolve HDFilmCehennemi (+ Dizibox for TV series) in parallel while the user
-                // views the details so playback starts quickly and both sources are ready in-player.
-                if (tmdbId > 0) {
-                    val cacheKey = "${if (isTv) "tv" else "movie"}:$tmdbId"
-                    val resumeEpisodeCode = if (isTv) {
-                        episodes.firstOrNull { ep ->
-                            val key = WatchProgressHelper.normalizeEpisodeKey(ep.url)
-                            _watchProgressByEpisodeKey.value[key]?.isResumable == true
-                        }?.episodeCode?.takeIf { it.isNotBlank() } ?: "S1 B1"
-                    } else {
-                        ""
-                    }
-                    viewModelScope.launch {
-                        val (matchedUrl, _) = getOrStartHdFilmMatch(cacheKey, title, originalTitle, year, isTv)
-                        if (!matchedUrl.isNullOrBlank()) {
-                            if (!isTv) {
-                                startPreExtraction(matchedUrl)
-                            } else {
-                                val (epUrl, _) = resolveTvEpisodeFromSeries(matchedUrl, resumeEpisodeCode)
-                                if (!epUrl.isNullOrBlank()) {
-                                    startPreExtraction(epUrl)
-                                }
-                            }
-                        }
-                    }
-                    if (isTv) {
-                        viewModelScope.launch {
-                            val (diziboxUrl, _) = getOrStartDiziboxMatch(cacheKey, title, originalTitle, year)
-                            if (!diziboxUrl.isNullOrBlank()) {
-                                startPreFetchSeriesDetail(diziboxUrl)
-                            }
-                        }
-                    }
-                }
+                startDetailBackgroundPreScan(
+                    detail = resolvedTmdbDetail,
+                    detailUrl = contentItem.detailUrl
+                )
                 return@launch
             }
 
@@ -5947,18 +5926,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                // Pre-extract direct movie or target series episode in background while user views detail screen
-                val targetPreExtractUrl = if (!detectedIsSeries && finalDetail.episodes.size == 1) {
-                    finalDetail.episodes.first().url
-                } else {
-                    finalDetail.episodes.firstOrNull { ep ->
-                        val key = WatchProgressHelper.normalizeEpisodeKey(ep.url)
-                        _watchProgressByEpisodeKey.value[key]?.isResumable == true && ep.url.startsWith("http")
-                    }?.url ?: finalDetail.episodes.firstOrNull { it.url.startsWith("http") }?.url
-                }
-                if (!targetPreExtractUrl.isNullOrBlank() && targetPreExtractUrl.startsWith("http")) {
-                    startPreExtraction(targetPreExtractUrl)
-                }
+                startDetailBackgroundPreScan(
+                    detail = finalResolvedDetail,
+                    detailUrl = contentItem.detailUrl
+                )
             }.onFailure { err ->
                 if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
                     _isLoadingDetail.value = false
@@ -6012,8 +5983,316 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isLoadingDetail.value = false
         if (!_isExtractingStream.value && _playingMedia.value == null) {
             cancelPreExtraction()
+            sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
         }
         cancelExtraction()
+    }
+
+    private fun startDetailBackgroundPreScan(
+        detail: ContentDetail,
+        detailUrl: String
+    ) {
+        val isSeries = detail.isSeries || detail.episodes.size > 1
+        val contentKey = WatchProgressHelper.extractContentKey(detailUrl, detailUrl)
+        val targetEpisode = if (isSeries) {
+            resolveNextTargetEpisode(
+                seriesId = contentKey,
+                episodes = detail.episodes,
+                watchHistory = _watchProgressByEpisodeKey.value
+            )
+        } else {
+            detail.episodes.firstOrNull() ?: Episode(
+                title = detail.title,
+                url = detailUrl,
+                duration = detail.duration,
+                airDate = detail.year,
+                thumbnailUrl = detail.posterUrl
+            )
+        }
+
+        val targetUrl = targetEpisode?.url?.takeIf { it.isNotBlank() } ?: detailUrl
+        val episodeKey = WatchProgressHelper.normalizeEpisodeKey(targetUrl)
+        val scanCacheKey = PlaybackSourceScanCoordinator.buildDetailScanCacheKey(contentKey, episodeKey)
+        val targetEpisodeLabel = formatTargetEpisodeLabel(targetEpisode, isSeries)
+        val preferredAudio = _playbackSettings.value.preferredAudioLanguage
+
+        val cached = sourceScanCoordinator.getCachedDetailScan(scanCacheKey)
+        if (cached != null && !cached.isScanning) {
+            val resorted = PlaybackSourceScanCoordinator.sortDetailSources(cached.sources, preferredAudio)
+            _detailSourceScanState.value = cached.copy(
+                contentTitle = detail.title,
+                targetEpisodeLabel = targetEpisodeLabel,
+                targetEpisode = targetEpisode,
+                sources = resorted
+            )
+            return
+        }
+        if (sourceScanCoordinator.isDetailScanRunning && sourceScanCoordinator.activeDetailCacheKey == scanCacheKey) {
+            return
+        }
+
+        val enabledProviders = repository.getManagedSiteProviders(_providers.value)
+            .filter { prov ->
+                val resolvedUrl = repository.resolveProviderUrl(prov)
+                prov.isEnabled &&
+                    !SiteDomainHelper.isDirectPlaylistUrl(resolvedUrl) &&
+                    (isSeries || !prov.name.equals("Dizibox", ignoreCase = true))
+            }
+            .distinctBy { repository.resolveProviderUrl(it).lowercase(Locale.ROOT).ifBlank { it.name.lowercase(Locale.ROOT) } }
+            .sortedByDescending { prov ->
+                when {
+                    prov.name.contains("hdfilmcehennemi", ignoreCase = true) -> 5
+                    isSeries && prov.name.equals("Dizibox", ignoreCase = true) -> 4
+                    prov.isCustom -> 3
+                    repository.isInatBoxProvider(prov) -> 2
+                    repository.hasDomainOverride(prov) -> 1
+                    else -> 0
+                }
+            }
+
+        val searchTitle = detail.title.trim()
+        val originalTitle = detail.originalTitle.trim()
+        val year = detail.year.trim()
+        val parsedSe = targetEpisode?.let { parseEpisodeSeasonAndNumber(it) }
+        val episodeCode = if (isSeries) {
+            targetEpisode?.episodeCode?.trim()?.takeIf { it.isNotBlank() }
+                ?: parsedSe?.let { (s, e) -> "S$s B$e" }
+                ?: "S1 B1"
+        } else {
+            ""
+        }
+        val tmdbMatchKey = if (detailUrl.startsWith("tmdb://", ignoreCase = true)) {
+            val idStr = detailUrl.substringAfter("tmdb://").substringAfter("/").substringBefore("?")
+            if (idStr.isNotBlank()) "${if (isSeries) "tv" else "movie"}:$idStr" else ""
+        } else {
+            ""
+        }
+        val queries = ProviderContentMatcher.buildSearchQueries(searchTitle, originalTitle)
+        val directTargetHost = if (targetUrl.startsWith("http", ignoreCase = true)) {
+            StreamPlaybackUtils.extractHost(targetUrl)
+        } else {
+            ""
+        }
+
+        sourceScanCoordinator.startDetailPreScan(
+            scope = viewModelScope,
+            dispatcher = Dispatchers.IO,
+            cacheKey = scanCacheKey,
+            contentTitle = detail.title,
+            targetEpisodeLabel = targetEpisodeLabel,
+            targetEpisode = targetEpisode,
+            providers = enabledProviders,
+            preferredAudioLanguage = preferredAudio,
+            m3u8ProbeTimeoutMs = 3_000L,
+            findMatch = { provider ->
+                val providerResolvedUrl = repository.resolveProviderUrl(provider)
+                val providerHost = StreamPlaybackUtils.extractHost(providerResolvedUrl)
+                if (targetUrl.startsWith("http", ignoreCase = true) &&
+                    directTargetHost.isNotBlank() &&
+                    providerHost.isNotBlank() &&
+                    directTargetHost.equals(providerHost, ignoreCase = true)
+                ) {
+                    ProviderPlaybackOption(provider.name, targetUrl)
+                } else if (tmdbMatchKey.isNotBlank() &&
+                    !provider.isCustom &&
+                    (provider.name.contains("hdfilmcehennemi", ignoreCase = true) ||
+                        providerResolvedUrl.contains("hdfilmcehennemi", ignoreCase = true))
+                ) {
+                    val (hdUrl, _) = withTimeoutOrNull(10_000L) {
+                        getOrStartHdFilmMatch(tmdbMatchKey, searchTitle, originalTitle, year, isSeries)
+                    } ?: (null to null)
+                    if (hdUrl.isNullOrBlank()) {
+                        null
+                    } else if (!isSeries) {
+                        ProviderPlaybackOption(provider.name, hdUrl)
+                    } else {
+                        val (epUrl, _) = withTimeoutOrNull(10_000L) {
+                            resolveTvEpisodeFromSeries(hdUrl, episodeCode)
+                        } ?: (null to null)
+                        epUrl?.takeIf { it.isNotBlank() }?.let { ProviderPlaybackOption(provider.name, it) }
+                    }
+                } else if (isSeries && tmdbMatchKey.isNotBlank() &&
+                    !provider.isCustom &&
+                    provider.name.equals("Dizibox", ignoreCase = true)
+                ) {
+                    val (dbxUrl, _) = withTimeoutOrNull(10_000L) {
+                        getOrStartDiziboxMatch(tmdbMatchKey, searchTitle, originalTitle, year)
+                    } ?: (null to null)
+                    if (dbxUrl.isNullOrBlank()) {
+                        null
+                    } else {
+                        val (epUrl, _) = withTimeoutOrNull(10_000L) {
+                            resolveTvEpisodeFromSeries(dbxUrl, episodeCode)
+                        } ?: (null to null)
+                        epUrl?.takeIf { it.isNotBlank() }?.let { ProviderPlaybackOption(provider.name, it) }
+                    }
+                } else {
+                    val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
+                    val providerTimeoutMs = if (provider.isCustom) 14_000L else 10_000L
+                    val (matchedOpt, _) = withTimeoutOrNull(providerTimeoutMs) {
+                        findMatchForProvider(
+                            provider = provider,
+                            queries = providerQueries,
+                            searchTitle = searchTitle,
+                            originalTitle = originalTitle,
+                            year = year,
+                            isTv = isSeries,
+                            episodeCode = episodeCode
+                        )
+                    } ?: (null to null)
+                    matchedOpt
+                }
+            },
+            extractStream = { _, matchedOpt ->
+                val pageUrl = matchedOpt.pageUrl
+                val cachedMedia = preExtractedStreamCache[pageUrl]
+                    ?.takeIf { (System.currentTimeMillis() - it.first) < PRE_EXTRACT_CACHE_TTL_MS }
+                    ?.second
+                if (cachedMedia != null) {
+                    Result.success(cachedMedia)
+                } else {
+                    val extracted = withTimeoutOrNull(14_000L) {
+                        repository.extractEpisodeStream(pageUrl)
+                    } ?: Result.failure(Exception("Pre-scan extraction timeout"))
+                    extracted.onSuccess { media ->
+                        preExtractedStreamCache[pageUrl] = System.currentTimeMillis() to media
+                    }
+                    extracted
+                }
+            },
+            probeM3u8ResolutionHeight = { media ->
+                val (w, h) = repository.probeStreamMaxResolution(media, timeoutSeconds = 3L)
+                PlaybackSourceScanCoordinator.normalizeResolutionHeight(w, h)
+            },
+            onStateUpdated = { newState ->
+                if (_detailSourceScanState.value.cacheKey.isBlank() ||
+                    _detailSourceScanState.value.cacheKey == scanCacheKey ||
+                    activePlayerScanCacheKey == scanCacheKey
+                ) {
+                    _detailSourceScanState.value = newState
+                }
+            },
+            onSourceFound = { verifiedSource ->
+                if (activePlayerScanCacheKey == scanCacheKey &&
+                    activePlayerExpectedTitle.isNotBlank() &&
+                    _playingMedia.value != null
+                ) {
+                    attachUnifiedSourceOption(
+                        option = verifiedSource.sourceOption,
+                        expectedTitle = activePlayerExpectedTitle,
+                        currentProviderFallback = resolveActiveProviderName(_playingMedia.value)
+                    )
+                }
+            }
+        )
+    }
+
+    fun playSelectedDetailSource(source: VerifiedDetailSource) {
+        val detail = _selectedContentDetail.value
+        val scanState = _detailSourceScanState.value
+        val isSeries = detail?.isSeries == true || (detail?.episodes?.size ?: 0) > 1
+        val detailUrl = currentContentDetailUrl.ifBlank { _selectedContentDetailUrl.value }
+        val targetEpisode = scanState.targetEpisode
+            ?: detail?.let {
+                if (isSeries) {
+                    resolveNextTargetEpisode(
+                        seriesId = WatchProgressHelper.extractContentKey(detailUrl, detailUrl),
+                        episodes = it.episodes,
+                        watchHistory = _watchProgressByEpisodeKey.value
+                    )
+                } else {
+                    it.episodes.firstOrNull()
+                }
+            }
+            ?: Episode(
+                title = detail?.title.orEmpty().ifBlank { source.mediaItem.title },
+                url = source.pageUrl
+            )
+
+        activePlayJob?.cancel()
+        activePlayJob = null
+        returnDetailOnPlayerDismiss = null
+        continueWatchingDetailPreloadJob?.cancel()
+        continueWatchingDetailPreloadJob = null
+        resetBackgroundQualityUpgradeState(cancelEnrichment = true)
+        resetPlaybackRecoverySession()
+
+        synchronized(qualityUpgradeLock) {
+            activePlaybackManualSource = true
+            activePlaybackManualQuality = false
+        }
+
+        val overrideTitle = detail?.title.orEmpty()
+        val baseTitle = overrideTitle.ifBlank {
+            targetEpisode.title.takeUnless { it.equals("OYNAT", ignoreCase = true) } ?: "Video"
+        }
+        val displayTitle = if (overrideTitle.isNotBlank()) {
+            if (targetEpisode.title.equals("OYNAT", ignoreCase = true) ||
+                targetEpisode.title.equals(overrideTitle, ignoreCase = true) ||
+                targetEpisode.title.isBlank()
+            ) {
+                overrideTitle
+            } else {
+                "$overrideTitle - ${targetEpisode.title}"
+            }
+        } else {
+            baseTitle
+        }
+
+        val episodeKey = WatchProgressHelper.normalizeEpisodeKey(targetEpisode.url)
+        val contentKey = WatchProgressHelper.extractContentKey(targetEpisode.url, detailUrl)
+        val savedProgress = repository.getWatchProgressForEpisode(targetEpisode.url)
+        pendingResumePositionMs = if (savedProgress?.isResumable == true) savedProgress.positionMs else 0L
+        activePlaybackOriginalTitle = detail?.originalTitle.orEmpty()
+        activeWatchProgressMeta = WatchProgress(
+            episodeKey = episodeKey,
+            contentKey = contentKey,
+            title = baseTitle,
+            episodeTitle = if (isSeries) targetEpisode.title else "",
+            episodeCode = targetEpisode.episodeCode,
+            episodeUrl = targetEpisode.url,
+            contentDetailUrl = detailUrl.ifBlank { targetEpisode.url },
+            posterUrl = detail?.posterUrl.orEmpty().ifBlank { targetEpisode.thumbnailUrl },
+            backdropUrl = detail?.backdropUrl.orEmpty().ifBlank { detail?.posterUrl.orEmpty() },
+            category = detail?.category.orEmpty(),
+            year = detail?.year.orEmpty(),
+            isSeries = isSeries,
+            positionMs = pendingResumePositionMs,
+            durationMs = savedProgress?.durationMs ?: 0L
+        )
+
+        val scanCacheKey = scanState.cacheKey.ifBlank {
+            PlaybackSourceScanCoordinator.buildDetailScanCacheKey(contentKey, episodeKey)
+        }
+        activePlayerScanCacheKey = scanCacheKey
+        activePlayerExpectedTitle = displayTitle
+
+        val allSources = scanState.sources.ifEmpty {
+            sourceScanCoordinator.getCachedDetailScan(scanCacheKey)?.sources.orEmpty()
+        }.let { list ->
+            if (list.any { it.id == source.id }) list else listOf(source) + list
+        }
+
+        val selectionResult = PlaybackSourceScanCoordinator.buildManualSelectionPlaybackMedia(
+            selected = source,
+            allSources = allSources,
+            displayTitle = displayTitle,
+            resumePositionMs = pendingResumePositionMs
+        )
+
+        PlayerNetworkPool.prewarmUrl(selectionResult.mediaItem.streamUrl)
+        _activeLiveTvChannelId.value = null
+        _streamExtractError.value = null
+        _playingWebPage.value = null
+        _isExtractingStream.value = false
+        _sniffingPageUrl.value = null
+        _currentPlayingEpisodeTitle.value = displayTitle
+        _currentPlayingEpisodeUrl.value = targetEpisode.url
+        _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
+        if (selectionResult.providerName.isNotBlank()) {
+            updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = selectionResult.providerName) }
+        }
+        _playingMedia.value = selectionResult.mediaItem
     }
 
     private fun startPreExtraction(pageUrl: String) {
@@ -6955,6 +7234,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "FalconTV",
                 "playEpisode started for: $title, url: ${episode.url}, resumeMs=$pendingResumePositionMs"
             )
+
+            // Instant playback from Detail pre-scan RAM cache / active background scan
+            val scanCacheKey = PlaybackSourceScanCoordinator.buildDetailScanCacheKey(contentKey, episodeKey)
+            activePlayerScanCacheKey = scanCacheKey
+            activePlayerExpectedTitle = title
+
+            val liveScanState = _detailSourceScanState.value.takeIf { it.cacheKey == scanCacheKey }
+            var preScannedSources = liveScanState?.sources?.takeIf { it.isNotEmpty() }
+                ?: sourceScanCoordinator.getCachedDetailScan(scanCacheKey)?.sources.orEmpty()
+
+            if (preScannedSources.isEmpty() &&
+                sourceScanCoordinator.isDetailScanRunning &&
+                sourceScanCoordinator.activeDetailCacheKey == scanCacheKey
+            ) {
+                val awaitedState = withTimeoutOrNull(10_000L) {
+                    _detailSourceScanState.first { st ->
+                        st.cacheKey != scanCacheKey || st.sources.isNotEmpty() || !st.isScanning
+                    }
+                }
+                if (awaitedState != null && awaitedState.cacheKey == scanCacheKey) {
+                    preScannedSources = awaitedState.sources
+                }
+            }
+
+            if (preScannedSources.isNotEmpty()) {
+                val preservedId = _playingMedia.value?.takeIf { it.streamUrl.isBlank() }?.id
+                val bestPlayback = PlaybackSourceScanCoordinator.buildAutoBestPlaybackMedia(
+                    allSources = preScannedSources,
+                    preferredAudioLanguage = _playbackSettings.value.preferredAudioLanguage,
+                    videoQualityPreference = _playbackSettings.value.videoQuality,
+                    displayTitle = title,
+                    resumePositionMs = pendingResumePositionMs,
+                    preservedMediaId = preservedId
+                )
+                if (bestPlayback != null) {
+                    PlayerNetworkPool.prewarmUrl(bestPlayback.mediaItem.streamUrl)
+                    _isExtractingStream.value = false
+                    _sniffingPageUrl.value = null
+                    _playingWebPage.value = null
+                    _activeLiveTvChannelId.value = null
+                    _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
+                    if (bestPlayback.providerName.isNotBlank()) {
+                        updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = bestPlayback.providerName) }
+                    }
+                    _playingMedia.value = bestPlayback.mediaItem
+                    android.util.Log.d(
+                        "FalconTV",
+                        "Instant playback from pre-scan cache (${preScannedSources.size} sources, scanning=${sourceScanCoordinator.isDetailScanRunning}): ${bestPlayback.providerName}"
+                    )
+                    return@launch
+                }
+            }
 
             if (episode.url.startsWith("tmdb://")) {
                 val searchTitle = overrideTitle.ifBlank { episode.title }
@@ -7995,6 +8326,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSwitchingSource.value = true
             _playerLoadingStage.value = PlayerLoadingStage.RESOLVING_STREAM
             try {
+                val cachedSource = sourceScanCoordinator.getCachedSourceByOption(option.id, option.embedUrl)
+                if (cachedSource != null && cachedSource.streamUrl.isNotBlank()) {
+                    PlayerNetworkPool.prewarmUrl(cachedSource.streamUrl)
+                    val providerLabel = cachedSource.providerName.ifBlank {
+                        option.providerName.ifBlank { current.category.substringBefore(" • ") }
+                    }
+                    if (providerLabel.isNotBlank()) {
+                        updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = providerLabel) }
+                    }
+                    val mergedOptions = (current.sourceOptions + cachedSource.mediaItem.sourceOptions)
+                        .distinctBy { it.id }
+                    _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
+                    _playingMedia.value = cachedSource.mediaItem.copy(
+                        id = current.id,
+                        title = current.title,
+                        category = if (cachedSource.languageLabel.isNotBlank()) "$providerLabel • ${cachedSource.languageLabel}" else providerLabel,
+                        sourceOptions = mergedOptions,
+                        activeSourceId = option.id,
+                        startPositionMs = resumePositionMs.coerceAtLeast(0L),
+                        sourcePageUrl = cachedSource.pageUrl,
+                        isFromCache = true
+                    )
+                    return@launch
+                }
+
                 val result = repository.extractStreamForSourceOption(option, current.sourceOptions)
                 if (_playingMedia.value?.id != current.id) return@launch
                 result.onSuccess { newMedia ->
@@ -8002,11 +8358,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (providerLabel.isNotBlank()) {
                         updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = providerLabel) }
                     }
+                    val mergedOptions = (current.sourceOptions + newMedia.sourceOptions).distinctBy { it.id }
                     _playerLoadingStage.value = PlayerLoadingStage.BUFFERING
                     _playingMedia.value = newMedia.copy(
                         id = current.id,
                         title = current.title,
                         category = "$providerLabel • ${option.languageLabel}",
+                        sourceOptions = mergedOptions,
+                        activeSourceId = option.id,
                         startPositionMs = resumePositionMs.coerceAtLeast(0L),
                         sourcePageUrl = option.embedUrl,
                         isFromCache = false
@@ -8505,8 +8864,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         continueWatchingDetailPreloadJob = null
         activeSwitchSourceJob?.cancel()
         activeSwitchSourceJob = null
+        activePlayerScanCacheKey = null
+        activePlayerExpectedTitle = ""
         resetBackgroundQualityUpgradeState(cancelEnrichment = true)
         resetPlaybackRecoverySession()
+        if (_selectedContentDetail.value == null) {
+            sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
+        } else {
+            val openDetail = _selectedContentDetail.value
+            val openDetailUrl = _selectedContentDetailUrl.value
+            if (openDetail != null && openDetailUrl.isNotBlank()) {
+                startDetailBackgroundPreScan(openDetail, openDetailUrl)
+            }
+        }
         _activeLiveTvChannelId.value = null
         if (wasLiveTvPlayback && _lastLiveTvChannelKey.value != null) {
             _pendingLiveTvReturnScrollNonce.value += 1

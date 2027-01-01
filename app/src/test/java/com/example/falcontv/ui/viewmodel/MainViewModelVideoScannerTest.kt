@@ -1,8 +1,13 @@
 package com.example.falcontv.ui.viewmodel
 
+import com.example.falcontv.data.model.AudioLanguagePreference
+import com.example.falcontv.data.model.Episode
 import com.example.falcontv.data.model.MediaItem
 import com.example.falcontv.data.model.SiteProvider
+import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.VideoQualityPreference
+import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.ui.player.PendingQualityUpgrade
 import com.example.falcontv.ui.player.PlaybackRecoveryResult
 import com.example.falcontv.ui.player.QualityUpgradeDecision
@@ -347,5 +352,338 @@ class MainViewModelVideoScannerTest {
 
         assertNull("Late background scan result must be ignored after session change", pendingUpgrade)
         assertEquals("Late background scan result must not mutate source options", 0, additionalOptionsCount)
+    }
+
+    // Ön-taramanın tüm aktif siteleri paralel tarayıp bestVerifiedQualityLabel'ı .m3u8 RESOLUTION bilgisine göre (720p -> 1080p) güncellediğini doğrulayan test
+    @Test
+    fun `detail pre-scan scans all enabled sites in parallel and upgrades bestVerifiedQualityLabel from m3u8 resolution 720p to 1080p`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val site720 = SiteProvider(name = "SiteA", mainUrl = "https://sitea.example.com", isEnabled = true)
+        val site1080 = SiteProvider(name = "SiteB", mainUrl = "https://siteb.example.com", isEnabled = true)
+        val disabledSite = SiteProvider(name = "DisabledSite", mainUrl = "https://disabled.example.com", isEnabled = false)
+        var disabledWasScanned = false
+
+        val states = mutableListOf<DetailSourceScanState>()
+        val m3u8720 = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720
+            720.m3u8
+        """.trimIndent()
+        val m3u81080 = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080
+            1080.m3u8
+        """.trimIndent()
+
+        coordinator.startDetailPreScan(
+            scope = this,
+            dispatcher = dispatcher,
+            cacheKey = "tmdb://movie/100|tmdb://movie/100",
+            contentTitle = "Inception",
+            targetEpisodeLabel = "",
+            targetEpisode = Episode(title = "Inception", url = "tmdb://movie/100"),
+            providers = listOf(site720, site1080, disabledSite),
+            preferredAudioLanguage = AudioLanguagePreference.TURKISH,
+            findMatch = { provider ->
+                when (provider.name) {
+                    "SiteA" -> {
+                        delay(50L)
+                        ProviderPlaybackOption("SiteA", "https://sitea.example.com/inception")
+                    }
+                    "SiteB" -> {
+                        delay(300L)
+                        ProviderPlaybackOption("SiteB", "https://siteb.example.com/inception")
+                    }
+                    else -> {
+                        disabledWasScanned = true
+                        ProviderPlaybackOption(provider.name, "https://disabled.example.com/inception")
+                    }
+                }
+            },
+            extractStream = { provider, opt ->
+                val url = if (provider.name == "SiteA") {
+                    "https://cdn-a.example.com/stream/master.m3u8"
+                } else {
+                    "https://cdn-b.example.com/stream/master.m3u8"
+                }
+                Result.success(
+                    MediaItem(
+                        title = "Inception",
+                        streamUrl = url,
+                        sourcePageUrl = opt.pageUrl,
+                        sourceOptions = listOf(
+                            StreamSourceOption(
+                                id = "${provider.name}_opt",
+                                label = "Türkçe Dublaj • VidMoly",
+                                languageLabel = "Türkçe Dublaj",
+                                embedUrl = opt.pageUrl,
+                                providerName = provider.name
+                            )
+                        ),
+                        activeSourceId = "${provider.name}_opt"
+                    )
+                )
+            },
+            probeM3u8ResolutionHeight = { media ->
+                val manifest = if (media.streamUrl.contains("cdn-a")) m3u8720 else m3u81080
+                PlaybackSourceScanCoordinator.parseMaxResolutionHeightFromM3u8(manifest)
+            },
+            onStateUpdated = { states.add(it) }
+        )
+
+        advanceTimeBy(100L)
+        runCurrent()
+        val midState = states.last()
+        assertTrue("Pre-scan should still be running while SiteB is scanning", midState.isScanning)
+        assertEquals(2, midState.totalSites)
+        assertEquals(1, midState.scannedCount)
+        assertEquals("720p", midState.bestVerifiedQualityLabel)
+
+        advanceUntilIdle()
+        val finalState = states.last()
+        assertFalse("Disabled site must never be scanned", disabledWasScanned)
+        assertFalse("Pre-scan must set isScanning to false upon completion", finalState.isScanning)
+        assertEquals(2, finalState.scannedCount)
+        assertEquals(2, finalState.sources.size)
+        assertEquals("1080p", finalState.bestVerifiedQualityLabel)
+        assertEquals("SiteB", finalState.sources.first().providerName)
+        assertEquals(1080, finalState.sources.first().verifiedHeight)
+    }
+
+    // Tarama tamamlandığında hiç kaynak bulunamadıysa isScanning=false ve "Kaynak Yok" döndüğünü doğrulayan test
+    @Test
+    fun `detail pre-scan finishes with isScanning false and Kaynak Yok when no sources found`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val site1 = SiteProvider(name = "EmptySite1", mainUrl = "https://empty1.example.com", isEnabled = true)
+        val site2 = SiteProvider(name = "EmptySite2", mainUrl = "https://empty2.example.com", isEnabled = true)
+        var latestState = DetailSourceScanState()
+
+        coordinator.startDetailPreScan(
+            scope = this,
+            dispatcher = dispatcher,
+            cacheKey = "tmdb://movie/404|tmdb://movie/404",
+            contentTitle = "Missing Movie",
+            targetEpisodeLabel = "",
+            targetEpisode = null,
+            providers = listOf(site1, site2),
+            findMatch = {
+                delay(50L)
+                null
+            },
+            extractStream = { _, _ -> Result.failure(Exception("Not found")) },
+            probeM3u8ResolutionHeight = { 0 },
+            onStateUpdated = { latestState = it }
+        )
+
+        advanceUntilIdle()
+
+        assertFalse("isScanning must be false after all sites finish", latestState.isScanning)
+        assertEquals(2, latestState.scannedCount)
+        assertEquals(2, latestState.totalSites)
+        assertTrue(latestState.sources.isEmpty())
+        assertEquals("Kaynak Yok", latestState.bestVerifiedQualityLabel)
+    }
+
+    // Detay ekranı kapanınca ön-taramanın iptal edildiğini ve kullanıcının seçtiği kaynağın doğrudan başlatıldığını doğrulayan test
+    @Test
+    fun `detail pre-scan cancels on dismiss and manual source selection launches chosen source directly`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val slowSite = SiteProvider(name = "SlowSite", mainUrl = "https://slow.example.com", isEnabled = true)
+        var slowFinished = false
+        var latestState = DetailSourceScanState()
+
+        coordinator.startDetailPreScan(
+            scope = this,
+            dispatcher = dispatcher,
+            cacheKey = "tmdb://movie/777|tmdb://movie/777",
+            contentTitle = "Slow Movie",
+            targetEpisodeLabel = "",
+            targetEpisode = null,
+            providers = listOf(slowSite),
+            findMatch = {
+                delay(5_000L)
+                slowFinished = true
+                ProviderPlaybackOption("SlowSite", "https://slow.example.com/watch")
+            },
+            extractStream = { _, opt ->
+                Result.success(baseMedia(streamUrl = "https://slow.example.com/1080p.m3u8").copy(sourcePageUrl = opt.pageUrl))
+            },
+            probeM3u8ResolutionHeight = { 1080 },
+            onStateUpdated = { latestState = it }
+        )
+
+        advanceTimeBy(100L)
+        runCurrent()
+        assertTrue(coordinator.isDetailScanRunning)
+
+        // Detay ekranı kapandığında tarama iptal edilir
+        coordinator.cancelDetailPreScan { latestState = it }
+        advanceUntilIdle()
+
+        assertFalse("Slow provider must be cancelled when detail screen closes", slowFinished)
+        assertFalse(coordinator.isDetailScanRunning)
+        assertFalse(latestState.isScanning)
+
+        // Kullanıcının listeden seçtiği belirli kaynak doğrudan başlatılır ve otomatik değiştirme kilitlenir
+        val source1080Opt = StreamSourceOption(
+            id = "src_a",
+            label = "Türkçe Altyazılı • 1080p",
+            languageLabel = "Türkçe Altyazılı",
+            embedUrl = "https://sitea.example.com/watch",
+            providerName = "SiteA"
+        )
+        val source720Opt = StreamSourceOption(
+            id = "src_b",
+            label = "Türkçe Dublaj • 720p",
+            languageLabel = "Türkçe Dublaj",
+            embedUrl = "https://siteb.example.com/watch",
+            providerName = "SiteB"
+        )
+        val sourceA = VerifiedDetailSource(
+            id = "src_a",
+            providerName = "SiteA",
+            streamUrl = "https://cdn-a.example.com/1080p.m3u8",
+            pageUrl = "https://sitea.example.com/watch",
+            serverName = "Rapidrame",
+            languageLabel = "Türkçe Altyazılı",
+            verifiedHeight = 1080,
+            verifiedQualityLabel = "1080p",
+            mediaItem = baseMedia(streamUrl = "https://cdn-a.example.com/1080p.m3u8"),
+            sourceOption = source1080Opt
+        )
+        val sourceB = VerifiedDetailSource(
+            id = "src_b",
+            providerName = "SiteB",
+            streamUrl = "https://cdn-b.example.com/720p.m3u8",
+            pageUrl = "https://siteb.example.com/watch",
+            serverName = "VidMoly",
+            languageLabel = "Türkçe Dublaj",
+            verifiedHeight = 720,
+            verifiedQualityLabel = "720p",
+            mediaItem = baseMedia(streamUrl = "https://cdn-b.example.com/720p.m3u8"),
+            sourceOption = source720Opt
+        )
+
+        val manualLaunch = PlaybackSourceScanCoordinator.buildManualSelectionPlaybackMedia(
+            selected = sourceB,
+            allSources = listOf(sourceA, sourceB),
+            displayTitle = "Test Movie",
+            resumePositionMs = 45_000L
+        )
+
+        assertTrue("manualSourceSelected must be true to prevent auto override", manualLaunch.manualSourceSelected)
+        assertEquals("https://cdn-b.example.com/720p.m3u8", manualLaunch.mediaItem.streamUrl)
+        assertEquals("src_b", manualLaunch.mediaItem.activeSourceId)
+        assertEquals("SiteB", manualLaunch.providerName)
+        assertEquals(45_000L, manualLaunch.mediaItem.startPositionMs)
+        assertTrue(
+            "Other discovered sources must be carried into player sourceOptions",
+            manualLaunch.mediaItem.sourceOptions.any { it.providerName == "SiteA" } &&
+                manualLaunch.mediaItem.sourceOptions.any { it.providerName == "SiteB" }
+        )
+        assertFalse(
+            "Seamless auto-upgrade must be blocked when manualSourceSelected is true",
+            PlaybackSourceScanCoordinator.shouldAllowSeamlessUpgrade(
+                videoQualityPreference = VideoQualityPreference.AUTO,
+                isManualQuality = false,
+                isManualSource = manualLaunch.manualSourceSelected,
+                candidateStreamUrl = sourceA.streamUrl,
+                rolledBackUpgradeUrls = emptySet()
+            )
+        )
+    }
+
+    // Dizi hedef bölüm çözümleme kuralı: S2 B5 yarım -> S2 B5, S2 B5 bitti -> S2 B6, sezon finali bitti -> S3 B1
+    @Test
+    fun `resolveNextTargetEpisode targets incomplete S2B5, next S2B6 after completion, and S3B1 after season finale`() {
+        val seriesId = "tmdb://tv/999"
+        val episodes = listOf(
+            Episode(title = "Bölüm 1", url = "$seriesId?season=1&episode=1", episodeCode = "S1 B1"),
+            Episode(title = "Bölüm 2", url = "$seriesId?season=1&episode=2", episodeCode = "S1 B2"),
+            Episode(title = "Bölüm 4", url = "$seriesId?season=2&episode=4", episodeCode = "S2 B4"),
+            Episode(title = "Bölüm 5", url = "$seriesId?season=2&episode=5", episodeCode = "S2 B5"),
+            Episode(title = "Bölüm 6", url = "$seriesId?season=2&episode=6", episodeCode = "S2 B6"),
+            Episode(title = "Yeni Sezon", url = "$seriesId?season=3&episode=1", episodeCode = "S3 B1"),
+            Episode(title = "Final", url = "$seriesId?season=3&episode=2", episodeCode = "S3 B2")
+        )
+
+        // 0) Hiç izlenmediyse -> S1 B1
+        val neverWatchedTarget = resolveNextTargetEpisode(seriesId, episodes, emptyMap())
+        assertEquals("S1 B1", neverWatchedTarget?.episodeCode)
+
+        // 1) S2 B5 yarım kaldıysa (< %90) -> S2 B5
+        val s2b5Url = "$seriesId?season=2&episode=5"
+        val s2b5HalfHistory = mapOf(
+            WatchProgressHelper.normalizeEpisodeKey(s2b5Url) to WatchProgress(
+                episodeKey = WatchProgressHelper.normalizeEpisodeKey(s2b5Url),
+                contentKey = seriesId,
+                title = "Test Series",
+                episodeCode = "S2 B5",
+                episodeUrl = s2b5Url,
+                contentDetailUrl = seriesId,
+                isSeries = true,
+                positionMs = 1_200_000L, // 20 dk / 50 dk = %40
+                durationMs = 3_000_000L,
+                lastWatchedAt = 1000L
+            )
+        )
+        val halfTarget = resolveNextTargetEpisode(seriesId, episodes, s2b5HalfHistory)
+        assertEquals("S2 B5", halfTarget?.episodeCode)
+
+        // 2) S2 B5 tamamlandıysa (>= %90 / isCompleted) -> S2 B6
+        val s2b5DoneHistory = mapOf(
+            WatchProgressHelper.normalizeEpisodeKey(s2b5Url) to WatchProgress(
+                episodeKey = WatchProgressHelper.normalizeEpisodeKey(s2b5Url),
+                contentKey = seriesId,
+                title = "Test Series",
+                episodeCode = "S2 B5",
+                episodeUrl = s2b5Url,
+                contentDetailUrl = seriesId,
+                isSeries = true,
+                positionMs = 2_850_000L, // %95
+                durationMs = 3_000_000L,
+                lastWatchedAt = 2000L
+            )
+        )
+        val nextInSeasonTarget = resolveNextTargetEpisode(seriesId, episodes, s2b5DoneHistory)
+        assertEquals("S2 B6", nextInSeasonTarget?.episodeCode)
+
+        // 3) Sezon 2 finali (S2 B6) tamamlandıysa -> S3 B1
+        val s2b6Url = "$seriesId?season=2&episode=6"
+        val seasonFinaleDoneHistory = s2b5DoneHistory + (
+            WatchProgressHelper.normalizeEpisodeKey(s2b6Url) to WatchProgress(
+                episodeKey = WatchProgressHelper.normalizeEpisodeKey(s2b6Url),
+                contentKey = seriesId,
+                title = "Test Series",
+                episodeCode = "S2 B6",
+                episodeUrl = s2b6Url,
+                contentDetailUrl = seriesId,
+                isSeries = true,
+                positionMs = 2_900_000L,
+                durationMs = 3_000_000L,
+                lastWatchedAt = 3000L
+            )
+        )
+        val nextSeasonTarget = resolveNextTargetEpisode(seriesId, episodes, seasonFinaleDoneHistory)
+        assertEquals("S3 B1", nextSeasonTarget?.episodeCode)
+
+        // 4) Tüm yayınlanmış bölümler bitmişse (S3 B2 tamamlandı) -> son mevcut bölüm S3 B2
+        val s3b2Url = "$seriesId?season=3&episode=2"
+        val allCompletedHistory = seasonFinaleDoneHistory + (
+            WatchProgressHelper.normalizeEpisodeKey(s3b2Url) to WatchProgress(
+                episodeKey = WatchProgressHelper.normalizeEpisodeKey(s3b2Url),
+                contentKey = seriesId,
+                title = "Test Series",
+                episodeCode = "S3 B2",
+                episodeUrl = s3b2Url,
+                contentDetailUrl = seriesId,
+                isSeries = true,
+                positionMs = 2_950_000L,
+                durationMs = 3_000_000L,
+                lastWatchedAt = 4000L
+            )
+        )
+        val lastAvailableTarget = resolveNextTargetEpisode(seriesId, episodes, allCompletedHistory)
+        assertEquals("S3 B2", lastAvailableTarget?.episodeCode)
     }
 }
