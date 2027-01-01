@@ -235,6 +235,7 @@ fun SettingsTabContent(
     onSetAppLanguage: (AppLanguage) -> Unit,
     onSetAppThemeMode: (AppThemeMode) -> Unit,
     onSetAppOrientationMode: (AppOrientationMode) -> Unit,
+    onSetLiveTvViewMode: (com.example.falcontv.data.model.LiveTvViewMode) -> Unit,
     onToggleHomeCategoryVisibility: (String, Boolean) -> Unit,
     isAnyModalOpen: Boolean = false,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
@@ -624,6 +625,30 @@ fun SettingsTabContent(
                         else -> AppOrientationMode.AUTO
                     }
                     onSetAppOrientationMode(mode)
+                },
+                onClick = {}
+            ),
+            SettingsRowModel(
+                id = "app_livetv_view_mode",
+                icon = Icons.Default.LiveTv,
+                title = "Canlı TV Görünümü",
+                subtitle = "3 Sütunlu Rehber / Görsel Vitrin",
+                badgeText = when (appSettings.liveTvViewMode) {
+                    com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL -> "Rehber"
+                    com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID -> "Vitrin"
+                },
+                isInlineChoice = true,
+                inlineChoices = listOf("Rehber", "Vitrin"),
+                inlineSelectedIndex = when (appSettings.liveTvViewMode) {
+                    com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL -> 0
+                    com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID -> 1
+                },
+                onInlineChoiceSelected = { index ->
+                    val mode = when (index) {
+                        1 -> com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID
+                        else -> com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL
+                    }
+                    onSetLiveTvViewMode(mode)
                 },
                 onClick = {}
             ),

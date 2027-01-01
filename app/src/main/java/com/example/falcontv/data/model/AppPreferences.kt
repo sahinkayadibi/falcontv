@@ -465,6 +465,11 @@ enum class AppOrientationMode {
     AUTO
 }
 
+enum class LiveTvViewMode {
+    GUIDE_3COL,
+    SHOWCASE_GRID
+}
+
 data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val language: AppLanguage = AppLanguage.TURKISH,
@@ -475,7 +480,8 @@ data class AppSettings(
     val updateFeedUrl: String = com.example.falcontv.data.update.AppUpdateHelper.DEFAULT_UPDATE_FEED_URL,
     val dismissedUpdateVersion: String = "",
     val lastNotifiedUpdateVersion: String = "",
-    val hiddenHomeCategoryIds: Set<String> = emptySet()
+    val hiddenHomeCategoryIds: Set<String> = emptySet(),
+    val liveTvViewMode: LiveTvViewMode = LiveTvViewMode.GUIDE_3COL
 ) {
     val safeHiddenHomeCategoryIds: Set<String>
         get() = sanitizeStringSet(hiddenHomeCategoryIds)
@@ -492,7 +498,8 @@ data class AppSettings(
             updateFeedUrl = safeValueOrDefault(updateFeedUrl, defaults.updateFeedUrl),
             dismissedUpdateVersion = safeValueOrDefault(dismissedUpdateVersion, defaults.dismissedUpdateVersion),
             lastNotifiedUpdateVersion = safeValueOrDefault(lastNotifiedUpdateVersion, defaults.lastNotifiedUpdateVersion),
-            hiddenHomeCategoryIds = safeHiddenHomeCategoryIds
+            hiddenHomeCategoryIds = safeHiddenHomeCategoryIds,
+            liveTvViewMode = safeValueOrDefault(liveTvViewMode, defaults.liveTvViewMode)
         )
     }
 
@@ -566,7 +573,8 @@ data class AppSettings(
                 updateFeedUrl = str("updateFeedUrl") ?: d.updateFeedUrl,
                 dismissedUpdateVersion = str("dismissedUpdateVersion") ?: d.dismissedUpdateVersion,
                 lastNotifiedUpdateVersion = str("lastNotifiedUpdateVersion") ?: d.lastNotifiedUpdateVersion,
-                hiddenHomeCategoryIds = stringSet("hiddenHomeCategoryIds")
+                hiddenHomeCategoryIds = stringSet("hiddenHomeCategoryIds"),
+                liveTvViewMode = enumOf("liveTvViewMode", LiveTvViewMode.values(), d.liveTvViewMode)
             ).normalized()
         }
 

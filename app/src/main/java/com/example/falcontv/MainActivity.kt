@@ -957,6 +957,7 @@ fun FalconTvApp(
                 onThemeModeChange = { viewModel.setAppThemeMode(it) },
                 onLanguageChange = { viewModel.setAppLanguage(it) },
                 onOrientationModeChange = { viewModel.setAppOrientationMode(it) },
+                onLiveTvViewModeChange = { viewModel.updateAppSettings { s -> s.copy(liveTvViewMode = it) } },
                 onShowSplashAnimationChange = { viewModel.setShowSplashAnimation(it) },
                 onPlayIntroSoundChange = { viewModel.setPlayIntroSound(it) },
                 savedOmdbApiKey = omdbApiKey,

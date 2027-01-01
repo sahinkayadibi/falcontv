@@ -1725,6 +1725,7 @@ fun AppSettingsSheet(
     onThemeModeChange: (AppThemeMode) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onOrientationModeChange: (AppOrientationMode) -> Unit,
+    onLiveTvViewModeChange: (com.example.falcontv.data.model.LiveTvViewMode) -> Unit,
     onShowSplashAnimationChange: (Boolean) -> Unit,
     onPlayIntroSoundChange: (Boolean) -> Unit,
     savedOmdbApiKey: String = "",
@@ -1918,6 +1919,32 @@ fun AppSettingsSheet(
                         label = strings.orientationAuto,
                         selected = settings.orientationMode == AppOrientationMode.AUTO,
                         onClick = { onOrientationModeChange(AppOrientationMode.AUTO) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Canlı TV Görünümü
+            SettingSectionCard(
+                icon = Icons.Default.Tv,
+                title = "Canlı TV Görünümü",
+                subtitle = "TV için 3 sütunlu rehber veya görsel vitrin",
+                highlighted = focusSection == "livetv_view_mode"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ChoiceChipOption(
+                        label = "3 Sütunlu Rehber",
+                        selected = settings.liveTvViewMode == com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL,
+                        onClick = { onLiveTvViewModeChange(com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ChoiceChipOption(
+                        label = "Görsel Vitrin (Izgara)",
+                        selected = settings.liveTvViewMode == com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID,
+                        onClick = { onLiveTvViewModeChange(com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID) },
                         modifier = Modifier.weight(1f)
                     )
                 }

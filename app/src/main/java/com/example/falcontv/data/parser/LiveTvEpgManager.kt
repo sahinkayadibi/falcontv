@@ -63,7 +63,8 @@ data class EpgSource(
 data class EpgProgram(
     val title: String,
     val startTime: Long,
-    val endTime: Long
+    val endTime: Long,
+    val iconUrl: String? = null
 ) {
     fun isActiveAt(nowMs: Long): Boolean = nowMs in startTime until endTime
 
@@ -80,7 +81,8 @@ data class EpgProgram(
 
 data class ChannelEpgInfo(
     val currentProgram: EpgProgram? = null,
-    val nextProgram: EpgProgram? = null
+    val nextProgram: EpgProgram? = null,
+    val upcomingPrograms: List<EpgProgram> = emptyList()
 ) {
     fun activeAt(nowMs: Long): EpgProgram? {
         currentProgram?.let { if (it.isActiveAt(nowMs)) return it }
@@ -252,16 +254,18 @@ class LiveTvEpgManager(context: Context) {
                         ?.takeIf { (it.title as String?)?.isNotBlank() == true && it.endTime > nowMs }
                     val validNext = info.nextProgram
                         ?.takeIf { (it.title as String?)?.isNotBlank() == true && it.endTime > nowMs }
+                    val validUpcoming = info.upcomingPrograms.filter { (it.title as String?)?.isNotBlank() == true && it.endTime > nowMs }
+                    
                     val normalized = if (validCurrent != null) {
-                        ChannelEpgInfo(currentProgram = validCurrent, nextProgram = validNext)
+                        ChannelEpgInfo(currentProgram = validCurrent, nextProgram = validNext, upcomingPrograms = validUpcoming)
                     } else if (validNext != null && validNext.isActiveAt(nowMs)) {
-                        ChannelEpgInfo(currentProgram = validNext, nextProgram = null)
+                        ChannelEpgInfo(currentProgram = validNext, nextProgram = validUpcoming.firstOrNull(), upcomingPrograms = validUpcoming.drop(1))
                     } else if (validNext != null) {
-                        ChannelEpgInfo(currentProgram = null, nextProgram = validNext)
+                        ChannelEpgInfo(currentProgram = null, nextProgram = validNext, upcomingPrograms = validUpcoming)
                     } else {
                         ChannelEpgInfo()
                     }
-                    if (normalized.currentProgram != null || normalized.nextProgram != null) {
+                    if (normalized.currentProgram != null || normalized.nextProgram != null || normalized.upcomingPrograms.isNotEmpty()) {
                         key to normalized
                     } else {
                         null
@@ -326,10 +330,19 @@ class LiveTvEpgManager(context: Context) {
 
         val finalMap = HashMap<String, ChannelEpgInfo>(combinedPrograms.size)
         combinedPrograms.forEach { (key, slot) ->
-            if (slot.current != null || slot.next != null) {
+            val sortedUpcoming = slot.upcomingCandidates.distinctBy { it.startTime }.sortedBy { it.startTime }.filter { it.endTime > nowMs }
+            val nextProg = slot.next ?: sortedUpcoming.firstOrNull()
+            val upcomings = if (slot.next != null) {
+                sortedUpcoming.filter { it.startTime > slot.next!!.startTime }
+            } else {
+                sortedUpcoming.drop(1)
+            }.take(4)
+            
+            if (slot.current != null || nextProg != null || upcomings.isNotEmpty()) {
                 finalMap[key] = ChannelEpgInfo(
                     currentProgram = slot.current,
-                    nextProgram = slot.next
+                    nextProgram = nextProg,
+                    upcomingPrograms = upcomings
                 )
             }
         }
@@ -490,18 +503,19 @@ class LiveTvEpgManager(context: Context) {
                                     if (isCurrent) {
                                         slot?.current == null || startMs >= slot.current!!.startTime
                                     } else {
-                                        slot?.next == null || startMs < slot.next!!.startTime
+                                        true
                                     }
                                 }
                                 if (!needsTitle) {
                                     skipCurrentElement(parser)
                                 } else {
-                                    val title = readProgrammeTitleAndFinish(parser)
+                                    val (title, iconUrl) = readProgrammeDetailsAndFinish(parser)
                                     if (title.isNotEmpty()) {
                                         val prog = EpgProgram(
                                             title = title,
                                             startTime = startMs,
-                                            endTime = endMs
+                                            endTime = endMs,
+                                            iconUrl = iconUrl
                                         )
                                         for (localKey in targetKeys) {
                                             val slot = sink.getOrPut(localKey) { MutableChannelPrograms() }
@@ -510,9 +524,7 @@ class LiveTvEpgManager(context: Context) {
                                                     slot.current = prog
                                                 }
                                             } else if (isNextCandidate) {
-                                                if (slot.next == null || prog.startTime < slot.next!!.startTime) {
-                                                    slot.next = prog
-                                                }
+                                                slot.upcomingCandidates.add(prog)
                                             }
                                             matchedLocalKeysInSource.add(localKey)
                                         }
@@ -546,10 +558,11 @@ class LiveTvEpgManager(context: Context) {
         return stored
     }
 
-    private fun readProgrammeTitleAndFinish(parser: XmlPullParser): String {
+    private fun readProgrammeDetailsAndFinish(parser: XmlPullParser): Pair<String, String?> {
         val depth = parser.depth
         var firstTitle = ""
         var turkishTitle = ""
+        var iconUrl: String? = null
         while (true) {
             val next = parser.next()
             if (next == XmlPullParser.END_DOCUMENT) break
@@ -564,12 +577,19 @@ class LiveTvEpgManager(context: Context) {
                             turkishTitle = text
                         }
                     }
+                } else if (parser.name.equals("icon", ignoreCase = true)) {
+                    val src = parser.getAttributeValue(null, "src")?.trim()
+                    if (!src.isNullOrEmpty() && iconUrl == null) {
+                        iconUrl = src
+                    }
+                    skipCurrentElement(parser)
                 } else {
                     skipCurrentElement(parser)
                 }
             }
         }
-        return turkishTitle.ifEmpty { firstTitle }
+        val finalTitle = turkishTitle.ifEmpty { firstTitle }
+        return finalTitle to iconUrl
     }
 
     private fun readSimpleElementText(parser: XmlPullParser): String {
@@ -600,7 +620,8 @@ class LiveTvEpgManager(context: Context) {
 
     internal data class MutableChannelPrograms(
         var current: EpgProgram? = null,
-        var next: EpgProgram? = null
+        var next: EpgProgram? = null,
+        val upcomingCandidates: MutableList<EpgProgram> = mutableListOf()
     )
 
     internal class ChannelLookupIndex private constructor(

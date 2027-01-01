@@ -134,6 +134,7 @@ import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.GenreCategory
 import com.example.falcontv.data.model.LiveTvChannel
+import com.example.falcontv.data.model.LiveTvViewMode
 import com.example.falcontv.data.model.StreamingPlatform
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.ChannelEpgInfo
@@ -833,6 +834,10 @@ fun GenrePosterTabContent(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveTvTabContent(
+    isLiveTvFullscreen: Boolean = false,
+    onFullscreenToggle: (Boolean) -> Unit = {},
+    liveTvViewMode: LiveTvViewMode = LiveTvViewMode.GUIDE_3COL,
+    onLiveTvViewModeChange: (LiveTvViewMode) -> Unit = {},
     categories: List<String>,
     selectedCategory: String,
     channels: List<LiveTvChannel>,
@@ -875,6 +880,39 @@ fun LiveTvTabContent(
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
+    
+    if (isTv) {
+        LiveTvTvGuide(
+            isLiveTvFullscreen = isLiveTvFullscreen,
+            onFullscreenToggle = onFullscreenToggle,
+            liveTvViewMode = liveTvViewMode,
+            onLiveTvViewModeChange = onLiveTvViewModeChange,
+            categories = categories,
+            selectedCategory = selectedCategory,
+            channels = channels,
+            searchQuery = searchQuery,
+            favoriteKeySet = favoriteKeySet,
+            liveTvEpgMap = liveTvEpgMap,
+            onSelectCategory = onSelectCategory,
+            onPlayChannel = onPlayChannel,
+            onToggleFavorite = onToggleFavorite,
+            onOpenM3uManager = onOpenM3uManager,
+            onOpenEpgManager = onOpenEpgManager,
+            onRefreshRemoteM3u = onRefreshRemoteM3u,
+            onRestoreHiddenDefaultChannels = onRestoreHiddenDefaultChannels,
+            onMoveChannel = onMoveChannel,
+            onCommitChannelOrder = onCommitChannelOrder,
+            lastLiveTvChannelKey = lastLiveTvChannelKey,
+            liveTvReturnScrollNonce = liveTvReturnScrollNonce,
+            onLiveTvReturnScrollConsumed = onLiveTvReturnScrollConsumed,
+            contentEntryFocusRequester = contentEntryFocusRequester,
+            onItemFocused = onItemFocused,
+            onRegisterRestoreFocus = onRegisterRestoreFocus,
+            onRegisterRestoreFocusTop = onRegisterRestoreFocusTop
+        )
+        return
+    }
+
     val scope = rememberCoroutineScope()
     val m3uFirstFocusRequester = remember { FocusRequester() }
     val categoryFirstFocusRequester = contentEntryFocusRequester

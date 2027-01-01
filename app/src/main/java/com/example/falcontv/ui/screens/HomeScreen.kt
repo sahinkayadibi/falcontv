@@ -109,6 +109,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -544,7 +545,14 @@ fun HomeScreen(
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val useSideRail = isTv || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    var isLiveTvFullscreen by rememberSaveable { mutableStateOf(false) }
+    val isTvLiveFullscreen = isTv && activeBottomTab == BottomNavTab.LIVE_TV && !isMyListView && isLiveTvFullscreen
+    val useSideRail = (isTv || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) && !isTvLiveFullscreen
+    LaunchedEffect(activeBottomTab, isMyListView) {
+        if (activeBottomTab != BottomNavTab.LIVE_TV || isMyListView) {
+            isLiveTvFullscreen = false
+        }
+    }
     val focusManager = LocalFocusManager.current
     val topBarFocusRequester = remember { FocusRequester() }
     val newEpisodeBannerFocusRequester = remember { FocusRequester() }
@@ -836,6 +844,7 @@ fun HomeScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
+            if (isTv && activeBottomTab == BottomNavTab.LIVE_TV) return@Scaffold
             val searchPlaceholder = when {
                 isMyListView -> strings.searchInListPlaceholder
                 activeBottomTab == BottomNavTab.DISCOVER -> when (discoverFilterTab) {
@@ -938,7 +947,7 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            if (!useSideRail) {
+            if (!useSideRail && !isTvLiveFullscreen) {
                 FalconBottomBar(
                     activeBottomTab = activeBottomTab,
                     onTabSelected = { tab ->
@@ -1528,6 +1537,12 @@ fun HomeScreen(
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.LIVE_TV) {
                         LiveTvTabContent(
+                            isLiveTvFullscreen = isLiveTvFullscreen,
+                            onFullscreenToggle = { isLiveTvFullscreen = it },
+                            liveTvViewMode = appSettings.liveTvViewMode,
+                            onLiveTvViewModeChange = {
+                                viewModel.updateAppSettings { s -> s.copy(liveTvViewMode = it) }
+                            },
                             categories = liveTvCategories,
                             selectedCategory = selectedLiveTvCategory,
                             channels = liveTvChannels,
@@ -1630,6 +1645,9 @@ fun HomeScreen(
                             onSetAppThemeMode = { viewModel.setAppThemeMode(it) },
                             onSetAppOrientationMode = {
                                 viewModel.updateAppSettings { s -> s.copy(orientationMode = it) }
+                            },
+                            onSetLiveTvViewMode = {
+                                viewModel.updateAppSettings { s -> s.copy(liveTvViewMode = it) }
                             },
                             onToggleHomeCategoryVisibility = { id, isVisible ->
                                 viewModel.toggleHomeCategoryVisibility(id, isVisible)
