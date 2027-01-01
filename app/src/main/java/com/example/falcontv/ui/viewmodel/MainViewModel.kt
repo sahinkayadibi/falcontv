@@ -384,12 +384,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playerLoadingStage.value = PlayerLoadingStage.IDLE
     }
 
-    private val qualityUpgradeLock = Any()
+    internal val qualityUpgradeLock = Any()
     private var activePlaybackVideoWidth: Int = 0
     private var activePlaybackVideoHeight: Int = 0
     private var activePlaybackMaxTrackTier: Int = 0
-    private var activePlaybackManualQuality: Boolean = false
-    private var activePlaybackManualSource: Boolean = false
+    internal var activePlaybackManualQuality: Boolean = false
+    internal var activePlaybackManualSource: Boolean = false
     private var activePlaybackPositionMs: Long = 0L
     private var activePlaybackDurationMs: Long = 0L
     private var activePlaybackAudioLabel: String = ""
@@ -397,6 +397,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val rolledBackUpgradeUrls = mutableSetOf<String>()
     private var backgroundEnrichmentJob: Job? = null
     private var background1080pScanJob: Job? = null
+    internal val sourceScanCoordinator = PlaybackSourceScanCoordinator()
+    internal val playbackSessionId: Int
+        get() = sourceScanCoordinator.sessionId
 
     private val _playingWebPage = MutableStateFlow<Pair<String, String>?>(null)
     val playingWebPage: StateFlow<Pair<String, String>?> = _playingWebPage.asStateFlow()
@@ -439,7 +442,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionFailedEmbedUrls = ConcurrentHashMap.newKeySet<String>()
     private val sessionFailedProviders = ConcurrentHashMap.newKeySet<String>()
 
-    private fun resetPlaybackRecoverySession() {
+    internal fun resetPlaybackRecoverySession() {
+        sourceScanCoordinator.resetSession()
         sessionRefreshedCacheUrls.clear()
         sessionFailedSourceIds.clear()
         sessionFailedEmbedUrls.clear()
@@ -8033,6 +8037,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 3) Sequentially searches and tries all remaining enabled site providers.
      * Returns [PlaybackRecoveryResult.Exhausted] only when every source has failed.
      */
+    internal fun resolveQualityRank(label: String, url: String, currentHeight: Int = 0): Int =
+        PlaybackSourceScanCoordinator.resolveQualityRank(label, url, currentHeight)
+
     suspend fun recoverFromPlaybackError(
         failedMedia: MediaItem,
         resumePositionMs: Long,
@@ -8189,16 +8196,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
         val queries = ProviderContentMatcher.buildSearchQueries(searchTitle, originalTitle)
-        for (provider in candidateProviders) {
-            if (_playingMedia.value?.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
-            val provKey = provider.name.lowercase(Locale.ROOT)
-            if (!sessionFailedProviders.add(provKey)) continue
 
-            onStatusBanner("Yedek kaynak aranıyor: ${provider.name}...")
-            val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
-            val providerTimeoutMs = if (provider.isCustom) 14_000L else 10_000L
-            val (matchedOpt, _) = try {
-                withTimeoutOrNull(providerTimeoutMs) {
+        return sourceScanCoordinator.scanProvidersInParallel(
+            scope = viewModelScope,
+            dispatcher = Dispatchers.IO,
+            failedMediaId = failedMedia.id,
+            currentMedia = current,
+            safeResumeMs = safeResumeMs,
+            candidateProviders = candidateProviders,
+            sessionFailedProviders = sessionFailedProviders,
+            sessionFailedEmbedUrls = sessionFailedEmbedUrls,
+            getCurrentPlayingMedia = { _playingMedia.value },
+            onStatusBanner = onStatusBanner,
+            onProviderSearchError = { provider, error ->
+                StreamPlaybackUtils.logSourceFailure(
+                    stage = "AutoFailoverSearch",
+                    sourceLabel = provider.name,
+                    targetUrl = repository.resolveProviderUrl(provider),
+                    referer = repository.resolveProviderUrl(provider),
+                    error = error
+                )
+            },
+            onProviderExtractError = { provider, pageUrl, error ->
+                StreamPlaybackUtils.logSourceFailure(
+                    stage = "AutoFailoverProvider",
+                    sourceLabel = provider.name,
+                    targetUrl = pageUrl,
+                    referer = pageUrl,
+                    error = error
+                )
+            },
+            findMatch = { provider ->
+                val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
+                val providerTimeoutMs = if (provider.isCustom) 14_000L else 10_000L
+                val (matchedOpt, _) = withTimeoutOrNull(providerTimeoutMs) {
                     findMatchForProvider(
                         provider = provider,
                         queries = providerQueries,
@@ -8209,54 +8240,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         episodeCode = episodeCode
                     )
                 } ?: (null to null)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                StreamPlaybackUtils.logSourceFailure(
-                    stage = "AutoFailoverSearch",
-                    sourceLabel = provider.name,
-                    targetUrl = repository.resolveProviderUrl(provider),
-                    referer = repository.resolveProviderUrl(provider),
-                    error = e
-                )
-                null to null
-            }
-
-            val pageUrl = matchedOpt?.pageUrl ?: continue
-            if (!sessionFailedEmbedUrls.add(pageUrl)) continue
-
-            onStatusBanner("Alternatif kaynağa geçiliyor: ${provider.name}...")
-            val extractRes = repository.extractEpisodeStream(pageUrl)
-            if (_playingMedia.value?.id != failedMedia.id) return PlaybackRecoveryResult.Exhausted
-            val newMedia = extractRes.getOrNull()
-            if (newMedia != null && newMedia.streamUrl.isNotBlank()) {
-                val taggedOptions = newMedia.sourceOptions.map { opt ->
-                    if (opt.providerName.isBlank()) opt.copy(providerName = provider.name) else opt
-                }
-                val latestPlaying = _playingMedia.value ?: current
-                val mergedOptions = (latestPlaying.sourceOptions + taggedOptions).distinctBy { it.id }
+                matchedOpt
+            },
+            extractStream = { pageUrl -> repository.extractEpisodeStream(pageUrl) },
+            onFirstValidMedia = { provider, _, updatedMedia ->
                 updatePlaybackSettings(syncToCloud = false) { it.copy(lastUsedProviderName = provider.name) }
-                _playingMedia.value = newMedia.copy(
-                    id = current.id,
-                    title = current.title,
-                    category = provider.name,
-                    sourceOptions = mergedOptions,
-                    startPositionMs = safeResumeMs,
-                    sourcePageUrl = pageUrl,
-                    isFromCache = false
-                )
-                return PlaybackRecoveryResult.Switched(newMedia.streamUrl)
+                _playingMedia.value = updatedMedia
+            },
+            onAdditionalSourceOptions = { updatedMedia ->
+                _playingMedia.value = updatedMedia
+            },
+            getActiveVideoHeight = { activePlaybackVideoHeight },
+            canTriggerSeamlessUpgrade = { candidateStreamUrl ->
+                synchronized(qualityUpgradeLock) {
+                    PlaybackSourceScanCoordinator.shouldAllowSeamlessUpgrade(
+                        videoQualityPreference = _playbackSettings.value.videoQuality,
+                        isManualQuality = activePlaybackManualQuality,
+                        isManualSource = activePlaybackManualSource,
+                        candidateStreamUrl = candidateStreamUrl,
+                        rolledBackUpgradeUrls = rolledBackUpgradeUrls
+                    )
+                }
+            },
+            onUpgradeCandidate = { upgrade ->
+                _pendingQualityUpgrade.value = upgrade
             }
-            StreamPlaybackUtils.logSourceFailure(
-                stage = "AutoFailoverProvider",
-                sourceLabel = provider.name,
-                targetUrl = pageUrl,
-                referer = pageUrl,
-                error = extractRes.exceptionOrNull()
-            )
-        }
-
-        return PlaybackRecoveryResult.Exhausted
+        )
     }
 
     fun buildSubtitleSearchContextForCurrentPlayback(): SubtitleSearchContext {

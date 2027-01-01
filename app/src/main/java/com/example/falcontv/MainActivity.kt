@@ -85,13 +85,13 @@ import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvFocusHighlight
 import com.example.falcontv.ui.theme.FalcontvTheme
+import androidx.activity.viewModels
 import com.example.falcontv.ui.theme.ProvideFalconStrings
 import com.example.falcontv.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
-    private var notificationUpdateTapCount by mutableIntStateOf(0)
-    private var pendingNotificationSeries by mutableStateOf<Pair<Long, Pair<String, ContentItem>>?>(null)
+    private val viewModel: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,16 +99,12 @@ class MainActivity : ComponentActivity() {
         UpdateNotificationHelper.ensureNotificationChannel(this)
         NewEpisodeNotificationHelper.ensureNotificationChannel(this)
         FalconBackgroundWorker.schedule(this)
+        
         handleLaunchIntent(intent)
+        
         setContent {
             FalconTvApp(
-                notificationUpdateTapCount = notificationUpdateTapCount,
-                pendingNotificationSeries = pendingNotificationSeries,
-                onNotificationSeriesHandled = { handledToken ->
-                    if (pendingNotificationSeries?.first == handledToken) {
-                        pendingNotificationSeries = null
-                    }
-                }
+                viewModel = viewModel
             )
         }
     }
@@ -137,21 +133,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_CHECK, false) == true) {
+        if (intent == null) return
+        
+        val isUpdateCheck = intent.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_CHECK, false)
+        val isBgWorkerUpdate = intent.getBooleanExtra(FalconBackgroundWorker.EXTRA_OPEN_UPDATE, false)
+        if (isUpdateCheck || isBgWorkerUpdate) {
             intent.removeExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_CHECK)
-            notificationUpdateTapCount++
+            intent.removeExtra(FalconBackgroundWorker.EXTRA_OPEN_UPDATE)
+            viewModel.handleNotificationUpdateTap()
         }
+
+        val isBgWorkerContent = intent.getBooleanExtra(FalconBackgroundWorker.EXTRA_OPEN_CONTENT, false)
+        if (isBgWorkerContent) {
+            intent.removeExtra(FalconBackgroundWorker.EXTRA_OPEN_CONTENT)
+        }
+
         NewEpisodeNotificationHelper.consumeSeriesLaunchFromIntent(intent)?.let { launched ->
-            pendingNotificationSeries = System.nanoTime() to launched
+            viewModel.handleNotificationSeriesTap(
+                seriesId = launched.first,
+                contentItem = launched.second
+            )
         }
     }
 }
 
 @Composable
 fun FalconTvApp(
-    notificationUpdateTapCount: Int = 0,
-    pendingNotificationSeries: Pair<Long, Pair<String, ContentItem>>? = null,
-    onNotificationSeriesHandled: (Long) -> Unit = {},
     viewModel: MainViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -258,23 +265,7 @@ fun FalconTvApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(notificationUpdateTapCount) {
-        if (notificationUpdateTapCount > 0) {
-            showSplashOverlay = false
-            viewModel.handleNotificationUpdateTap()
-        }
-    }
 
-    LaunchedEffect(pendingNotificationSeries) {
-        val pending = pendingNotificationSeries ?: return@LaunchedEffect
-        val (token, seriesPayload) = pending
-        showSplashOverlay = false
-        viewModel.handleNotificationSeriesTap(
-            seriesId = seriesPayload.first,
-            contentItem = seriesPayload.second
-        )
-        onNotificationSeriesHandled(token)
-    }
 
     val isTvDevice = remember(context) { isTelevisionDevice(context) }
 

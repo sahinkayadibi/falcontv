@@ -2480,7 +2480,15 @@ fun VideoPlayerScreen(
             errorMessage = null
             visibleUpgradePrompt = null
             if (showAutoToast) {
-                qualityUpgradeToastText = "1080p kaynağa geçildi"
+                val qualityLabel = when (upgrade.candidateTier) {
+                    5 -> "4K"
+                    4 -> "1440p"
+                    3 -> "1080p"
+                    2 -> "720p"
+                    1 -> "480p"
+                    else -> "Yüksek Kalite"
+                }
+                qualityUpgradeToastText = "Daha yüksek kaliteye geçildi ($qualityLabel)"
             }
             latestOnSeamlessQualityUpgradeApplied(upgrade.copy(mediaItem = targetMedia))
             Log.d(
@@ -9679,7 +9687,7 @@ private fun PausedContentSideCard(
             }
             Column(
                 modifier = Modifier.padding(if (isTv) 13.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 4.dp)
             ) {
                 // Top row: Poster thumbnail + Type/Genre badges + Title / Episode / Metadata
                 Row(
@@ -9741,6 +9749,15 @@ private fun PausedContentSideCard(
                                     )
                                 }
                             }
+                            if (info.year.isNotBlank()) {
+                                Text(
+                                    text = "• ${info.year}",
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         Text(
@@ -9764,9 +9781,8 @@ private fun PausedContentSideCard(
                             )
                         }
 
-                        val metaTokens = remember(info.year, info.duration) {
+                        val metaTokens = remember(info.duration) {
                             buildList {
-                                if (info.year.isNotBlank()) add(info.year)
                                 if (info.duration.isNotBlank()) add(info.duration)
                             }
                         }
@@ -9809,16 +9825,15 @@ private fun PausedContentSideCard(
                 }
 
                 if (info.description.isNotBlank()) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
                     Text(
                         text = info.description,
                         color = Color.White.copy(alpha = 0.86f),
                         fontSize = if (isTv) 12.sp else 11.sp,
                         lineHeight = if (isTv) 17.sp else 14.5.sp,
                         maxLines = when {
-                            isTv -> 10
-                            isCompactHorizontal -> 6
-                            else -> 4
+                            isTv -> 11
+                            isCompactHorizontal -> 7
+                            else -> 5
                         },
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
