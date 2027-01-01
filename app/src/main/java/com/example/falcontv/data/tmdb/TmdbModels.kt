@@ -387,7 +387,7 @@ data class TmdbMovieDetail(
         get() = if (backdropPath != null) "https://image.tmdb.org/t/p/w1280$backdropPath" else ""
 
     val formattedDuration: String
-        get() = if (runtime != null && runtime > 0) "${runtime / 60}s ${runtime % 60}dk" else "2s 15dk"
+        get() = if (runtime != null && runtime > 0) "${runtime / 60}s ${runtime % 60}dk" else ""
 
     val releaseYear: String
         get() = releaseDate?.take(4) ?: ""
@@ -428,6 +428,7 @@ data class TmdbTvDetail(
     @SerializedName("original_language") val originalLanguage: String? = null,
     @SerializedName("external_ids") val externalIds: TmdbExternalIdsResponse? = null,
     @SerializedName("last_episode_to_air") val lastEpisodeToAir: TmdbLastEpisodeToAir? = null,
+    @SerializedName("episode_run_time") val episodeRunTime: List<Int>? = null,
     @SerializedName("networks") val networks: List<TmdbNetwork>? = null,
     @SerializedName("watch/providers") val watchProviders: TmdbItemWatchProvidersResponse? = null,
     @SerializedName("content_ratings") val contentRatings: TmdbContentRatingsResponse? = null,
@@ -463,7 +464,8 @@ data class TmdbLastEpisodeToAir(
     @SerializedName("name") val name: String? = null,
     @SerializedName("episode_number") val episodeNumber: Int = 0,
     @SerializedName("season_number") val seasonNumber: Int = 0,
-    @SerializedName("air_date") val airDate: String? = null
+    @SerializedName("air_date") val airDate: String? = null,
+    @SerializedName("runtime") val runtime: Int? = null
 )
 
 data class TmdbTvSeasonSummary(

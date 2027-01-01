@@ -756,6 +756,8 @@ private class GracefulSubtitleDataSource(
 data class PlayerPausedContentInfo(
     val title: String,
     val episodeLabel: String = "",
+    val episodeCode: String = "",
+    val episodeTitle: String = "",
     val posterUrl: String = "",
     val backdropUrl: String = "",
     val logoUrl: String = "",
@@ -765,6 +767,7 @@ data class PlayerPausedContentInfo(
     val genresLabel: String = "",
     val description: String = "",
     val isSeries: Boolean = false,
+    val episodeRating: String = "",
     val smartSigns: List<SmartSign> = emptyList()
 )
 
@@ -9729,11 +9732,32 @@ private fun PausedContentSideCard(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
+                        // 1. Satır: [★ 8.2] + [DİZİ / FİLM] + [Türler]
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            if (info.rating.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFBBF24),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = info.rating,
+                                        color = Color(0xFFFBBF24),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
@@ -9767,49 +9791,121 @@ private fun PausedContentSideCard(
                                     )
                                 }
                             }
-                            if (info.year.isNotBlank()) {
+                        }
+
+                        // 2. Satır: Başlık + Yıl (ve filmler için süre)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = info.title,
+                                color = Color.White,
+                                fontSize = if (isTv) 15.sp else 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+
+                            val showYear = info.year.isNotBlank() && !info.title.contains(info.year)
+                            val rightPart = buildString {
+                                if (showYear) append(info.year)
+                                if (!info.isSeries && info.duration.isNotBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(info.duration)
+                                }
+                            }
+                            if (rightPart.isNotBlank()) {
                                 Text(
-                                    text = "• ${info.year}",
+                                    text = rightPart,
                                     color = Color.White.copy(alpha = 0.72f),
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
 
-                        Text(
-                            text = info.title,
-                            color = Color.White,
-                            fontSize = if (isTv) 15.sp else 13.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            lineHeight = if (isTv) 19.sp else 16.sp
-                        )
-
-                        if (info.episodeLabel.isNotBlank()) {
-                            Text(
-                                text = info.episodeLabel,
-                                color = Color(0xFF93C5FD),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        // 3. Satır (Diziler): Sx By • bölüm adı • süre • bölüm puanı
+                        val resolvedEpCode = info.episodeCode.trim()
+                        val resolvedEpTitle = info.episodeTitle.trim().ifBlank {
+                            if (resolvedEpCode.isBlank()) info.episodeLabel.trim() else ""
+                        }
+                        val hasSeriesRowContent = info.isSeries && (
+                            resolvedEpCode.isNotBlank() ||
+                                resolvedEpTitle.isNotBlank() ||
+                                info.duration.isNotBlank() ||
+                                info.episodeRating.isNotBlank()
                             )
-                        }
-
-                        val metaTokens = remember(info.duration) {
-                            buildList {
-                                if (info.duration.isNotBlank()) add(info.duration)
-                            }
-                        }
-                        if (info.rating.isNotBlank() || metaTokens.isNotEmpty()) {
+                        if (hasSeriesRowContent) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (info.rating.isNotBlank()) {
+                                var hasPrecedingToken = false
+                                if (resolvedEpCode.isNotBlank()) {
+                                    Text(
+                                        text = resolvedEpCode,
+                                        color = Color(0xFF93C5FD),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    hasPrecedingToken = true
+                                }
+                                if (resolvedEpTitle.isNotBlank()) {
+                                    if (hasPrecedingToken) {
+                                        Text(
+                                            text = "•",
+                                            color = Color.White.copy(alpha = 0.5f),
+                                            fontSize = 11.sp,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Text(
+                                        text = resolvedEpTitle,
+                                        color = Color(0xFF93C5FD),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    hasPrecedingToken = true
+                                }
+                                if (info.duration.isNotBlank()) {
+                                    if (hasPrecedingToken) {
+                                        Text(
+                                            text = "•",
+                                            color = Color.White.copy(alpha = 0.5f),
+                                            fontSize = 11.sp,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Text(
+                                        text = info.duration,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    hasPrecedingToken = true
+                                }
+                                if (info.episodeRating.isNotBlank()) {
+                                    if (hasPrecedingToken) {
+                                        Text(
+                                            text = "•",
+                                            color = Color.White.copy(alpha = 0.5f),
+                                            fontSize = 11.sp,
+                                            softWrap = false
+                                        )
+                                    }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -9818,24 +9914,17 @@ private fun PausedContentSideCard(
                                             imageVector = Icons.Default.Star,
                                             contentDescription = null,
                                             tint = Color(0xFFFBBF24),
-                                            modifier = Modifier.size(12.dp)
+                                            modifier = Modifier.size(11.dp)
                                         )
                                         Text(
-                                            text = info.rating,
+                                            text = info.episodeRating,
                                             color = Color(0xFFFBBF24),
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
-                                }
-                                if (metaTokens.isNotEmpty()) {
-                                    Text(
-                                        text = metaTokens.joinToString(" • "),
-                                        color = Color.White.copy(alpha = 0.72f),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }

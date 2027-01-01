@@ -11,6 +11,7 @@ import android.os.Build
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -66,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
@@ -82,7 +84,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -223,35 +230,44 @@ fun Modifier.tvSafeOverscanPadding(
  */
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(14.dp),
-    borderColor: Color = Color.Unspecified,
+    borderColor: Color = Color.White,
     borderWidth: Dp = 2.5.dp,
-    scaleOnFocus: Float = 1.05f,
+    scaleOnFocus: Float = 1.04f,
     focusedBackgroundColor: Color = Color.Transparent,
     glowColor: Color = Color.Unspecified
 ): Modifier = composed {
-    val themeAccent = MaterialTheme.colorScheme.primary
-    val resolvedBorderColor = if (borderColor == Color.Unspecified) themeAccent else borderColor
-    val resolvedGlowColor = if (glowColor == Color.Unspecified) themeAccent else glowColor
     var isFocused by remember { mutableStateOf(false) }
+
+    val pulseAlpha = if (isFocused) {
+        val infiniteTransition = rememberInfiniteTransition(label = "focusPulseTransition")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "focusAlpha"
+        )
+        animated
+    } else {
+        0f
+    }
+
     val scale by animateFloatAsState(
         targetValue = if (isFocused) scaleOnFocus else 1f,
         animationSpec = tween(durationMillis = 180),
         label = "tv_focus_scale"
     )
+
     this
         .onFocusChanged { isFocused = it.hasFocus }
-        .scale(scale)
-        .then(
-            if (isFocused) {
-                Modifier.shadow(
-                    elevation = 12.dp,
-                    shape = shape,
-                    ambientColor = resolvedGlowColor,
-                    spotColor = resolvedGlowColor
-                )
-            } else Modifier
-        )
-        .clip(shape)
+        .zIndex(if (isFocused) 1f else 0f)
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            clip = false
+        }
         .then(
             if (isFocused && focusedBackgroundColor != Color.Transparent) {
                 Modifier.background(focusedBackgroundColor, shape)
@@ -259,13 +275,31 @@ fun Modifier.tvFocusHighlight(
                 Modifier
             }
         )
-        .then(
+        .drawWithContent {
+            drawContent()
             if (isFocused) {
-                Modifier.border(BorderStroke(borderWidth, resolvedBorderColor), shape)
-            } else {
-                Modifier
+                val strokePx = borderWidth.toPx()
+                val gapPx = 1.5.dp.toPx()
+                val outsetPx = gapPx + strokePx / 2f
+                val expandedSize = Size(
+                    width = this.size.width + outsetPx * 2f,
+                    height = this.size.height + outsetPx * 2f
+                )
+                val outline = shape.createOutline(expandedSize, layoutDirection, this)
+                translate(left = -outsetPx, top = -outsetPx) {
+                    drawOutline(
+                        outline = outline,
+                        color = Color.White.copy(alpha = pulseAlpha * 0.28f),
+                        style = Stroke(width = strokePx + 3.dp.toPx())
+                    )
+                    drawOutline(
+                        outline = outline,
+                        color = Color.White.copy(alpha = pulseAlpha),
+                        style = Stroke(width = strokePx)
+                    )
+                }
             }
-        )
+        }
 }
 
 /**

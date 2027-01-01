@@ -257,6 +257,7 @@ fun ContentDetailScreen(
     val isHorizontalLayout = isTv || isLandscape
     val coroutineScope = rememberCoroutineScope()
     val primaryPlayFocusRequester = remember { FocusRequester() }
+    val qualityBadgeFocusRequester = remember { FocusRequester() }
     val activeTabFocusRequester = remember { FocusRequester() }
     val franchiseFocusRequester = remember { FocusRequester() }
     val productionDetailsFocusRequester = remember { FocusRequester() }
@@ -839,10 +840,14 @@ fun ContentDetailScreen(
 
     // TV modunda detay ekranı açıldığında D-Pad odağını otomatik olarak birincil Oynat / İzlemeye Devam Et butonuna al
 
-    LaunchedEffect(Unit, detail.title, detail.episodes.size, resumeCandidate?.first?.url, isTv) {
+    LaunchedEffect(detailUrl, detail.title, isTv) {
         if (isTv) {
-            repeat(8) { attempt ->
-                delay(if (attempt == 0) 80L else 50L)
+            repeat(12) { attempt ->
+                if (attempt == 0) {
+                    withFrameNanos { }
+                } else {
+                    delay(40L)
+                }
                 if (primaryPlayFocusRequester.safeRequestFocus()) {
                     return@LaunchedEffect
                 }
@@ -994,6 +999,13 @@ fun ContentDetailScreen(
                                 .align(Alignment.TopEnd)
                                 .padding(16.dp)
                                 .background(Color.Black.copy(alpha = 0.4f), CircleShape)
+                                .then(
+                                    if (isTv) {
+                                        Modifier.focusProperties { canFocus = false }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
                         }
@@ -1001,7 +1013,8 @@ fun ContentDetailScreen(
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = 32.dp, bottom = 24.dp),
+                                .fillMaxWidth()
+                                .padding(start = 32.dp, end = 32.dp, bottom = 24.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
                             Box(modifier = Modifier.width(160.dp).aspectRatio(2f/3f)) {
@@ -1067,7 +1080,9 @@ fun ContentDetailScreen(
                             }
 
                             Column(
-                                modifier = Modifier.padding(start = 24.dp).widthIn(max = 600.dp),
+                                modifier = Modifier
+                                    .padding(start = 24.dp)
+                                    .weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 var horizontalLogoLoadFailed by remember(detail.logoUrl) { mutableStateOf(false) }
@@ -1090,7 +1105,8 @@ fun ContentDetailScreen(
                                         color = Color.White,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 600.dp)
                                     )
                                 }
 
@@ -1122,7 +1138,10 @@ fun ContentDetailScreen(
                                     tmdbVoteCount = detail.tmdbVoteCount,
                                     onTmdbBadgeClick = onTmdbBadgeClick,
                                     resolvedImdbRating = resolvedImdbRating,
-                                    onImdbBadgeClick = onImdbBadgeClick
+                                    onImdbBadgeClick = onImdbBadgeClick,
+                                    qualityBadgeFocusRequester = qualityBadgeFocusRequester,
+                                    qualityBadgeDownFocusRequester = primaryPlayFocusRequester,
+                                    isTv = isTv
                                 )
 
                                 Text(
@@ -1138,7 +1157,7 @@ fun ContentDetailScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.focusGroup()
                                 ) {
@@ -1161,7 +1180,14 @@ fun ContentDetailScreen(
                                         modifier = Modifier
                                             .height(44.dp)
                                             .focusRequester(primaryPlayFocusRequester)
-                                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderColor = themeAccentColor, borderWidth = 3.dp, scaleOnFocus = 1.05f)
+                                            .focusProperties {
+                                                left = FocusRequester.Cancel
+                                                up = qualityBadgeFocusRequester
+                                            }
+                                            .tvFocusHighlight(
+                                                shape = RoundedCornerShape(8.dp),
+                                                scaleOnFocus = 1.04f
+                                            )
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(Icons.Default.PlayArrow, contentDescription = "Oynat", tint = themeOnAccentColor)
@@ -1184,14 +1210,18 @@ fun ContentDetailScreen(
                                                     else -> "Oynat"
                                                 },
                                                 fontWeight = FontWeight.Bold,
-                                                color = themeOnAccentColor
+                                                color = themeOnAccentColor,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
 
                                     val actionModifier = Modifier
                                         .height(44.dp)
-                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.05f)
+                                        .focusProperties { up = qualityBadgeFocusRequester }
+                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.04f)
 
                                     Surface(
                                         shape = CircleShape,
@@ -1200,11 +1230,18 @@ fun ContentDetailScreen(
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                            modifier = Modifier.padding(horizontal = 14.dp)
                                         ) {
                                             Icon(Icons.Default.Movie, contentDescription = "Fragman", tint = Color(0xFFFF4757), modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Fragman", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Fragman",
+                                                fontSize = 13.sp,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                     }
 
@@ -1219,11 +1256,18 @@ fun ContentDetailScreen(
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                            modifier = Modifier.padding(horizontal = 14.dp)
                                         ) {
                                             Icon(if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Favori", tint = if (isFavorite) Color(0xFFE11D48) else Color.White, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(if (isFavorite) "Favori" else "Favorile", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isFavorite) "Favori" else "Favorile",
+                                                fontSize = 13.sp,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                     }
 
@@ -1238,34 +1282,51 @@ fun ContentDetailScreen(
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                            modifier = Modifier.padding(horizontal = 14.dp)
                                         ) {
                                             Icon(if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, contentDescription = "Kaydet", tint = if (isSaved) themeAccentColor else Color.White, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(if (isSaved) "Kaydedildi" else "Kaydet", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isSaved) "Kaydedildi" else "Kaydet",
+                                                fontSize = 13.sp,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                     }
-                                    
+
                                     Surface(
                                         shape = CircleShape,
                                         color = Color.White.copy(alpha = 0.15f),
-                                        modifier = actionModifier.clickable {
-                                            val isNowHidden = onToggleHidden()
-                                            if (isNowHidden) {
-                                                Toast.makeText(context, "${detail.title} gizlendi", Toast.LENGTH_SHORT).show()
-                                                onDismiss()
-                                            } else {
-                                                Toast.makeText(context, "${detail.title} tekrar görünür yapıldı", Toast.LENGTH_SHORT).show()
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .focusProperties {
+                                                up = qualityBadgeFocusRequester
+                                                right = FocusRequester.Cancel
                                             }
-                                        }
+                                            .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.04f)
+                                            .clickable {
+                                                val isNowHidden = onToggleHidden()
+                                                if (isNowHidden) {
+                                                    Toast.makeText(context, "${detail.title} gizlendi", Toast.LENGTH_SHORT).show()
+                                                    onDismiss()
+                                                } else {
+                                                    Toast.makeText(context, "${detail.title} tekrar görünür yapıldı", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.fillMaxSize()
                                         ) {
-                                            Icon(if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Gizle", tint = if (isHidden) themeAccentColor else Color.White, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(if (isHidden) "Gizlendi" else "Gizle", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                            Icon(
+                                                imageVector = if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                contentDescription = if (isHidden) "Göster" else "Gizle",
+                                                tint = if (isHidden) themeAccentColor else Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1478,6 +1539,9 @@ fun ContentDetailScreen(
                             onTmdbBadgeClick = onTmdbBadgeClick,
                             resolvedImdbRating = resolvedImdbRating,
                             onImdbBadgeClick = onImdbBadgeClick,
+                            qualityBadgeFocusRequester = qualityBadgeFocusRequester,
+                            qualityBadgeDownFocusRequester = primaryPlayFocusRequester,
+                            isTv = isTv,
                             modifier = Modifier.padding(bottom = 2.dp)
                         )
                     }
@@ -1521,13 +1585,12 @@ fun ContentDetailScreen(
                                 .focusRequester(primaryPlayFocusRequester)
                                 .focusProperties {
                                     left = FocusRequester.Cancel
+                                    up = qualityBadgeFocusRequester
                                     if (!hasReplay) right = FocusRequester.Cancel
                                 }
                                 .tvFocusHighlight(
                                     shape = RoundedCornerShape(30.dp),
-                                    borderColor = themeAccentColor,
-                                    borderWidth = 3.dp,
-                                    scaleOnFocus = 1.03f
+                                    scaleOnFocus = 1.04f
                                 )
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1573,8 +1636,11 @@ fun ContentDetailScreen(
                                 border = BorderStroke(1.dp, ambientBorderColor),
                                 modifier = Modifier
                                     .size(52.dp)
-                                    .focusProperties { right = FocusRequester.Cancel }
-                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
+                                    .focusProperties {
+                                        up = qualityBadgeFocusRequester
+                                        right = FocusRequester.Cancel
+                                    }
+                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.04f)
                                     .clickable { openTrailer() }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -1658,7 +1724,10 @@ fun ContentDetailScreen(
                             Text(
                                 text = if (isSaved) "Kaydedildi" else "Kaydet",
                                 fontSize = 11.sp,
-                                color = if (isSaved) themeAccentColor else Color.Gray
+                                color = if (isSaved) themeAccentColor else Color.Gray,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -1690,7 +1759,10 @@ fun ContentDetailScreen(
                             Text(
                                 text = if (isFavorite) "Favori" else "Favorile",
                                 fontSize = 11.sp,
-                                color = if (isFavorite) Color(0xFFFDA4AF) else Color.Gray
+                                color = if (isFavorite) Color(0xFFFDA4AF) else Color.Gray,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -1715,7 +1787,14 @@ fun ContentDetailScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text("Fragman", fontSize = 11.sp, color = Color.Gray)
+                            Text(
+                                text = "Fragman", 
+                                fontSize = 11.sp, 
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         // İndir -> İndirdiklerim
@@ -1782,7 +1861,10 @@ fun ContentDetailScreen(
                             Text(
                                 text = labelText,
                                 fontSize = 11.sp,
-                                color = textColor
+                                color = textColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -1822,7 +1904,14 @@ fun ContentDetailScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text("Paylaş", fontSize = 11.sp, color = Color.Gray)
+                            Text(
+                                text = "Paylaş", 
+                                fontSize = 11.sp, 
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         // Bir daha gösterme / Gizle (En sağdaki)
@@ -1856,9 +1945,12 @@ fun ContentDetailScreen(
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                if (isHidden) "Gizlendi" else "Gizle",
+                                text = if (isHidden) "Gizlendi" else "Gizle",
                                 fontSize = 11.sp,
-                                color = if (isHidden) themeAccentColor else Color.Gray
+                                color = if (isHidden) themeAccentColor else Color.Gray,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -4214,6 +4306,9 @@ private fun DetailQualityAndRatingsRow(
     onTmdbBadgeClick: (() -> Unit)?,
     resolvedImdbRating: String?,
     onImdbBadgeClick: (() -> Unit)?,
+    qualityBadgeFocusRequester: FocusRequester? = null,
+    qualityBadgeDownFocusRequester: FocusRequester? = null,
+    isTv: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     FlowRow(
@@ -4265,7 +4360,10 @@ private fun DetailQualityAndRatingsRow(
             scanState = sourceScanState,
             accentColor = accentColor,
             accentTextColor = accentTextColor,
-            onClick = onQualityBadgeClick
+            onClick = onQualityBadgeClick,
+            focusRequester = qualityBadgeFocusRequester,
+            downFocusRequester = qualityBadgeDownFocusRequester,
+            isTv = isTv
         )
 
         technicalBadges.forEach { badge ->
@@ -4340,7 +4438,10 @@ private fun LiveQualityScanBadge(
     scanState: DetailSourceScanState,
     accentColor: Color,
     accentTextColor: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    focusRequester: FocusRequester? = null,
+    downFocusRequester: FocusRequester? = null,
+    isTv: Boolean = false
 ) {
     val isScanning = scanState.isScanning
     val hasSources = scanState.sources.isNotEmpty()
@@ -4398,11 +4499,23 @@ private fun LiveQualityScanBadge(
         ),
         shape = RoundedCornerShape(6.dp),
         modifier = Modifier
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier
+            )
+            .focusProperties {
+                up = FocusRequester.Cancel
+                if (isTv) {
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                }
+                if (downFocusRequester != null) {
+                    down = downFocusRequester
+                }
+            }
             .tvFocusHighlight(
                 shape = RoundedCornerShape(6.dp),
-                borderColor = baseBorderColor,
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.08f
+                scaleOnFocus = 1.04f
             )
             .clickable(role = Role.Button, onClick = onClick)
     ) {

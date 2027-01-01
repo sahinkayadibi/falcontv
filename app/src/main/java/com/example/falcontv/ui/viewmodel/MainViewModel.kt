@@ -5474,7 +5474,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var tmdbVoteAverage: Double? = null
                 var tmdbVoteCount: Int? = null
                 var realImdbRating: String? = null
-                var duration = "2s 15dk"
+                var duration = ""
                 var genres = listOf("Aksiyon", "Dram", "Sinema")
                 var castList = emptyList<CastMember>()
                 var trailerUrl = ""
@@ -5545,6 +5545,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (tv.fullPosterUrl.isNotBlank()) posterUrl = tv.fullPosterUrl
                             if (tv.fullBackdropUrl.isNotBlank()) backdropUrl = tv.fullBackdropUrl
                             if (tv.releaseYear.isNotBlank()) year = tv.releaseYear
+                            
+                            val avgRuntime = tv.episodeRunTime?.firstOrNull { it > 0 }
+                                ?: tv.lastEpisodeToAir?.runtime?.takeIf { it > 0 }
+                            val firstEpisodeDuration = resolvedEpisodes.firstOrNull { it.duration.isNotBlank() }?.duration
+                            duration = when {
+                                avgRuntime != null -> "$avgRuntime dk"
+                                !firstEpisodeDuration.isNullOrBlank() -> firstEpisodeDuration
+                                tv.numberOfSeasons != null && tv.numberOfSeasons > 0 -> "${tv.numberOfSeasons} Sezon"
+                                else -> ""
+                            }
+                            
                             rating = String.format(Locale.US, "%.1f", tv.voteAverage)
                             tmdbVoteAverage = tv.voteAverage
                             tmdbVoteCount = tv.voteCount
@@ -5770,6 +5781,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (resolvedPlatform != null) {
                                     recordPlatformLogoCache(isTv = true, tmdbId = tmdbId, info = resolvedPlatform)
                                 }
+                                val tvAvgRuntime = tv.episodeRunTime?.firstOrNull { it > 0 }
+                                    ?: tv.lastEpisodeToAir?.runtime?.takeIf { it > 0 }
+                                val resolvedTvDuration = when {
+                                    tvAvgRuntime != null -> "$tvAvgRuntime dk"
+                                    tv.numberOfSeasons != null && tv.numberOfSeasons > 0 -> "${tv.numberOfSeasons} Sezon"
+                                    else -> ""
+                                }
                                 finalDetail = finalDetail.copy(
                                     title = tv.name.ifBlank { finalDetail.title },
                                     backdropUrl = if (tv.fullBackdropUrl.isNotBlank()) tv.fullBackdropUrl else finalDetail.backdropUrl,
@@ -5780,6 +5798,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     tmdbVoteAverage = tv.voteAverage,
                                     tmdbVoteCount = tv.voteCount,
                                     tmdbRating = "%${(tv.voteAverage * 10).toInt()}",
+                                    duration = resolvedTvDuration.ifBlank {
+                                        finalDetail.duration.takeUnless {
+                                            it.equals("2s 15dk", ignoreCase = true) ||
+                                                it.equals("2s 40dk", ignoreCase = true) ||
+                                                it.equals("2s 42dk", ignoreCase = true)
+                                        }.orEmpty()
+                                    },
                                     genres = if (!tv.genres.isNullOrEmpty()) tv.genres.map { it.name } else finalDetail.genres,
                                     cast = if (!tv.credits?.cast.isNullOrEmpty()) {
                                         tv.credits?.cast?.take(14)?.map {
@@ -8698,13 +8723,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val year = detail?.year?.trim()?.takeIf { it.isNotBlank() }
             ?: progress?.year?.trim().orEmpty()
         val rating = detail?.imdbRating?.trim()
-            ?.takeIf { it.isNotBlank() && it != "0.0" && it != "0" }
-            .orEmpty()
-        val duration = if (isSeriesPlayback) {
+            ?.takeIf { it.isNotBlank() && it != "0.0" && it != "0" && !it.equals("N/A", ignoreCase = true) }
+            ?: detail?.tmdbVoteAverage?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
+            ?: ""
+        val rawDuration = if (isSeriesPlayback) {
             matchingDetailEpisode?.duration.orEmpty().trim()
         } else {
             detail?.duration.orEmpty().trim()
         }
+        val duration = rawDuration.takeUnless {
+            it.equals("2s 15dk", ignoreCase = true) ||
+                it.equals("2s 40dk", ignoreCase = true) ||
+                it.equals("2s 42dk", ignoreCase = true)
+        }.orEmpty()
         val genresLabel = detail?.genres
             ?.map { it.trim() }
             ?.filter { it.isNotBlank() }
@@ -8716,9 +8747,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val description = detail?.description.orEmpty().trim()
         val smartSigns = detail?.getSmartSigns() ?: emptyList()
 
+        val episodeRatingVal = matchingDetailEpisode?.voteAverage
+        val episodeRating = if (isSeriesPlayback && episodeRatingVal != null && episodeRatingVal > 0.0) {
+            String.format(Locale.US, "%.1f", episodeRatingVal)
+        } else {
+            ""
+        }
+
         return PlayerPausedContentInfo(
             title = mainTitle,
             episodeLabel = episodeLabel,
+            episodeCode = epCode,
+            episodeTitle = epTitle,
             posterUrl = posterUrl,
             backdropUrl = backdropUrl,
             logoUrl = detail?.logoUrl?.takeIf { it.isNotBlank() }.orEmpty(),
@@ -8728,6 +8768,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             genresLabel = genresLabel,
             description = description,
             isSeries = isSeriesPlayback,
+            episodeRating = episodeRating,
             smartSigns = smartSigns
         )
     }
