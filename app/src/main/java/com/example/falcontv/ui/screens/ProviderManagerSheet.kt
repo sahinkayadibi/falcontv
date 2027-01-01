@@ -385,12 +385,12 @@ fun ProviderItemRow(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
                     .tvFocusHighlight(
                         shape = RoundedCornerShape(8.dp),
                         scaleOnFocus = 1.01f,
                         focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     )
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { onSelect() }
                     .padding(vertical = 2.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically

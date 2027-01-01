@@ -799,7 +799,7 @@ fun SettingsTabContent(
             val activeProfile = profilesState.activeProfile
             var isBannerFocused by remember { mutableStateOf(false) }
             GlassCard(
-                isFocused = isBannerFocused,
+                isFocused = false,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
@@ -810,9 +810,9 @@ fun SettingsTabContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleFactor = 1.01f)
                             .clip(RoundedCornerShape(12.dp))
-                            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1.01f)
-                            .onFocusChanged { isBannerFocused = it.hasFocus }
+                            .onFocusChanged { isBannerFocused = it.isFocused }
                             .clickable { onOpenProfileDialog() }
                             .padding(4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1015,7 +1015,7 @@ private fun SettingsCategoryCard(
     var isCardFocused by remember { mutableStateOf(false) }
 
     GlassCard(
-        isFocused = isCardFocused,
+        isFocused = false,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1029,7 +1029,7 @@ private fun SettingsCategoryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(headerRequester)
-                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.01f)
+                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleFactor = 1.01f)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onToggleExpand() }
                     .padding(vertical = 6.dp, horizontal = 4.dp),
@@ -1197,16 +1197,15 @@ private fun SettingsActionRow(
         Surface(
         shape = RoundedCornerShape(13.dp),
         color = if (isRowFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, if (isRowFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.06f)),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .focusRequester(focusRequester)
             .tvFocusHighlight(
                 shape = RoundedCornerShape(13.dp),
-                borderColor = Color.White,
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.015f
+                strokeWidth = 2.dp,
+                scaleFactor = 1.01f
             )
             .onFocusChanged { 
                 isRowFocused = it.isFocused
@@ -1270,7 +1269,7 @@ private fun SettingsActionRow(
                 Spacer(modifier = Modifier.width(12.dp))
                 GlassSwitch(
                     checked = row.booleanValue,
-                    isFocused = isRowFocused
+                    isFocused = false
                 )
             } else if (row.isInlineChoice) {
                 if (!row.badgeText.isNullOrBlank()) {
@@ -1330,8 +1329,8 @@ private fun SettingsActionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 44.dp, top = 8.dp, bottom = 8.dp, end = 12.dp)
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 44.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             row.inlineChoices.forEachIndexed { index, choice ->
@@ -1342,7 +1341,7 @@ private fun SettingsActionRow(
                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier
                         .focusRequester(choiceRequester)
-                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.05f)
+                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleFactor = 1.04f)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
                             row.onInlineChoiceSelected?.invoke(index)
@@ -1683,7 +1682,8 @@ fun ProfilePersonalizationDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         profilesState.profiles.forEach { profile ->
@@ -1848,7 +1848,13 @@ fun ProfilePersonalizationDialog(
                             focusedLabelColor = MaterialTheme.colorScheme.primary,
                             cursorColor = MaterialTheme.colorScheme.primary
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .tvFocusHighlight(
+                                shape = RoundedCornerShape(6.dp),
+                                scaleFactor = 1.01f,
+                                includeChildFocus = true
+                            )
                     )
                 }
 
@@ -1867,10 +1873,13 @@ fun ProfilePersonalizationDialog(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (pendingGalleryUri != null || (!clearCustomAvatar && !targetProfile?.customAvatarPath.isNullOrBlank())) {
-                                TextButton(onClick = {
-                                    pendingGalleryUri = null
-                                    clearCustomAvatar = true
-                                }) {
+                                TextButton(
+                                    onClick = {
+                                        pendingGalleryUri = null
+                                        clearCustomAvatar = true
+                                    },
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.03f)
+                                ) {
                                     Text("Fotoğrafı Kaldır", fontSize = 12.sp)
                                 }
                             }

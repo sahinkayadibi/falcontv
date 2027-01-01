@@ -277,6 +277,7 @@ fun TvCinematicHeroArea(
                             ),
                             modifier = Modifier
                                 .focusRequester(heroPlayFocusRequester)
+                                .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.05f, isTv = true)
                                 .onFocusChanged {
                                     isPlayFocused = it.isFocused
                                     if (it.isFocused) onFocusChange(true)
@@ -327,6 +328,7 @@ fun TvCinematicHeroArea(
                             ),
                             modifier = Modifier
                                 .focusRequester(detailsFocusRequester)
+                                .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.05f, isTv = true)
                                 .onFocusChanged {
                                     isDetailsFocused = it.isFocused
                                     if (it.isFocused) onFocusChange(true)

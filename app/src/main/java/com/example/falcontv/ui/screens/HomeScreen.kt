@@ -1171,7 +1171,7 @@ fun HomeScreen(
                                         false
                                     }
                                 },
-                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item(key = "mylist_saved") {
@@ -1255,7 +1255,8 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     TextButton(
                                         onClick = { viewModel.clearAllHiddenItems() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.03f)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Visibility,
@@ -1861,19 +1862,25 @@ fun HomeScreen(
                                                         onRefresh()
                                                     }
                                                 },
-                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
                                             ) {
                                                 Text("Yeniden Dene")
                                             }
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            OutlinedButton(onClick = onOpenProviderManager) {
+                                            OutlinedButton(
+                                                onClick = onOpenProviderManager,
+                                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                                            ) {
                                                 Text("Kaynak Seç")
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(8.dp))
                                         OutlinedButton(
                                             onClick = { viewModel.healActiveProvider() },
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.02f)
                                         ) {
                                             Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
@@ -1951,7 +1958,7 @@ fun HomeScreen(
                                                 false
                                             }
                                         },
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     itemsIndexed(dynamicCategories) { idx, cat ->
@@ -2106,7 +2113,10 @@ fun HomeScreen(
                                             )
                                             if (!isMyListView && activeProvider != null && searchQuery.isBlank()) {
                                                 Spacer(modifier = Modifier.height(16.dp))
-                                                OutlinedButton(onClick = { viewModel.healActiveProvider() }) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.healActiveProvider() },
+                                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                                                ) {
                                                     Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text("AI ile Kaynağı Onar")
@@ -2150,7 +2160,7 @@ fun HomeScreen(
                                                 val continueRowState = rememberLazyListState()
                                                 LazyRow(
                                                     state = continueRowState,
-                                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     itemsIndexed(
@@ -2194,7 +2204,7 @@ fun HomeScreen(
                                                 val forYouRowState = rememberLazyListState()
                                                 LazyRow(
                                                     state = forYouRowState,
-                                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     itemsIndexed(
@@ -2236,6 +2246,7 @@ fun HomeScreen(
                                                         color = Color(0xFF222222),
                                                         modifier = Modifier
                                                             .size(32.dp)
+                                                            .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
                                                             .clickable { viewModel.setSelectedCategory(catName) }
                                                     ) {
                                                         Icon(
@@ -2249,7 +2260,7 @@ fun HomeScreen(
                                                 val categoryRowState = rememberLazyListState()
                                                 LazyRow(
                                                     state = categoryRowState,
-                                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                                 ) {
                                                     itemsIndexed(
@@ -2351,7 +2362,8 @@ fun HomeScreen(
                         confirmButton = {
                             Button(
                                 onClick = onClearError,
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
                             ) {
                                 Text("Tamam")
                             }
@@ -2371,22 +2383,13 @@ fun FolderCard(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        animationSpec = tween(durationMillis = 300),
-        label = "scale_anim"
-    )
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .height(120.dp)
-            .scale(scale)
+            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.04f)
             .onFocusChanged { isFocused = it.isFocused }
-            .then(
-                if (isFocused) Modifier.border(2.5.dp, Color.White, RoundedCornerShape(16.dp))
-                else Modifier
-            )
             .clickable { onClick() },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -2465,20 +2468,12 @@ fun ChannelCard(
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        animationSpec = tween(durationMillis = 300),
-        label = "scale_anim"
-    )
 
     Card(
         modifier = modifier
-            .scale(scale)
-            .onFocusChanged { isFocused = it.hasFocus }
-            .then(
-                if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-                else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
-            )
+            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleFactor = 1.04f, isTv = isTv)
+            .onFocusChanged { isFocused = it.isFocused }
+            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
             .clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A).copy(alpha = 0.6f)),
@@ -2594,11 +2589,6 @@ fun FalconPosterCard(
     val isTv = remember(context) { isTelevisionDevice(context) }
     var isFocused by remember { mutableStateOf(false) }
     var showDismissMenu by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        animationSpec = tween(durationMillis = 300),
-        label = "scale_anim"
-    )
     val posterShape = RoundedCornerShape(14.dp)
     val overlayPad = 6.dp
     val baseWidth = if (isTv) (if (compact) 148.dp else 164.dp) else (if (compact) 120.dp else 132.dp)
@@ -2609,13 +2599,19 @@ fun FalconPosterCard(
             title = { Text("Önerilerden Kaldır", color = MaterialTheme.colorScheme.onSurface) },
             text = { Text("Bu içerik 'Size Özel' listesinden kaldırılsın mı?") },
             confirmButton = {
-                TextButton(onClick = { 
-                    showDismissMenu = false
-                    onDismiss?.invoke() 
-                }) { Text("Kaldır", color = MaterialTheme.colorScheme.error) }
+                TextButton(
+                    onClick = { 
+                        showDismissMenu = false
+                        onDismiss?.invoke() 
+                    },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.04f)
+                ) { Text("Kaldır", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showDismissMenu = false }) { Text("İptal", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextButton(
+                    onClick = { showDismissMenu = false },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.04f)
+                ) { Text("İptal", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             },
             containerColor = MaterialTheme.colorScheme.surface,
             titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -2625,8 +2621,8 @@ fun FalconPosterCard(
     Column(
         modifier = modifier
             .width(baseWidth)
-            .scale(scale)
-            .onFocusChanged { isFocused = it.hasFocus }
+            .tvFocusHighlight(shape = posterShape, scaleFactor = 1.04f, isTv = isTv)
+            .onFocusChanged { isFocused = it.isFocused }
             .then(
                 if (onDismiss != null) {
                     Modifier
@@ -2651,10 +2647,7 @@ fun FalconPosterCard(
                 .aspectRatio(2f / 3f)
                 .clip(posterShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                .then(
-                    if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, posterShape)
-                    else Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), posterShape)
-                )
+                .border(1.dp, Color.White.copy(alpha = 0.1f), posterShape)
         ) {
             if (contentItem.posterUrl.isNotBlank()) {
                 AsyncImage(
@@ -2804,13 +2797,6 @@ fun ContinueWatchingCard(
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
-    var isCardFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isCardFocused) 1.05f else 1f,
-        animationSpec = tween(durationMillis = 200),
-        label = "cw_scale"
-    )
-
     val remainingText = remember(progress) {
         val remaining = WatchProgressHelper.formatRemainingLabel(progress)
         if (progress.episodeCode.isNotBlank()) {
@@ -2823,8 +2809,7 @@ fun ContinueWatchingCard(
     Column(
         modifier = modifier
             .width(if (isTv) 220.dp else 190.dp)
-            .scale(scale)
-            .onFocusChanged { isCardFocused = it.hasFocus }
+            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleFactor = 1.04f, isTv = isTv)
             .clickable { onClick() }
     ) {
         Box(
@@ -2833,7 +2818,6 @@ fun ContinueWatchingCard(
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFF14141F))
-                .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleOnFocus = 1f)
         ) {
             val imageUrl = progress.backdropUrl.ifBlank { progress.posterUrl }
             if (imageUrl.isNotBlank()) {
@@ -3294,8 +3278,8 @@ private fun FalconSideRailItem(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
                 else Modifier
             )
-            .onFocusChanged { isItemFocused = it.hasFocus }
-            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.08f)
+            .onFocusChanged { isItemFocused = it.isFocused }
+            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.03f)
             .clip(RoundedCornerShape(16.dp))
             .background(backgroundBrush)
             .clickable { onClick() },
@@ -3416,14 +3400,14 @@ fun FalconSideRail(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
+                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.03f, isTv = isTv)
                     .clip(RoundedCornerShape(16.dp))
                     .background(
                         if (isProfileFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
                         else Color.Transparent
                     )
                     .onFocusChanged {
-                        isProfileFocused = it.hasFocus
+                        isProfileFocused = it.isFocused
                         if (it.hasFocus) isRailFocused = true
                     }
                     .clickable { onOpenProfileDialog() }
@@ -3494,6 +3478,7 @@ fun FalconSideRail(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .tvFocusHighlight(shape = RoundedCornerShape(24.dp), scaleFactor = 1.03f, isTv = isTv)
                         .clip(RoundedCornerShape(24.dp))
                         .background(
                             if (isSearchFocused) GlassTheme.AccentCyan.copy(alpha = 0.2f)
@@ -3649,9 +3634,9 @@ private fun FalconNewEpisodeTopBanner(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .scale(if (isFocused) 1.015f else 1f)
-                        .clip(bannerShape)
                         .focusRequester(bannerFocusRequester)
+                        .tvFocusHighlight(shape = bannerShape, scaleFactor = 1.01f, isTv = isTv)
+                        .clip(bannerShape)
                         .onFocusChanged { state ->
                             isFocused = state.isFocused
                             onFocusChanged(state.isFocused)
@@ -3671,8 +3656,8 @@ private fun FalconNewEpisodeTopBanner(
                     shape = bannerShape,
                     color = Color.Transparent,
                     border = BorderStroke(
-                        width = if (isFocused) 2.2.dp else 1.4.dp,
-                        color = if (isFocused) Color.White else accentPurple.copy(alpha = borderPulseAlpha)
+                        width = 1.2.dp,
+                        color = accentPurple.copy(alpha = if (isFocused) 0.5f else borderPulseAlpha)
                     )
                 ) {
                     Row(

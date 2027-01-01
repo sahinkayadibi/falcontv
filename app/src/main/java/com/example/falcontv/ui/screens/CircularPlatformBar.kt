@@ -125,14 +125,13 @@ fun GlassTopFilterChipsRow(
                     false
                 }
             },
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (isTv) 4.dp else 8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         itemsIndexed(chips, key = { _, pair -> "glass_top_chip_${pair.first}" }) { idx, (key, label) ->
             var isFocused by remember { mutableStateOf(false) }
             val isSelected = selectedKey.equals(key, ignoreCase = true)
-            val isActive = isSelected || isFocused
 
             val textColor by animateColorAsState(
                 targetValue = when {
@@ -144,21 +143,12 @@ fun GlassTopFilterChipsRow(
                 label = "glassChipTextColor_$key"
             )
 
-            val scale by animateFloatAsState(
-                targetValue = if (isTv && isFocused) 1.06f else 1f,
-                animationSpec = tween(150),
-                label = "glassChipScale_$key"
-            )
-
             GlassChip(
-                isActive = isActive,
+                isActive = isSelected,
                 modifier = Modifier
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
                     .then(if (idx == 0) Modifier.focusRequester(firstChipFocusRequester) else Modifier)
-                    .onFocusChanged { state -> isFocused = state.hasFocus }
+                    .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f, isTv = isTv)
+                    .onFocusChanged { state -> isFocused = state.isFocused }
                     .onPreviewKeyEvent { ev ->
                         if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && idx == 0) {
                             onMoveLeftToSideRail?.invoke() ?: false
@@ -172,7 +162,7 @@ fun GlassTopFilterChipsRow(
                     text = label,
                     color = textColor,
                     fontSize = if (isTv) 12.5.sp else 13.sp,
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(
@@ -364,7 +354,7 @@ fun CircularReorderablePlatformBar(
                 state = listState,
                 contentPadding = PaddingValues(
                     horizontal = 16.dp,
-                    vertical = if (isTv) 6.dp else 8.dp
+                    vertical = if (isTv) 10.dp else 8.dp
                 ),
                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 14.dp),
                 verticalAlignment = Alignment.Top
@@ -395,7 +385,6 @@ fun CircularReorderablePlatformBar(
                         targetValue = when {
                             isMobileDragging -> 1.1f
                             isTvMoving -> 1.1f
-                            isTv && isItemFocused -> 1.07f
                             else -> 1f
                         },
                         animationSpec = tween(160),
@@ -412,7 +401,12 @@ fun CircularReorderablePlatformBar(
                                     Modifier
                                 }
                             )
-                            .onFocusChanged { state -> isItemFocused = state.hasFocus }
+                            .tvFocusHighlight(
+                                shape = RoundedCornerShape(16.dp),
+                                scaleFactor = 1.05f,
+                                isTv = true
+                            )
+                            .onFocusChanged { state -> isItemFocused = state.isFocused }
                             .onPreviewKeyEvent { ev ->
                                 val isOkKey = ev.key == Key.DirectionCenter ||
                                     ev.key == Key.Enter ||
@@ -602,7 +596,7 @@ private fun CircularPlatformLogoItem(
 
     val brandColor = Color(platform.brandColorHex)
     val accentTextColor = Color(platform.accentTextColorHex)
-    val isHighlighted = isSelected || isFocused || isReordering
+    val isHighlighted = isSelected || isReordering
 
     val borderBrush = when {
         isReordering -> SolidColor(GlassTheme.AccentCyan)
@@ -914,7 +908,7 @@ fun DiscoverAllTabContent(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             if (isTv && ev.type == KeyEventType.KeyDown) {
@@ -931,10 +925,11 @@ fun DiscoverAllTabContent(
                         itemsIndexed(quickGenres, key = { _, g -> "disc_genre_${g.id}" }) { idx, genre ->
                             var focused by remember { mutableStateOf(false) }
                             GlassChip(
-                                isActive = focused,
+                                isActive = false,
                                 modifier = Modifier
                                     .then(if (idx == 0) Modifier.focusRequester(genresFocusRequester) else Modifier)
-                                    .onFocusChanged { focused = it.hasFocus }
+                                    .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f, isTv = isTv)
+                                    .onFocusChanged { focused = it.isFocused }
                                     .onPreviewKeyEvent { ev ->
                                         if (isTv && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && idx == 0) {
                                             onMoveLeftToSideRail?.invoke() ?: false
@@ -1031,6 +1026,7 @@ private fun DiscoverShelfSection(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
+                    .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f, isTv = isTv)
                     .clip(RoundedCornerShape(50))
                     .clickable(onClick = onSeeAll)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1052,7 +1048,7 @@ private fun DiscoverShelfSection(
             }
         } else if (items.isNotEmpty()) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.onPreviewKeyEvent { ev ->
                     if (isTv && ev.type == KeyEventType.KeyDown) {

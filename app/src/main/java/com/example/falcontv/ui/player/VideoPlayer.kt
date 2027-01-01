@@ -5297,14 +5297,15 @@ fun VideoPlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
                                     .focusRequester(seekBarFocusRequester)
                                     .onFocusChanged { isSeekBarFocused = it.hasFocus }
                                     .tvFocusHighlight(
                                         shape = RoundedCornerShape(10.dp),
-                                        scaleOnFocus = 1.0f,
-                                        focusedBackgroundColor = Color.White.copy(alpha = 0.10f)
+                                        scaleFactor = 1.0f,
+                                        focusedBackgroundColor = Color.White.copy(alpha = 0.10f),
+                                        includeChildFocus = true
                                     )
+                                    .clip(RoundedCornerShape(10.dp))
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                         when (keyEvent.key) {
@@ -5585,8 +5586,8 @@ fun VideoPlayerScreen(
                                         }
                                     ),
                                     modifier = Modifier
+                                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleFactor = 1.06f)
                                         .clip(RoundedCornerShape(18.dp))
-                                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.06f)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null
@@ -6019,8 +6020,8 @@ fun VideoPlayerScreen(
                         }
                     ),
                     modifier = Modifier
+                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.05f)
                         .clip(RoundedCornerShape(16.dp))
-                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.05f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -6119,8 +6120,8 @@ fun VideoPlayerScreen(
                         modifier = Modifier
                             .focusRequester(skipPillFocusRequester)
                             .onFocusChanged { isSkipPillFocused = it.isFocused }
+                            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.04f)
                             .clip(RoundedCornerShape(16.dp))
-                            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleOnFocus = 1.04f)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -6221,8 +6222,8 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .focusRequester(upgradePromptFocusRequester)
                         .onFocusChanged { isUpgradePromptFocused = it.isFocused }
+                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleFactor = 1.04f)
                         .clip(RoundedCornerShape(18.dp))
-                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp), scaleOnFocus = 1.04f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -7905,8 +7906,8 @@ private fun PlayerSelectionDialog(
                             modifier = Modifier
                                 .size(if (isTv) 32.dp else 28.dp)
                                 .focusRequester(closeFocusRequester)
-                                .clip(CircleShape)
-                                .tvFocusHighlight(shape = CircleShape)
+                            .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
+                            .clip(CircleShape)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -7982,18 +7983,19 @@ private fun SettingsMenuCardRow(
     Surface(
         shape = rowShape,
         color = cardBg,
-        border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
+        border = BorderStroke(width = 1.dp, color = Color.White.copy(alpha = 0.14f)),
         modifier = Modifier
             .fillMaxWidth()
             .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
-            .onFocusChanged { isFocused = it.isFocused }
-            .clip(rowShape)
             .tvFocusHighlight(
                 shape = rowShape,
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.02f,
-                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                strokeWidth = 2.dp,
+                scaleFactor = 1.01f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                isTv = isTv
             )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(rowShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -8064,28 +8066,29 @@ private fun SettingsToggleCardRow(
         checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         else -> Color.White.copy(alpha = 0.07f)
     }
-    val borderColor = when {
-        isFocused -> MaterialTheme.colorScheme.primary
-        checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-        else -> Color.White.copy(alpha = 0.14f)
+    val borderColor = if (checked) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+    } else {
+        Color.White.copy(alpha = 0.14f)
     }
     val rowShape = RoundedCornerShape(if (isTv) 14.dp else 11.dp)
 
     Surface(
         shape = rowShape,
         color = cardBg,
-        border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
+        border = BorderStroke(width = 1.dp, color = borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
-            .onFocusChanged { isFocused = it.isFocused }
-            .clip(rowShape)
             .tvFocusHighlight(
                 shape = rowShape,
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.02f,
-                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                strokeWidth = 2.dp,
+                scaleFactor = 1.01f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                isTv = isTv
             )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(rowShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -8191,27 +8194,27 @@ private fun SelectionRow(
         isFocused -> Color.White.copy(alpha = 0.14f)
         else -> Color.White.copy(alpha = 0.06f)
     }
-    val borderColor = when {
-        isFocused -> MaterialTheme.colorScheme.primary
-        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-        else -> Color.White.copy(alpha = 0.12f)
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+    } else {
+        Color.White.copy(alpha = 0.12f)
     }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = bgColor,
-        border = BorderStroke(width = if (isFocused) 2.dp else 1.dp, color = borderColor),
+        border = BorderStroke(width = 1.dp, color = borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .then(if (rowFocusRequester != null) Modifier.focusRequester(rowFocusRequester) else Modifier)
-            .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(12.dp))
             .tvFocusHighlight(
                 shape = RoundedCornerShape(12.dp),
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.02f,
+                strokeWidth = 2.dp,
+                scaleFactor = 1.01f,
                 focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
             )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(12.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -8474,8 +8477,8 @@ private fun ExternalSubtitlePickerDialog(
                     Box(
                         modifier = Modifier
                             .size(30.dp)
+                            .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
                             .clip(CircleShape)
-                            .tvFocusHighlight(shape = CircleShape)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -8527,8 +8530,8 @@ private fun ExternalSubtitlePickerDialog(
                                     if (index == 0) Modifier.focusRequester(firstTabFocusRequester)
                                     else Modifier
                                 )
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.04f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
@@ -8566,6 +8569,7 @@ private fun ExternalSubtitlePickerDialog(
 
                 // Language Chips Row (Türkçe selected by default)
                 LazyRow(
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -8594,7 +8598,8 @@ private fun ExternalSubtitlePickerDialog(
                                 containerColor = Color.White.copy(alpha = 0.08f),
                                 labelColor = Color.White.copy(alpha = 0.8f)
                             ),
-                            border = null
+                            border = null,
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.04f)
                         )
                     }
                 }
@@ -8736,12 +8741,12 @@ private fun ExternalSubtitlePickerDialog(
                                                 color = Color.White.copy(alpha = 0.07f),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
                                                     .tvFocusHighlight(
                                                         shape = RoundedCornerShape(10.dp),
-                                                        scaleOnFocus = 1.01f,
+                                                        scaleFactor = 1.01f,
                                                         focusedBackgroundColor = Color.White.copy(alpha = 0.14f)
                                                     )
+                                                    .clip(RoundedCornerShape(10.dp))
                                                     .clickable(
                                                         interactionSource = remember { MutableInteractionSource() },
                                                         indication = null,
@@ -9045,12 +9050,12 @@ private fun LiveChannelTransportButton(
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         modifier = Modifier
             .widthIn(max = 168.dp)
-            .clip(RoundedCornerShape(22.dp))
             .tvFocusHighlight(
                 shape = RoundedCornerShape(22.dp),
-                scaleOnFocus = 1.08f,
+                scaleFactor = 1.06f,
                 focusedBackgroundColor = Color.White.copy(alpha = 0.20f)
             )
+            .clip(RoundedCornerShape(22.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -9166,8 +9171,8 @@ private fun LiveTvPlayerChannelDrawer(
                             color = Color.White.copy(alpha = 0.12f),
                             modifier = Modifier
                                 .size(28.dp)
+                                .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
                                 .clip(CircleShape)
-                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -9189,8 +9194,8 @@ private fun LiveTvPlayerChannelDrawer(
                             color = Color.White.copy(alpha = 0.12f),
                             modifier = Modifier
                                 .size(28.dp)
+                                .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
                                 .clip(CircleShape)
-                                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
                                         onMoveFocusToControls()
@@ -9282,12 +9287,12 @@ private fun LiveTvPlayerChannelRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clip(rowShape)
             .tvFocusHighlight(
                 shape = rowShape,
-                scaleOnFocus = 1.02f,
+                scaleFactor = 1.01f,
                 focusedBackgroundColor = Color.White.copy(alpha = 0.18f)
             )
+            .clip(rowShape)
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
                     onMoveFocusRight()
@@ -10756,9 +10761,9 @@ private fun SeriesEpisodeSwitcherDrawer(
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
+                                    .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.10f))
-                                    .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.10f)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -10781,6 +10786,7 @@ private fun SeriesEpisodeSwitcherDrawer(
                         if (seasonNumbers.isNotEmpty()) {
                             LazyRow(
                                 state = seasonRowState,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -10806,11 +10812,11 @@ private fun SeriesEpisodeSwitcherDrawer(
                                             }
                                         ),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
                                             .tvFocusHighlight(
                                                 shape = RoundedCornerShape(14.dp),
-                                                scaleOnFocus = 1.05f
+                                                scaleFactor = 1.05f
                                             )
+                                            .clip(RoundedCornerShape(14.dp))
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null
@@ -10843,7 +10849,7 @@ private fun SeriesEpisodeSwitcherDrawer(
                         LazyColumn(
                             state = episodeListState,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 12.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
@@ -10884,13 +10890,13 @@ private fun SeriesEpisodeSwitcherDrawer(
                                                 Modifier
                                             }
                                         )
-                                        .clip(RoundedCornerShape(12.dp))
                                         .tvFocusHighlight(
                                             shape = RoundedCornerShape(12.dp),
-                                            borderWidth = 2.dp,
-                                            scaleOnFocus = 1.02f,
+                                            strokeWidth = 2.dp,
+                                            scaleFactor = 1.01f,
                                             focusedBackgroundColor = Color.White.copy(alpha = 0.14f)
                                         )
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,

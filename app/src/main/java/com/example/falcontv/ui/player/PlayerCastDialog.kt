@@ -57,6 +57,7 @@ import com.example.falcontv.data.cast.CastPlaybackPayload
 import com.example.falcontv.data.cast.FalconCastClient
 import com.example.falcontv.data.cast.FalconCastDeviceDiscoverer
 import com.example.falcontv.data.cast.FalconCastProtocol
+import com.example.falcontv.ui.screens.tvFocusHighlight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -205,7 +206,10 @@ internal fun FalconCastPickerDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = onDismiss) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Kapat",
@@ -272,6 +276,7 @@ internal fun FalconCastPickerDialog(
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleFactor = 1.01f)
                                         .clickable(enabled = sendingEndpointKey == null) {
                                             val payload = latestOnBuildPayload()
                                             if (payload == null) {
@@ -366,6 +371,7 @@ internal fun FalconCastPickerDialog(
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleFactor = 1.01f)
                             .clickable(enabled = sendingEndpointKey == null) {
                                 hasTriggeredAutoFallback = true
                                 latestOnFallback(false)

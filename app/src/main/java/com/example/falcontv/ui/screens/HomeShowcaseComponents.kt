@@ -98,7 +98,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -257,13 +256,20 @@ fun FalconTopHeaderBar(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp),
+                    .height(44.dp)
+                    .tvFocusHighlight(
+                        shape = RoundedCornerShape(22.dp),
+                        scaleFactor = 1.01f,
+                        enabled = isTv && isSearchFocused && !isSearchEditingOnTv,
+                        isTv = isTv,
+                        includeChildFocus = true
+                    ),
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
-                    width = if (isSearchFocused || isSearchEditingOnTv) 2.2.dp else 1.dp,
+                    width = if (isSearchEditingOnTv) 2.dp else 1.dp,
                     color = when {
-                        isSearchFocused || isSearchEditingOnTv -> MaterialTheme.colorScheme.primary
+                        isSearchEditingOnTv -> MaterialTheme.colorScheme.primary
                         searchQuery.isNotEmpty() -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     }
@@ -471,7 +477,7 @@ fun FalconTopHeaderBar(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .scale(if (isMyListFocused) 1.08f else 1f)
+                    .tvFocusHighlight(shape = RoundedCornerShape(13.dp), scaleFactor = 1.06f, isTv = isTv)
                     .clip(RoundedCornerShape(13.dp))
                     .background(
                         if (isMyListActive) {
@@ -481,11 +487,11 @@ fun FalconTopHeaderBar(
                         }
                     )
                     .border(
-                        width = if (isMyListFocused) 2.5.dp else 1.dp,
-                        color = when {
-                            isMyListFocused -> MaterialTheme.colorScheme.primary
-                            isMyListActive -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        width = if (isMyListActive) 1.5.dp else 1.dp,
+                        color = if (isMyListActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                         },
                         shape = RoundedCornerShape(13.dp)
                     )
@@ -528,18 +534,18 @@ fun FalconTopHeaderBar(
                 Row(
                     modifier = Modifier
                         .height(44.dp)
-                        .scale(if (isProfileFocused) 1.06f else 1f)
+                        .tvFocusHighlight(shape = RoundedCornerShape(13.dp), scaleFactor = 1.05f, isTv = isTv)
                         .clip(RoundedCornerShape(13.dp))
                         .background(
                             if (activeProfile.isKids) Color(0xFF10B981).copy(alpha = 0.16f)
                             else MaterialTheme.colorScheme.surface
                         )
                         .border(
-                            width = if (isProfileFocused) 2.2.dp else 1.dp,
-                            color = when {
-                                isProfileFocused -> MaterialTheme.colorScheme.primary
-                                activeProfile.isKids -> Color(0xFF10B981)
-                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            width = if (activeProfile.isKids) 1.5.dp else 1.dp,
+                            color = if (activeProfile.isKids) {
+                                Color(0xFF10B981)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                             },
                             shape = RoundedCornerShape(13.dp)
                         )
@@ -2583,7 +2589,7 @@ fun HomeShowcaseFeed(
                                 state = continueRowState,
                                 contentPadding = PaddingValues(
                                     horizontal = 16.dp,
-                                    vertical = if (isTv) 4.dp else 12.dp
+                                    vertical = if (isTv) 10.dp else 12.dp
                                 ),
                                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
                             ) {
@@ -2877,7 +2883,7 @@ fun HomeShowcaseFeed(
                                     state = rowListState,
                                     contentPadding = PaddingValues(
                                         horizontal = 16.dp,
-                                        vertical = if (isTv) 4.dp else 12.dp
+                                        vertical = if (isTv) 10.dp else 12.dp
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
                                     modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -3094,7 +3100,7 @@ fun HomeShowcaseFeed(
                         state = liveTvRowState,
                         contentPadding = PaddingValues(
                             horizontal = 16.dp,
-                            vertical = if (isTv) 4.dp else 12.dp
+                            vertical = if (isTv) 10.dp else 12.dp
                         ),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -3202,7 +3208,7 @@ fun HomeShowcaseFeed(
                             state = providerRowState,
                             contentPadding = PaddingValues(
                                 horizontal = 16.dp,
-                                vertical = if (isTv) 4.dp else 12.dp
+                                vertical = if (isTv) 10.dp else 12.dp
                             ),
                             horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
                             modifier = Modifier.onPreviewKeyEvent { ev ->
@@ -3446,8 +3452,8 @@ fun HomeCategorySeeAllGrid(
             IconButton(
                 onClick = onRetry,
                 modifier = Modifier
-                    .clip(CircleShape)
                     .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                    .clip(CircleShape)
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
@@ -3612,12 +3618,12 @@ private fun HomeSectionHeader(
                             false
                         }
                     }
-                    .clip(RoundedCornerShape(16.dp))
                     .tvFocusHighlight(
                         shape = RoundedCornerShape(16.dp),
                         scaleOnFocus = 1.06f,
                         focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     )
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable { onSeeAll() }
                     .padding(horizontal = 8.dp, vertical = if (isTv) 2.dp else 4.dp)
             ) {
@@ -3659,7 +3665,7 @@ private fun HomeRowLoadingPlaceholder() {
     val isTv = remember(context) { isTelevisionDevice(context) }
 
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (isTv) 4.dp else 8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (isTv) 10.dp else 8.dp),
         horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)
     ) {
         items(6) {

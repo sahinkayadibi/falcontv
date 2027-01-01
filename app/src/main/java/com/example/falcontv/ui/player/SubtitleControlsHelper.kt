@@ -8,7 +8,6 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -1078,7 +1077,6 @@ private fun SubtitleActionPillButton(
         else -> Color.White.copy(alpha = 0.09f)
     }
     val borderColor = when {
-        isFocused -> MaterialTheme.colorScheme.primary
         highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
         else -> Color.White.copy(alpha = 0.16f)
     }
@@ -1087,16 +1085,17 @@ private fun SubtitleActionPillButton(
     Surface(
         shape = shape,
         color = bgColor,
-        border = BorderStroke(if (isFocused) 2.dp else 1.dp, borderColor),
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
-            .onFocusChanged { isFocused = it.isFocused }
-            .clip(shape)
             .tvFocusHighlight(
                 shape = shape,
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.04f,
-                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
+                strokeWidth = 2.dp,
+                scaleFactor = 1.04f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
+                isTv = isTv
             )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(shape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1146,7 +1145,6 @@ private fun SubtitlePresetChip(
         else -> Color.White.copy(alpha = 0.08f)
     }
     val borderColor = when {
-        isFocused -> Color.White
         selected -> MaterialTheme.colorScheme.primary
         else -> Color.White.copy(alpha = 0.16f)
     }
@@ -1154,16 +1152,17 @@ private fun SubtitlePresetChip(
     Surface(
         shape = shape,
         color = bgColor,
-        border = BorderStroke(if (isFocused || selected) 1.5.dp else 1.dp, borderColor),
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
         modifier = modifier
-            .onFocusChanged { isFocused = it.isFocused }
-            .clip(shape)
             .tvFocusHighlight(
                 shape = shape,
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.04f,
-                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
+                strokeWidth = 2.dp,
+                scaleFactor = 1.04f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.34f),
+                isTv = isTv
             )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(shape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1205,8 +1204,15 @@ private fun DpadFocusableStepSlider(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(
+                shape = shape,
+                strokeWidth = 2.dp,
+                scaleFactor = 1.01f,
+                focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                isTv = isTv
+            )
             .clip(shape)
-            .onFocusChanged { isFocused = it.hasFocus }
+            .onFocusChanged { isFocused = it.isFocused }
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val nativeCode = keyEvent.nativeKeyEvent.keyCode
@@ -1222,15 +1228,6 @@ private fun DpadFocusableStepSlider(
                     else -> false
                 }
             }
-            .then(
-                if (isFocused) {
-                    Modifier
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), shape)
-                        .border(1.5.dp, MaterialTheme.colorScheme.primary, shape)
-                } else {
-                    Modifier
-                }
-            )
             .focusable()
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {

@@ -153,12 +153,12 @@ fun SourceDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
                                         .tvFocusHighlight(
                                             shape = RoundedCornerShape(10.dp),
                                             scaleOnFocus = 1.01f,
                                             focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                                         )
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             onSelectRepo(repo)
                                             onDismiss()

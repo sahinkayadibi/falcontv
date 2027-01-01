@@ -403,7 +403,7 @@ fun GenrePosterTabContent(
                         false
                     }
                 },
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(QuickMediaFilter.entries, key = { _, f -> f.name }) { idx, quickFilter ->
@@ -591,7 +591,7 @@ fun GenrePosterTabContent(
                 }
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     if (filterState.sortOrder != SortOrder.DEFAULT) {
@@ -1141,7 +1141,7 @@ fun LiveTvTabContent(
                         false
                     }
                 },
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1361,7 +1361,7 @@ fun LiveTvTabContent(
                         }
                     )
                 },
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(categories, key = { _, cat -> cat }) { catIdx, category ->
@@ -2127,11 +2127,8 @@ private fun LiveTvChannelListRow(
             else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
         },
         border = BorderStroke(
-            if (isDragging || rowHasFocus) 2.dp else 1.dp,
-            when {
-                isDragging || rowHasFocus -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-            }
+            if (isDragging) 2.dp else 1.dp,
+            if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
         )
     ) {
         Row(
@@ -2145,12 +2142,12 @@ private fun LiveTvChannelListRow(
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(primaryFocusRequester)
-                    .clip(RoundedCornerShape(10.dp))
                     .tvFocusHighlight(
                         shape = RoundedCornerShape(10.dp),
-                        scaleOnFocus = 1.01f,
+                        scaleFactor = 1.01f,
                         focusedBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     )
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { onClick() }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -2561,7 +2558,7 @@ fun PlatformsTabContent(
                             false
                         }
                     },
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(categories, key = { _, cat -> cat }) { idx, category ->
@@ -3317,7 +3314,13 @@ fun LiveTvEpgManagerSheet(
                         placeholder = { Text("Örn: Türkiye EPG") },
                         singleLine = true,
                         enabled = !isLoading,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusHighlight(
+                                shape = RoundedCornerShape(6.dp),
+                                scaleFactor = 1.01f,
+                                includeChildFocus = true
+                            )
                     )
 
                     OutlinedTextField(
@@ -3341,6 +3344,11 @@ fun LiveTvEpgManagerSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(urlInputFocusRequester)
+                            .tvFocusHighlight(
+                                shape = RoundedCornerShape(6.dp),
+                                scaleFactor = 1.01f,
+                                includeChildFocus = true
+                            )
                     )
 
                     Row(

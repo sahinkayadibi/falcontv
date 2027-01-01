@@ -1191,8 +1191,8 @@ private fun AdvancedSyncOptionsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp), scaleFactor = 1.01f)
                     .clip(RoundedCornerShape(14.dp))
-                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                     .clickable { onToggle() }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1824,6 +1824,8 @@ fun AppSettingsSheet(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleFactor = 1.01f)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { onThemeModeChange(mode) }
                         ) {
                             Row(
@@ -1949,7 +1951,8 @@ fun AppSettingsSheet(
                     )
                     Switch(
                         checked = settings.showSplashAnimation,
-                        onCheckedChange = onShowSplashAnimationChange
+                        onCheckedChange = onShowSplashAnimationChange,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.06f)
                     )
                 }
             }
@@ -1975,7 +1978,8 @@ fun AppSettingsSheet(
                     )
                     Switch(
                         checked = playIntroSound,
-                        onCheckedChange = onPlayIntroSoundChange
+                        onCheckedChange = onPlayIntroSoundChange,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.06f)
                     )
                 }
             }
@@ -2296,7 +2300,8 @@ fun AppSettingsSheet(
                         }
                         Switch(
                             checked = settings.autoCheckUpdates,
-                            onCheckedChange = onAutoCheckUpdatesChange
+                            onCheckedChange = onAutoCheckUpdatesChange,
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.06f)
                         )
                     }
 
@@ -2318,7 +2323,10 @@ fun AppSettingsSheet(
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = onRequestNotificationPermission) {
+                                TextButton(
+                                    onClick = onRequestNotificationPermission,
+                                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.03f)
+                                ) {
                                     Text("İzin Ver", fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -2418,7 +2426,9 @@ fun AppSettingsSheet(
                                 }
                             },
                             enabled = updateState !is AppUpdateState.Checking,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.03f)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
@@ -2432,7 +2442,8 @@ fun AppSettingsSheet(
                             onClick = {
                                 showFeedEditor = !showFeedEditor
                                 feedSavedMessage = null
-                            }
+                            },
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.03f)
                         ) {
                             Text(if (showFeedEditor) "Gizle" else "Kaynak")
                         }
@@ -2459,7 +2470,9 @@ fun AppSettingsSheet(
                                     onUpdateFeedUrlSave(feedUrlInput)
                                     feedSavedMessage = "Güncelleme kaynağı kaydedildi."
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.03f)
                             ) {
                                 Text(strings.save)
                             }
@@ -2468,7 +2481,8 @@ fun AppSettingsSheet(
                                     onResetUpdateFeedUrl()
                                     feedUrlInput = AppUpdateHelper.DEFAULT_UPDATE_FEED_URL
                                     feedSavedMessage = "Varsayılan GitHub kaynağı geri yüklendi."
-                                }
+                                },
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.03f)
                             ) {
                                 Text("Varsayılan")
                             }
@@ -2676,38 +2690,59 @@ fun AppUpdateDialog(
         confirmButton = {
             when (updateState) {
                 is AppUpdateState.Available -> {
-                    Button(onClick = onStartDownload) {
+                    Button(
+                        onClick = onStartDownload,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                    ) {
                         Text("İndir ve Kur")
                     }
                 }
                 is AppUpdateState.Downloading -> {
-                    OutlinedButton(onClick = onCancelDownload) {
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                    ) {
                         Text("İptal")
                     }
                 }
                 is AppUpdateState.ReadyToInstall -> {
                     if (updateState.needsInstallPermission) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onOpenPermissionSettings) {
+                            OutlinedButton(
+                                onClick = onOpenPermissionSettings,
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                            ) {
                                 Text("İzin Ver")
                             }
-                            Button(onClick = onInstallNow) {
+                            Button(
+                                onClick = onInstallNow,
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                            ) {
                                 Text("Şimdi Kur")
                             }
                         }
                     } else {
-                        Button(onClick = onInstallNow) {
+                        Button(
+                            onClick = onInstallNow,
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                        ) {
                             Text("Şimdi Kur")
                         }
                     }
                 }
                 is AppUpdateState.Error -> {
-                    Button(onClick = onRetryCheck) {
+                    Button(
+                        onClick = onRetryCheck,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                    ) {
                         Text("Tekrar Dene")
                     }
                 }
                 else -> {
-                    Button(onClick = { onDismiss(false) }) {
+                    Button(
+                        onClick = { onDismiss(false) },
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f)
+                    ) {
                         Text("Tamam")
                     }
                 }
@@ -2718,7 +2753,8 @@ fun AppUpdateDialog(
                 TextButton(
                     onClick = {
                         onDismiss(updateState is AppUpdateState.Available)
-                    }
+                    },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.04f)
                 ) {
                     Text(if (updateState is AppUpdateState.Available) "Sonra Hatırlat" else "Kapat")
                 }
@@ -3197,8 +3233,8 @@ private fun SettingSwitchCard(
         border = if (highlighted) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.01f)
             .clip(RoundedCornerShape(16.dp))
-            .tvFocusHighlight(shape = RoundedCornerShape(16.dp))
             .clickable { onCheckedChange(!checked) }
     ) {
         Row(
@@ -3227,7 +3263,7 @@ private fun SettingSwitchCard(
             Spacer(modifier = Modifier.width(8.dp))
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange
+                onCheckedChange = null
             )
         }
     }

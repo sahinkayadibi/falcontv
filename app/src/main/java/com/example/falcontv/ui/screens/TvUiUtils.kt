@@ -23,7 +23,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -90,6 +90,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -99,6 +100,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -225,8 +227,13 @@ fun Modifier.tvSafeOverscanPadding(
 }
 
 /**
- * Kumanda (D-Pad) odağı geldiğinde net çerçeve, mor ambient gölge/parıltı ve
- * ölçeklendirme (scale) geri bildirimi verir.
+ * Kumanda (D-Pad) odağı geldiğinde nefes alan dış parlak beyaz çerçeve,
+ * zIndex yükseltmesi ve ölçeklendirme (scale) geri bildirimi verir.
+ *
+ * - Animasyon yalnızca öğe doğrudan odaklandığında (`isFocused == true`) ve
+ *   TV / klavye-odak modu aktifken çalışır; odak dışındaki öğelerde
+ *   `rememberInfiniteTransition` oluşturulmaz ve telefon dokunmatik modunda
+ *   ekranda asılı kalmaz.
  */
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(14.dp),
@@ -234,11 +241,27 @@ fun Modifier.tvFocusHighlight(
     borderWidth: Dp = 2.5.dp,
     scaleOnFocus: Float = 1.04f,
     focusedBackgroundColor: Color = Color.Transparent,
-    glowColor: Color = Color.Unspecified
+    glowColor: Color = Color.Unspecified,
+    strokeWidth: Dp = borderWidth,
+    scaleFactor: Float = scaleOnFocus,
+    enabled: Boolean = true,
+    isTv: Boolean? = null,
+    elevateZIndexOnFocus: Boolean = true,
+    includeChildFocus: Boolean = false
 ): Modifier = composed {
-    var isFocused by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val inputModeManager = LocalInputModeManager.current
+    val defaultIsTv = remember(context) { isTelevisionDevice(context) }
+    val isFocusModeActive = enabled && when (isTv) {
+        true -> true
+        false -> false
+        null -> defaultIsTv || inputModeManager.inputMode == InputMode.Keyboard
+    }
 
-    val pulseAlpha = if (isFocused) {
+    var isFocused by remember { mutableStateOf(false) }
+    val isActiveHighlight = isFocused && isFocusModeActive
+
+    val pulseAlpha = if (isActiveHighlight) {
         val infiniteTransition = rememberInfiniteTransition(label = "focusPulseTransition")
         val animated by infiniteTransition.animateFloat(
             initialValue = 0.55f,
@@ -255,21 +278,23 @@ fun Modifier.tvFocusHighlight(
     }
 
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) scaleOnFocus else 1f,
+        targetValue = if (isActiveHighlight) scaleFactor else 1f,
         animationSpec = tween(durationMillis = 180),
         label = "tv_focus_scale"
     )
 
     this
-        .onFocusChanged { isFocused = it.hasFocus }
-        .zIndex(if (isFocused) 1f else 0f)
+        .onFocusChanged { focusState ->
+            isFocused = if (includeChildFocus) focusState.hasFocus else focusState.isFocused
+        }
+        .zIndex(if (isActiveHighlight && elevateZIndexOnFocus) 1f else 0f)
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
             clip = false
         }
         .then(
-            if (isFocused && focusedBackgroundColor != Color.Transparent) {
+            if (isActiveHighlight && focusedBackgroundColor != Color.Transparent) {
                 Modifier.background(focusedBackgroundColor, shape)
             } else {
                 Modifier
@@ -277,8 +302,8 @@ fun Modifier.tvFocusHighlight(
         )
         .drawWithContent {
             drawContent()
-            if (isFocused) {
-                val strokePx = borderWidth.toPx()
+            if (isActiveHighlight) {
+                val strokePx = strokeWidth.toPx()
                 val gapPx = 1.5.dp.toPx()
                 val outsetPx = gapPx + strokePx / 2f
                 val expandedSize = Size(
@@ -554,8 +579,8 @@ fun TvFriendlyOutlinedTextField(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.03f, isTv = true)
                         .clip(RoundedCornerShape(10.dp))
-                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                         .clickable { closeEditing(restoreFocusToSelf = true) }
                 ) {
                     Text(
@@ -570,8 +595,8 @@ fun TvFriendlyOutlinedTextField(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.03f, isTv = true)
                         .clip(RoundedCornerShape(10.dp))
-                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                         .clickable { finishAndAdvance() }
                 ) {
                     Text(
@@ -598,19 +623,15 @@ fun TvFriendlyOutlinedTextField(
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             },
             border = BorderStroke(
-                width = if (isBoxFocused) 2.5.dp else 1.dp,
-                color = if (isBoxFocused) {
-                    Color.White
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                }
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
             ),
             modifier = modifier
                 .fillMaxWidth()
-                .scale(if (isBoxFocused) 1.02f else 1f)
-                .clip(shape)
                 .focusRequester(containerFocusRequester)
-                .onFocusChanged { isBoxFocused = it.hasFocus }
+                .onFocusChanged { isBoxFocused = it.isFocused }
+                .tvFocusHighlight(shape = shape, scaleFactor = 1.01f, isTv = true)
+                .clip(shape)
                 .clickable { isEditing = true }
         ) {
             Row(
@@ -744,18 +765,18 @@ fun TvFriendlySearchTextField(
     if (isTv && !isEditingOnTv) {
         Surface(
             shape = shape,
-            color = if (isContainerFocused) Color(0xFF14141E) else Color(0xFF14141E),
+            color = Color(0xFF14141E),
             border = BorderStroke(
-                width = if (isContainerFocused) 2.5.dp else 1.dp,
-                color = if (isContainerFocused) Color.White else Color(0xFF2E2E3E)
+                width = 1.dp,
+                color = Color(0xFF2E2E3E)
             ),
             modifier = modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .scale(if (isContainerFocused) 1.02f else 1f)
-                .clip(shape)
                 .focusRequester(containerFocusRequester)
-                .onFocusChanged { isContainerFocused = it.hasFocus }
+                .onFocusChanged { isContainerFocused = it.isFocused }
+                .tvFocusHighlight(shape = shape, scaleFactor = 1.01f, isTv = true)
+                .clip(shape)
                 .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.type == KeyEventType.KeyDown) {
                         when (keyEvent.key) {
@@ -820,7 +841,9 @@ fun TvFriendlySearchTextField(
                 if (value.isNotEmpty()) {
                     IconButton(
                         onClick = { onValueChange("") },
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier
+                            .size(24.dp)
+                            .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f, isTv = true)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,

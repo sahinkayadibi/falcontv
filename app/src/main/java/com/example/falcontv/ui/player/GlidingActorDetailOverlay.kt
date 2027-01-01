@@ -46,6 +46,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.falcontv.data.tmdb.BiographyTranslator
+import com.example.falcontv.ui.screens.tvFocusHighlight
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -485,6 +486,7 @@ internal fun GlidingActorDetailOverlay(
                                         
                                         Row(
                                             modifier = Modifier
+                                                .tvFocusHighlight(shape = RoundedCornerShape(50), scaleFactor = 1.04f, isTv = isTv)
                                                 .focusable(interactionSource = interactionSource)
                                                 .clip(RoundedCornerShape(50))
                                                 .background(
@@ -492,8 +494,8 @@ internal fun GlidingActorDetailOverlay(
                                                     else themePrimary.copy(alpha = 0.10f)
                                                 )
                                                 .border(
-                                                    width = if (isFocused) 1.5.dp else 1.dp,
-                                                    color = if (isFocused) themePrimary else themePrimary.copy(alpha = 0.55f),
+                                                    width = 1.dp,
+                                                    color = themePrimary.copy(alpha = 0.55f),
                                                     shape = RoundedCornerShape(50)
                                                 )
                                                 .clickable(

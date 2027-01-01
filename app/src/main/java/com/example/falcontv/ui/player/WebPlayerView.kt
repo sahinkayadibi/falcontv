@@ -342,8 +342,8 @@ fun WebPlayerScreen(
                     modifier = Modifier
                         .size(if (isTv) 44.dp else 40.dp)
                         .then(if (webViewInitError == null) Modifier.focusRequester(backButtonFocusRequester) else Modifier)
-                        .clip(CircleShape)
                         .tvFocusHighlight(shape = CircleShape)
+                        .clip(CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,

@@ -3550,12 +3550,12 @@ private fun ActorFilmographyDialog(
                                                 if (index == 0) Modifier.focusRequester(firstPosterFocusRequester)
                                                 else Modifier
                                             )
-                                            .clip(cardShape)
                                             .tvFocusHighlight(
                                                 shape = cardShape,
                                                 scaleOnFocus = 1.05f,
                                                 focusedBackgroundColor = Color.White.copy(alpha = 0.12f)
                                             )
+                                            .clip(cardShape)
                                             .clickable { onSelectContent(item) }
                                             .padding(4.dp)
                                     ) {
@@ -3697,11 +3697,6 @@ fun DetailTableRow(
         animationSpec = tween(durationMillis = 150),
         label = "detail_table_row_bg"
     )
-    val focusedBorder by animateColorAsState(
-        targetValue = if (isTv && isFocused) accentColor.copy(alpha = 0.85f) else Color.Transparent,
-        animationSpec = tween(durationMillis = 150),
-        label = "detail_table_row_border"
-    )
 
     Row(
         modifier = Modifier
@@ -3725,6 +3720,12 @@ fun DetailTableRow(
                                 down = FocusRequester.Cancel
                             }
                         }
+                        .tvFocusHighlight(
+                            shape = rowShape,
+                            strokeWidth = 2.dp,
+                            scaleFactor = 1.01f,
+                            isTv = true
+                        )
                         .onFocusChanged { state ->
                             isFocused = state.isFocused
                             if (state.isFocused) {
@@ -3733,13 +3734,6 @@ fun DetailTableRow(
                         }
                         .clip(rowShape)
                         .background(focusedBg, rowShape)
-                        .then(
-                            if (isFocused) {
-                                Modifier.border(BorderStroke(1.5.dp, focusedBorder), rowShape)
-                            } else {
-                                Modifier
-                            }
-                        )
                         .focusable()
                 } else {
                     Modifier
@@ -3934,11 +3928,6 @@ private fun LazyListScope.episodeRatingMapItems(
                         val isLast = index == allSeasons.lastIndex
                         val chipShape = RoundedCornerShape(12.dp)
                         var isFocused by remember { mutableStateOf(false) }
-                        val focusScale by animateFloatAsState(
-                            targetValue = if (isTv && isFocused) 1.06f else 1f,
-                            animationSpec = tween(durationMillis = 150),
-                            label = "rating_season_chip_scale"
-                        )
                         Surface(
                             shape = chipShape,
                             color = when {
@@ -3947,17 +3936,12 @@ private fun LazyListScope.episodeRatingMapItems(
                                 else -> cardColor
                             },
                             border = when {
-                                isTv && isFocused -> BorderStroke(2.5.dp, Color.White)
                                 isSelected -> BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
                                 else -> BorderStroke(1.dp, cardBorderColor)
                             },
                             shadowElevation = if (isTv && isFocused) 8.dp else 0.dp,
                             modifier = Modifier
-                                .zIndex(if (isFocused) 1f else 0f)
-                                .graphicsLayer {
-                                    scaleX = focusScale
-                                    scaleY = focusScale
-                                }
+                                .tvFocusHighlight(shape = chipShape, scaleFactor = 1.05f, isTv = isTv)
                                 .then(
                                     if (index == selectedSeasonIdx && seasonFocusRequester != null) {
                                         Modifier.focusRequester(seasonFocusRequester)
@@ -4065,11 +4049,6 @@ private fun LazyListScope.episodeRatingMapItems(
 
                 if (isInteractive) {
                     var isFocused by remember(ep.episodeCode, ep.url) { mutableStateOf(false) }
-                    val focusScale by animateFloatAsState(
-                        targetValue = if (isTv && isFocused) 1.12f else 1f,
-                        animationSpec = tween(durationMillis = 140),
-                        label = "rating_box_scale"
-                    )
                     val attachSingleSeasonRequester =
                         allSeasons.size <= 1 && rowIndex == firstRatedRowIndex && colIndex == firstFocusableIdx && seasonFocusRequester != null
                     val attachFirstRowRequester =
@@ -4079,19 +4058,11 @@ private fun LazyListScope.episodeRatingMapItems(
                     Surface(
                         shape = boxShape,
                         color = boxColor,
-                        border = when {
-                            isTv && isFocused -> BorderStroke(2.5.dp, Color.White)
-                            isSelected -> BorderStroke(2.dp, Color.White)
-                            else -> null
-                        },
+                        border = if (isSelected) BorderStroke(2.dp, Color.White) else null,
                         shadowElevation = if (isTv && isFocused) 10.dp else 0.dp,
                         modifier = Modifier
                             .size(if (isTv) 38.dp else 34.dp)
-                            .zIndex(if (isFocused) 2f else 0f)
-                            .graphicsLayer {
-                                scaleX = focusScale
-                                scaleY = focusScale
-                            }
+                            .tvFocusHighlight(shape = boxShape, scaleFactor = 1.10f, isTv = isTv)
                             .then(
                                 if (attachSingleSeasonRequester) Modifier.focusRequester(seasonFocusRequester!!) else Modifier
                             )
@@ -4225,22 +4196,12 @@ private fun LazyListScope.episodeRatingMapItems(
                         }
                         val playShape = RoundedCornerShape(8.dp)
                         var isPlayFocused by remember { mutableStateOf(false) }
-                        val playScale by animateFloatAsState(
-                            targetValue = if (isTv && isPlayFocused) 1.08f else 1f,
-                            animationSpec = tween(durationMillis = 150),
-                            label = "rating_preview_play_scale"
-                        )
                         Surface(
                             shape = playShape,
                             color = accentColor,
-                            border = if (isTv && isPlayFocused) BorderStroke(2.5.dp, Color.White) else null,
                             shadowElevation = if (isTv && isPlayFocused) 8.dp else 0.dp,
                             modifier = Modifier
-                                .zIndex(if (isPlayFocused) 1f else 0f)
-                                .graphicsLayer {
-                                    scaleX = playScale
-                                    scaleY = playScale
-                                }
+                                .tvFocusHighlight(shape = playShape, scaleFactor = 1.06f, isTv = isTv)
                                 .then(
                                     if (previewPlayFocusRequester != null) {
                                         Modifier.focusRequester(previewPlayFocusRequester)
@@ -4881,6 +4842,7 @@ private fun DetailSourcePickerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = if (isTv) 420.dp else 380.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(
@@ -4933,9 +4895,8 @@ private fun DetailSourcePickerRow(
             .fillMaxWidth()
             .tvFocusHighlight(
                 shape = RoundedCornerShape(14.dp),
-                borderColor = accentColor,
-                borderWidth = 2.dp,
-                scaleOnFocus = 1.02f
+                strokeWidth = 2.dp,
+                scaleFactor = 1.01f
             )
             .clickable(role = Role.Button, onClick = onClick)
     ) {
@@ -5032,21 +4993,12 @@ private fun TvHorizontalEpisodeCard(
     val isInProgress = watchProgress != null && !isCompleted && watchProgress.progressFraction > 0.01f
     val cardShape = RoundedCornerShape(14.dp)
     var isFocused by remember { mutableStateOf(false) }
-    val focusScale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1f,
-        animationSpec = tween(durationMillis = 150),
-        label = "tv_episode_card_scale"
-    )
 
     Surface(
         modifier = Modifier
             .width(252.dp)
             .height(222.dp)
-            .zIndex(if (isFocused) 1f else 0f)
-            .graphicsLayer {
-                scaleX = focusScale
-                scaleY = focusScale
-            }
+            .tvFocusHighlight(shape = cardShape, scaleFactor = 1.04f, isTv = true)
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
                 else Modifier
@@ -5082,9 +5034,8 @@ private fun TvHorizontalEpisodeCard(
             .clickable(onClick = onClick),
         color = if (isFocused) Color.White.copy(alpha = 0.14f) else ambientCardColor,
         border = BorderStroke(
-            width = if (isFocused) 2.5.dp else 1.dp,
+            width = 1.dp,
             color = when {
-                isFocused -> MaterialTheme.colorScheme.primary
                 isInProgress -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                 isCompleted -> Color(0xFF10B981).copy(alpha = 0.35f)
                 else -> ambientBorderColor
