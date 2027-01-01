@@ -3,6 +3,7 @@ package com.example.falcontv.ui.viewmodel
 import android.app.Application
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.lifecycle.AndroidViewModel
@@ -903,6 +904,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun reloadSyncedUserData() {
         val previousRepoUrls = _savedRepositories.value.map { it.url }
+        val previousEpgSignature = _epgSources.value.map {
+            Triple(LiveTvEpgManager.canonicalSourceKey(it.url), it.name, it.enabled)
+        }
         refreshSavedRepos()
         val currentRepoUrls = _savedRepositories.value.map { it.url }
         refreshFavorites()
@@ -912,11 +916,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshPlaybackSettings()
         refreshAppSettings()
         refreshWatchProgress()
+        val updatedEpgSources = epgManager.getSources()
+        val currentEpgSignature = updatedEpgSources.map {
+            Triple(LiveTvEpgManager.canonicalSourceKey(it.url), it.name, it.enabled)
+        }
+        _epgSources.value = updatedEpgSources
         refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = true)
         clearProviderMatchCaches()
         refreshManagedProviders()
         if (currentRepoUrls != previousRepoUrls) {
             refreshSyncedRepoProvidersAsync()
+        }
+        if (currentEpgSignature != previousEpgSignature) {
+            lastEpgRefreshMs = 0L
+            if (updatedEpgSources.none { it.enabled && it.url.isNotBlank() }) {
+                _liveTvEpgMap.value = emptyMap()
+            } else {
+                refreshAllEpgSources()
+            }
         }
     }
 
@@ -1286,7 +1303,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             sourceUrl = "",
                             rawContent = compactRaw,
                             channelCount = parsed.channels.size,
-                            enabled = true
+                            enabled = true,
+                            addedAt = System.currentTimeMillis()
                         ),
                         parsedChannels = parsed.channels
                     )
@@ -1307,14 +1325,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val isExplicitM3uUrl = M3uPlaylistParser.isLikelyM3uUrl(normalizedUrl)
+            val resolvedUrl = M3uPlaylistParser.normalizeM3uSourceUrl(normalizedUrl)
             val existing = withContext(Dispatchers.IO) {
                 repository.getUserM3uPlaylists().firstOrNull {
-                    it.sourceUrl.trim().equals(normalizedUrl.trim(), ignoreCase = true)
+                    M3uPlaylistParser.normalizeM3uUrlKey(it.sourceUrl) ==
+                        M3uPlaylistParser.normalizeM3uUrlKey(resolvedUrl)
                 }
             }
-            val playlistId = existing?.id ?: java.util.UUID.randomUUID().toString()
+            val playlistId = M3uPlaylistParser.canonicalM3uPlaylistId(resolvedUrl)
             val parseRes = repository.fetchAndParseM3uPlaylistFromUrl(
-                rawUrl = normalizedUrl,
+                rawUrl = resolvedUrl,
                 playlistId = playlistId,
                 playlistName = playlistName
             )
@@ -1325,11 +1345,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         playlist = UserM3uPlaylist(
                             id = playlistId,
                             name = playlistName,
-                            sourceUrl = normalizedUrl,
+                            sourceUrl = resolvedUrl,
                             rawContent = "",
                             channelCount = parsedChannels.size.takeIf { it > 0 } ?: (existing?.channelCount ?: 0),
                             enabled = true,
-                            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                            addedAt = existing?.addedAt?.takeIf { it > 0L } ?: System.currentTimeMillis()
                         ),
                         parsedChannels = parsedChannels
                     )
@@ -1345,9 +1365,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (removed != null) {
             val removedUrl = removed.url.trim()
             if (removedUrl.isNotBlank() && !removedUrl.startsWith("file://", ignoreCase = true)) {
+                val canonicalId = M3uPlaylistParser.canonicalM3uPlaylistId(removedUrl)
                 repository.getUserM3uPlaylists()
                     .filter {
                         it.id == "repo_${removed.id}" ||
+                            it.id == canonicalId ||
                             it.sourceUrl.trim().equals(removedUrl, ignoreCase = true)
                     }
                     .forEach { playlist ->
@@ -2950,12 +2972,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val addRes = withContext(Dispatchers.IO) {
-                epgManager.addSource(name, url)
+                epgManager.addSource(name, url).also { res ->
+                    if (res.isSuccess) repository.markSyncLocalUpdated()
+                }
             }
             addRes.onSuccess { added ->
                 _epgSources.value = epgManager.getSources()
                 onResult(Result.success(added))
                 refreshAllEpgSources()
+                syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
             }.onFailure { err ->
                 onResult(Result.failure(err))
             }
@@ -2965,7 +2990,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleEpgSourceEnabled(sourceId: String, enabled: Boolean) {
         viewModelScope.launch {
             val updated = withContext(Dispatchers.IO) {
-                epgManager.setSourceEnabled(sourceId, enabled)
+                epgManager.setSourceEnabled(sourceId, enabled).also {
+                    repository.markSyncLocalUpdated()
+                }
             }
             _epgSources.value = updated
             if (updated.none { it.enabled }) {
@@ -2973,13 +3000,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 refreshAllEpgSources()
             }
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
     fun removeEpgSource(sourceId: String) {
         viewModelScope.launch {
             val updated = withContext(Dispatchers.IO) {
-                epgManager.removeSource(sourceId)
+                epgManager.removeSource(sourceId).also {
+                    repository.markSyncLocalUpdated()
+                }
             }
             _epgSources.value = updated
             if (updated.none { it.enabled }) {
@@ -2987,6 +3017,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 refreshAllEpgSources()
             }
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
 
@@ -3035,6 +3066,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote: Boolean = false) {
         viewModelScope.launch {
             val payload = withContext(Dispatchers.IO) {
+                repository.migrateLegacyM3uIdsIfNeeded()
                 val loadedPlaylists = repository.getUserM3uPlaylists()
                 val userChannels = repository.getAllEnabledM3uChannels()
                 val hiddenDefaultKeys = repository.getHiddenDefaultLiveChannelKeys()
@@ -3123,6 +3155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _isLoadingM3uPlaylist.value = false
                 }
                 if (refreshedAny) {
+                    lastEpgRefreshMs = 0L
                     refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
                 }
             }
@@ -3152,14 +3185,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isLoadingM3uPlaylist.value = true
             try {
                 val resolvedName = rawName.trim().ifBlank { M3uPlaylistParser.derivePlaylistNameFromUrl(trimmedUrl) }
-                val playlistId = java.util.UUID.randomUUID().toString()
-                val normalizedUrl = if (trimmedUrl.startsWith("http://", true) || trimmedUrl.startsWith("https://", true)) {
-                    trimmedUrl
-                } else {
-                    "https://$trimmedUrl"
-                }
+                val normalizedUrl = M3uPlaylistParser.normalizeM3uSourceUrl(trimmedUrl)
+                val playlistId = M3uPlaylistParser.canonicalM3uPlaylistId(normalizedUrl)
                 val parseRes = repository.fetchAndParseM3uPlaylistFromUrl(
-                    rawUrl = trimmedUrl,
+                    rawUrl = normalizedUrl,
                     playlistId = playlistId,
                     playlistName = resolvedName
                 )
@@ -3180,7 +3209,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             sourceUrl = normalizedUrl,
                             rawContent = "",
                             channelCount = parsedChannels.size,
-                            enabled = true
+                            enabled = true,
+                            addedAt = System.currentTimeMillis()
                         ),
                         parsedChannels = parsedChannels
                     )
@@ -3239,7 +3269,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             sourceUrl = "",
                             rawContent = compactRaw,
                             channelCount = parsedChannels.size,
-                            enabled = true
+                            enabled = true,
+                            addedAt = System.currentTimeMillis()
                         ),
                         parsedChannels = parsedChannels
                     )
@@ -3298,7 +3329,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             sourceUrl = "",
                             rawContent = storedRaw,
                             channelCount = parsedChannels.size,
-                            enabled = true
+                            enabled = true,
+                            addedAt = System.currentTimeMillis()
                         ),
                         parsedChannels = parsedChannels
                     )
@@ -3326,6 +3358,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val res = refreshM3uPlaylistInternal(target)
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                if (res.isSuccess) {
+                    syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+                }
                 onResult(res)
             } finally {
                 _isLoadingM3uPlaylist.value = false
@@ -3349,6 +3384,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+                if (updatedCount > 0) {
+                    syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+                }
                 onComplete(updatedCount)
             } finally {
                 _isLoadingM3uPlaylist.value = false
@@ -3361,11 +3399,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             rawUrl = playlist.sourceUrl,
             playlistId = playlist.id,
             playlistName = playlist.name
-        ).getOrElse {
-            return Result.failure(it)
+        ).getOrElse { err ->
+            Log.w(
+                "FalconLiveTv",
+                "Remote M3U hydration failed for url=${playlist.sourceUrl} (id=${playlist.id}): ${err.message}",
+                err
+            )
+            return Result.failure(err)
         }
         val channels = parsed.channels
         if (channels.isEmpty()) {
+            Log.w(
+                "FalconLiveTv",
+                "Remote M3U hydration returned 0 channels for url=${playlist.sourceUrl} (id=${playlist.id})"
+            )
             return Result.failure(IllegalStateException("M3U listesinde kanal bulunamadı."))
         }
         withContext(Dispatchers.IO) {

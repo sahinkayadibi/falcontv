@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
+import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,10 +80,13 @@ class RemoteConfigRepository(private val context: Context) {
                 val nm = item.name.orEmpty().trim()
                 val ur = item.url.orEmpty().trim()
                 if (nm.isNotEmpty() && ur.isNotEmpty()) {
+                    val normalizedUrl = M3uPlaylistParser.normalizeM3uSourceUrl(ur)
                     UserM3uPlaylist(
-                        id = UUID.nameUUIDFromBytes(ur.toByteArray()).toString(),
+                        id = M3uPlaylistParser.canonicalM3uPlaylistId(normalizedUrl),
                         name = nm,
-                        sourceUrl = ur,
+                        sourceUrl = normalizedUrl,
+                        addedAt = 0L,
+                        lastUpdatedAt = 0L,
                         isRemoteDefault = true
                     )
                 } else null

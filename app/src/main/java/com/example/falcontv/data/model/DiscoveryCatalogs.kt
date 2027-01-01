@@ -54,7 +54,7 @@ data class UserM3uPlaylist(
     val rawContent: String = "",
     val channelCount: Int = 0,
     val enabled: Boolean = true,
-    val addedAt: Long = System.currentTimeMillis(),
+    val addedAt: Long = 0L,
     val lastUpdatedAt: Long = 0L,
     val isRemoteDefault: Boolean = false
 ) {

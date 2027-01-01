@@ -124,6 +124,8 @@ class SyncLegacyJsonNullSafetyTest {
         assertEquals("", cleanSnapshot.favorites.first().safeAgeRating)
         assertTrue(cleanSnapshot.m3uExclusions["pl1"]?.excludedCategories?.isEmpty() == true)
         assertTrue(cleanSnapshot.m3uExclusions["pl1"]?.excludedChannelIds?.isEmpty() == true)
+        assertTrue(cleanSnapshot.epgSources.isEmpty())
+        assertTrue(cleanSnapshot.epgSourcesDeletedAt.isEmpty())
 
         val legacyProfile = gson.fromJson("""{"isKids":true}""", UserProfile::class.java)
         val cleanProfile = AccountSyncManager.sanitizeUserProfile(legacyProfile)

@@ -30,6 +30,7 @@ import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.JsonPlaylistParser
+import com.example.falcontv.data.parser.LiveTvEpgManager
 import com.example.falcontv.data.parser.M3uParseResult
 import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.scraper.BackgroundStreamSniffer
@@ -87,6 +88,8 @@ private const val PAIRED_DEVICES_DELETED_TS_KEY = "paired_devices_deleted_ts_v1"
 private const val CONTENT_1080P_SOURCE_MEMORY_KEY = "content_1080p_source_memory_v1"
 private const val OMDB_API_KEY_PREF = "omdb_api_key"
 private const val OMDB_API_KEY_UPDATED_AT_PREF = "omdb_api_key_updated_at_v1"
+private const val M3U_CANONICAL_ID_MIGRATION_VERSION_KEY = "m3u_canonical_id_migration_v"
+private const val CURRENT_M3U_ID_MIGRATION_VERSION = 1
 
 private data class CfCredentials(
     val cookie: String,
@@ -107,6 +110,9 @@ class MediaRepository(
         streamSniffer ?: BackgroundStreamSniffer(appContext)
     }
     private val remoteConfig = RemoteConfigRepository(appContext)
+    private val epgManager by lazy { LiveTvEpgManager(appContext) }
+    @Volatile
+    private var m3uIdsMigrated = false
     private val prefs = appContext.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
     private val platformOrderPrefs by lazy {
         appContext.getSharedPreferences("platform_order_prefs", Context.MODE_PRIVATE)
@@ -1096,7 +1102,13 @@ class MediaRepository(
 
     // --- CROSS-DEVICE SYNC SNAPSHOT EXPORT / APPLY ---
 
+    fun markSyncLocalUpdated(now: Long = System.currentTimeMillis()) = synchronized(syncStorageLock) {
+        val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+        prefs.edit().putLong("sync_local_updated_at_v1", maxOf(prevSync, now)).apply()
+    }
+
     fun exportSyncSnapshot(deviceName: String, deviceType: String): SyncSnapshot = synchronized(syncStorageLock) {
+        migrateLegacyM3uIdsIfNeeded()
         val localId = getOrCreateLocalDeviceId()
         // Never fabricate System.currentTimeMillis() on untouched installs; leave 0L so cloud data wins.
         val updatedAt = prefs.getLong("sync_local_updated_at_v1", 0L)
@@ -1125,6 +1137,8 @@ class MediaRepository(
             pairedDevicesDeletedAt = getLongMap(PAIRED_DEVICES_DELETED_TS_KEY),
             userM3uPlaylists = getUserM3uPlaylistsForSync(),
             userM3uPlaylistsDeletedAt = getLongMap("user_m3u_deleted_ts_v1"),
+            epgSources = epgManager.getSources(),
+            epgSourcesDeletedAt = epgManager.getSourcesDeletedAt(),
             savedRepositories = syncableRepos,
             savedRepositoriesAddedAt = getLongMap("saved_repos_added_ts_v1"),
             savedRepositoriesDeletedAt = getLongMap("saved_repos_deleted_ts_v1"),
@@ -1149,6 +1163,7 @@ class MediaRepository(
     }
 
     fun applyMergedSyncSnapshot(rawMerged: SyncSnapshot) = synchronized(syncStorageLock) {
+        migrateLegacyM3uIdsIfNeeded()
         val merged = SyncMerger.sanitizeSnapshot(rawMerged)
         val mergedPlaylists = merged.userM3uPlaylists.toMutableList()
         val deletedM3uMap = merged.userM3uPlaylistsDeletedAt
@@ -1156,26 +1171,36 @@ class MediaRepository(
         // Ensure any custom M3U / Xtream repository synced from "Depo Ekleme" is also active in Live TV M3U playlists
         val defaultRepoKeys = getDefaultSavedRepos().map { SyncMerger.canonicalSavedRepoKey(it.url) }.toSet()
         val existingPlaylistUrlKeys = mergedPlaylists
-            .mapNotNull { it.sourceUrl.trim().lowercase(Locale.ROOT).takeIf { u -> u.isNotEmpty() } }
+            .mapNotNull { M3uPlaylistParser.normalizeM3uUrlKey(it.sourceUrl).takeIf { u -> u.isNotEmpty() } }
             .toMutableSet()
 
         merged.savedRepositories.orEmpty().forEach { repo ->
             val cleanUrl = repo.url.trim()
+            val normalizedUrl = M3uPlaylistParser.normalizeM3uSourceUrl(cleanUrl)
             val urlKey = SyncMerger.canonicalSavedRepoKey(cleanUrl)
+            val normM3uKey = M3uPlaylistParser.normalizeM3uUrlKey(normalizedUrl)
             if (urlKey !in defaultRepoKeys &&
-                urlKey !in existingPlaylistUrlKeys &&
+                normM3uKey !in existingPlaylistUrlKeys &&
                 SyncMerger.isSyncableSavedRepoUrl(cleanUrl) &&
                 M3uPlaylistParser.isLikelyM3uUrl(cleanUrl)
             ) {
                 val repoAddTs = merged.savedRepositoriesAddedAt.orEmpty()[urlKey] ?: merged.updatedAt
-                val m3uDelTs = deletedM3uMap["url:$urlKey"] ?: 0L
+                val m3uDelTs = maxOf(
+                    deletedM3uMap["url:$urlKey"] ?: 0L,
+                    deletedM3uMap["url:$normM3uKey"] ?: 0L
+                )
                 if (repoAddTs >= m3uDelTs) {
-                    existingPlaylistUrlKeys.add(urlKey)
+                    existingPlaylistUrlKeys.add(normM3uKey)
+                    val deterministicId = if (normalizedUrl.isNotBlank()) {
+                        M3uPlaylistParser.canonicalM3uPlaylistId(normalizedUrl)
+                    } else {
+                        "repo_${repo.id}"
+                    }
                     mergedPlaylists.add(
                         UserM3uPlaylist(
-                            id = "repo_${repo.id}",
-                            name = repo.title.ifBlank { M3uPlaylistParser.derivePlaylistNameFromUrl(cleanUrl) },
-                            sourceUrl = cleanUrl,
+                            id = deterministicId,
+                            name = repo.title.ifBlank { M3uPlaylistParser.derivePlaylistNameFromUrl(normalizedUrl) },
+                            sourceUrl = normalizedUrl,
                             rawContent = "",
                             channelCount = 0,
                             enabled = true,
@@ -1187,10 +1212,19 @@ class MediaRepository(
             }
         }
 
-        val existingById = getUserM3uPlaylists().associateBy { it.id }
+        val currentPlaylists = getUserM3uPlaylists()
+        val existingById = currentPlaylists.associateBy { it.id }
+        val existingByUrl = currentPlaylists
+            .mapNotNull { pl ->
+                M3uPlaylistParser.normalizeM3uUrlKey(pl.sourceUrl)
+                    .takeIf { it.isNotBlank() }
+                    ?.let { it to pl }
+            }
+            .toMap()
         val payloadsToCache = ArrayList<Pair<UserM3uPlaylist, String>>()
         val restoredPlaylists = mergedPlaylists.map { incoming ->
             val existing = existingById[incoming.id]
+                ?: existingByUrl[M3uPlaylistParser.normalizeM3uUrlKey(incoming.sourceUrl)]
             val effectiveRaw = when {
                 incoming.rawContent.isNotBlank() -> incoming.rawContent
                 existing != null && existing.rawContent.isNotBlank() -> existing.rawContent
@@ -1343,9 +1377,264 @@ class MediaRepository(
             }
         }
 
+        epgManager.applySyncedSources(
+            sources = merged.epgSources,
+            deletedAt = merged.epgSourcesDeletedAt
+        )
+
         saveCustomSiteProviders(merged.customSiteProviders)
         saveDomainOverrides(merged.domainOverrides)
         saveNameOverrides(merged.nameOverrides)
+    }
+
+    // --- ONE-TIME MIGRATION: CANONICAL M3U PLAYLIST & CHANNEL IDS ---
+
+    fun migrateLegacyM3uIdsIfNeeded() = synchronized(syncStorageLock) {
+        if (m3uIdsMigrated) return@synchronized
+        if (prefs.getInt(M3U_CANONICAL_ID_MIGRATION_VERSION_KEY, 0) >= CURRENT_M3U_ID_MIGRATION_VERSION) {
+            m3uIdsMigrated = true
+            return@synchronized
+        }
+
+        val rawJson = prefs.getString("user_m3u_playlists_v1", null)
+        val storedLists = try {
+            if (rawJson != null) {
+                val type = object : TypeToken<List<UserM3uPlaylist?>>() {}.type
+                (gson.fromJson<List<UserM3uPlaylist?>>(rawJson, type) ?: emptyList())
+                    .filterNotNull()
+                    .map { SyncMerger.sanitizeUserM3uPlaylist(it) }
+            } else emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val remoteLists = remoteConfig.getRemoteM3uLists()
+        val deletedMap = getLongMap("user_m3u_deleted_ts_v1")
+        val exclusionsMap = getM3uExclusionsMapInternal()
+        val channelOrderMap = getLiveTvChannelOrderMapInternal()
+
+        val playlistIdRemap = LinkedHashMap<String, String>()
+        val channelIdRemap = LinkedHashMap<String, String>()
+        val sha256 = runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull()
+        val processedCacheCanonicalIds = HashSet<String>()
+
+        fun migrateUrlPlaylistCache(oldIds: Collection<String>, rawSourceUrl: String) {
+            val normalizedUrl = M3uPlaylistParser.normalizeM3uSourceUrl(rawSourceUrl)
+            if (normalizedUrl.isBlank()) return
+            val canonicalId = M3uPlaylistParser.canonicalM3uPlaylistId(normalizedUrl)
+            val candidateIds = LinkedHashSet<String>()
+            oldIds.forEach { oldId ->
+                if (oldId.isNotBlank()) {
+                    candidateIds.add(oldId)
+                    if (oldId != canonicalId) {
+                        playlistIdRemap[oldId] = canonicalId
+                    }
+                }
+            }
+            candidateIds.add(canonicalId)
+
+            var chosenSourceChannels: List<LiveTvChannel> = emptyList()
+            for (candId in candidateIds) {
+                val cached = getCachedM3uChannels(candId)
+                if (cached.isNotEmpty()) {
+                    cached.forEachIndexed { idx, ch ->
+                        if (ch.streamUrl.isNotBlank()) {
+                            val newChId = M3uPlaylistParser.buildStableChannelId(
+                                playlistId = canonicalId,
+                                streamUrl = ch.streamUrl,
+                                index = idx,
+                                sha256 = sha256,
+                                sourceUrl = normalizedUrl
+                            )
+                            if (ch.id.isNotBlank() && ch.id != newChId) {
+                                channelIdRemap[ch.id] = newChId
+                            }
+                        }
+                    }
+                    if (chosenSourceChannels.isEmpty()) {
+                        chosenSourceChannels = cached
+                    }
+                }
+            }
+
+            if (chosenSourceChannels.isNotEmpty() && processedCacheCanonicalIds.add(canonicalId)) {
+                var needsCacheRewrite = !m3uCacheFileFor(canonicalId).exists()
+                val updatedChannels = chosenSourceChannels.mapIndexed { idx, ch ->
+                    if (ch.streamUrl.isNotBlank()) {
+                        val newChId = M3uPlaylistParser.buildStableChannelId(
+                            playlistId = canonicalId,
+                            streamUrl = ch.streamUrl,
+                            index = idx,
+                            sha256 = sha256,
+                            sourceUrl = normalizedUrl
+                        )
+                        if (ch.id != newChId || ch.playlistId != canonicalId) {
+                            needsCacheRewrite = true
+                        }
+                        ch.copy(id = newChId, playlistId = canonicalId)
+                    } else {
+                        ch
+                    }
+                }
+                if (needsCacheRewrite) {
+                    saveCachedM3uChannels(canonicalId, updatedChannels)
+                }
+            }
+
+            for (oldId in candidateIds) {
+                if (oldId != canonicalId) {
+                    runCatching { m3uCacheFileFor(oldId).delete() }
+                    val legacyPrefKey = "user_m3u_channels_$oldId"
+                    if (prefs.contains(legacyPrefKey)) {
+                        prefs.edit().remove(legacyPrefKey).apply()
+                    }
+                }
+            }
+        }
+
+        // Group stored URL playlists by canonical ID so duplicate legacy IDs for the same URL all remap cleanly
+        val idsByUrl = LinkedHashMap<String, MutableSet<String>>()
+        val sampleUrlByKey = LinkedHashMap<String, String>()
+        storedLists.forEach { pl ->
+            val key = M3uPlaylistParser.normalizeM3uUrlKey(pl.sourceUrl)
+            if (key.isNotBlank()) {
+                idsByUrl.getOrPut(key) { LinkedHashSet() }.add(pl.id)
+                sampleUrlByKey.putIfAbsent(key, pl.sourceUrl)
+            }
+        }
+        remoteLists.forEach { pl ->
+            val key = M3uPlaylistParser.normalizeM3uUrlKey(pl.sourceUrl)
+            if (key.isNotBlank()) {
+                val bucket = idsByUrl.getOrPut(key) { LinkedHashSet() }
+                bucket.add(pl.id)
+                val legacyRawUuid = UUID.nameUUIDFromBytes(pl.sourceUrl.trim().toByteArray(Charsets.UTF_8)).toString()
+                bucket.add(legacyRawUuid)
+                sampleUrlByKey.putIfAbsent(key, pl.sourceUrl)
+            }
+        }
+        for ((urlKey, ids) in idsByUrl) {
+            migrateUrlPlaylistCache(ids, sampleUrlByKey[urlKey] ?: urlKey)
+        }
+
+        // 1. Rebuild stored user_m3u_playlists_v1 with canonical IDs (keeping local/URL-less playlists intact)
+        var storedListsChanged = false
+        val dedupedPlaylists = LinkedHashMap<String, UserM3uPlaylist>()
+        for (pl in storedLists) {
+            val migratedPl = if (pl.sourceUrl.isNotBlank()) {
+                val normUrl = M3uPlaylistParser.normalizeM3uSourceUrl(pl.sourceUrl)
+                val canonicalId = M3uPlaylistParser.canonicalM3uPlaylistId(normUrl)
+                if (pl.id != canonicalId || pl.sourceUrl != normUrl) {
+                    storedListsChanged = true
+                }
+                pl.copy(id = canonicalId, sourceUrl = normUrl)
+            } else {
+                pl
+            }
+            val existing = dedupedPlaylists[migratedPl.id]
+            if (existing == null) {
+                dedupedPlaylists[migratedPl.id] = migratedPl
+            } else {
+                storedListsChanged = true
+                val existingTs = maxOf(existing.lastUpdatedAt, existing.addedAt)
+                val incomingTs = maxOf(migratedPl.lastUpdatedAt, migratedPl.addedAt)
+                val primary = if (incomingTs > existingTs) migratedPl else existing
+                val fallback = if (incomingTs > existingTs) existing else migratedPl
+                dedupedPlaylists[migratedPl.id] = primary.copy(
+                    channelCount = if (primary.channelCount > 0) primary.channelCount else fallback.channelCount,
+                    rawContent = primary.rawContent.ifBlank { fallback.rawContent }
+                )
+            }
+        }
+
+        // 2. Remap user_m3u_deleted_ts_v1 keys
+        var deletedMapChanged = false
+        val migratedDeletedMap = LinkedHashMap<String, Long>(deletedMap.size)
+        for ((k, ts) in deletedMap) {
+            val newKey = playlistIdRemap[k] ?: k
+            if (newKey != k) deletedMapChanged = true
+            migratedDeletedMap[newKey] = maxOf(migratedDeletedMap[newKey] ?: 0L, ts)
+        }
+
+        // 3. Remap m3uExclusions playlist keys and channel IDs
+        var exclusionsChanged = false
+        val migratedExclusions = LinkedHashMap<String, M3uPlaylistExclusions>(exclusionsMap.size)
+        for ((pid, ex) in exclusionsMap) {
+            val targetPid = playlistIdRemap[pid] ?: pid
+            if (targetPid != pid) exclusionsChanged = true
+
+            val remappedChIds = LinkedHashSet<String>(ex.excludedChannelIds.size)
+            for (chId in ex.excludedChannelIds) {
+                val newChId = channelIdRemap[chId] ?: chId
+                if (newChId != chId) exclusionsChanged = true
+                remappedChIds.add(newChId)
+            }
+            val remappedChTs = LinkedHashMap<String, Long>(ex.excludedChannelDeletedAt.size)
+            for ((chId, ts) in ex.excludedChannelDeletedAt) {
+                val newChId = channelIdRemap[chId] ?: chId
+                if (newChId != chId) exclusionsChanged = true
+                remappedChTs[newChId] = maxOf(remappedChTs[newChId] ?: 0L, ts)
+            }
+
+            val remappedEntry = ex.copy(
+                excludedChannelIds = remappedChIds,
+                excludedChannelDeletedAt = remappedChTs
+            )
+            val existing = migratedExclusions[targetPid]
+            if (existing == null) {
+                migratedExclusions[targetPid] = remappedEntry
+            } else {
+                exclusionsChanged = true
+                val mergedCatTs = LinkedHashMap(existing.excludedCategoryDeletedAt)
+                remappedEntry.excludedCategoryDeletedAt.forEach { (cat, ts) ->
+                    mergedCatTs[cat] = maxOf(mergedCatTs[cat] ?: 0L, ts)
+                }
+                val mergedChTs = LinkedHashMap(existing.excludedChannelDeletedAt)
+                remappedEntry.excludedChannelDeletedAt.forEach { (chId, ts) ->
+                    mergedChTs[chId] = maxOf(mergedChTs[chId] ?: 0L, ts)
+                }
+                migratedExclusions[targetPid] = M3uPlaylistExclusions(
+                    excludedCategories = existing.excludedCategories + remappedEntry.excludedCategories,
+                    excludedChannelIds = existing.excludedChannelIds + remappedEntry.excludedChannelIds,
+                    excludedCategoryDeletedAt = mergedCatTs,
+                    excludedChannelDeletedAt = mergedChTs,
+                    restoredAt = maxOf(existing.restoredAt, remappedEntry.restoredAt)
+                )
+            }
+        }
+
+        // 4. Remap liveTvChannelOrderMap channel IDs
+        var orderMapChanged = false
+        val migratedOrderMap = LinkedHashMap<String, List<String>>(channelOrderMap.size)
+        for ((catKey, ids) in channelOrderMap) {
+            val remapped = ids.map { id ->
+                val mapped = channelIdRemap[id] ?: id
+                if (mapped != id) orderMapChanged = true
+                mapped
+            }.distinct()
+            migratedOrderMap[catKey] = remapped
+        }
+
+        val editor = prefs.edit()
+            .putInt(M3U_CANONICAL_ID_MIGRATION_VERSION_KEY, CURRENT_M3U_ID_MIGRATION_VERSION)
+        if (storedListsChanged) {
+            editor.putString("user_m3u_playlists_v1", gson.toJson(dedupedPlaylists.values.toList()))
+        }
+        if (deletedMapChanged) {
+            editor.putString("user_m3u_deleted_ts_v1", gson.toJson(migratedDeletedMap))
+        }
+        if (exclusionsChanged) {
+            val cleaned = migratedExclusions.filterValues { it.totalExcludedCount > 0 || it.restoredAt > 0L }
+            editor.putString("user_m3u_exclusions_v1", gson.toJson(cleaned))
+        }
+        if (orderMapChanged) {
+            editor.putString("live_tv_channel_order_map_v1", gson.toJson(migratedOrderMap))
+        }
+        if (storedListsChanged || deletedMapChanged || exclusionsChanged || orderMapChanged) {
+            val now = System.currentTimeMillis()
+            val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+            editor.putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
+        }
+        editor.apply()
+        m3uIdsMigrated = true
     }
 
     // --- PERSONAL M3U / M3U8 LIVE TV PLAYLISTS ---
@@ -1366,33 +1655,11 @@ class MediaRepository(
         val remoteLists = remoteConfig.getRemoteM3uLists()
         val deletedMap = getLongMap("user_m3u_deleted_ts_v1")
 
-        val merged = mutableListOf<UserM3uPlaylist>()
-        val seenUrls = mutableSetOf<String>()
-        val seenIds = mutableSetOf<String>()
-
-        fun addIfNewAndNotDeleted(p: UserM3uPlaylist) {
-            if (deletedMap.containsKey(p.id)) return
-            val normUrl = p.sourceUrl.trim().lowercase(Locale.ROOT)
-            if (normUrl.isNotBlank() && deletedMap.containsKey("url:\$normUrl")) return
-
-            if (seenIds.add(p.id)) {
-                if (normUrl.isNotBlank()) seenUrls.add(normUrl)
-                merged.add(p)
-            } else if (normUrl.isNotBlank() && !seenUrls.contains(normUrl)) {
-                seenUrls.add(normUrl)
-                merged.add(p)
-            }
-        }
-
-        localLists.forEach(::addIfNewAndNotDeleted)
-        remoteLists.forEach { remote ->
-            val normUrl = remote.sourceUrl.trim().lowercase(Locale.ROOT)
-            if (normUrl.isNotBlank() && !seenUrls.contains(normUrl)) {
-                addIfNewAndNotDeleted(remote)
-            }
-        }
-
-        merged.sortedByDescending { it.addedAt }
+        filterDeletedAndDeduplicateM3uPlaylists(
+            localLists = localLists,
+            remoteLists = remoteLists,
+            deletedMap = deletedMap
+        )
     }
 
     suspend fun syncRemoteConfigNow(): Boolean {
@@ -1758,14 +2025,7 @@ class MediaRepository(
         playlistId: String,
         playlistName: String
     ): Result<M3uParseResult> = withContext(Dispatchers.IO) {
-        val trimmed = rawUrl.trim()
-        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
+        val withScheme = M3uPlaylistParser.normalizeM3uSourceUrl(rawUrl)
         val parsedUrl = withScheme.toHttpUrlOrNull()
             ?: return@withContext Result.failure(IllegalArgumentException("Geçerli bir M3U / M3U8 URL adresi girin."))
 
@@ -1798,7 +2058,7 @@ class MediaRepository(
                             reader = reader,
                             playlistId = playlistId,
                             playlistName = playlistName,
-                            sourceUrl = parsedUrl.toString()
+                            sourceUrl = withScheme
                         )
                     }
                 }
@@ -3801,6 +4061,46 @@ class MediaRepository(
     internal companion object {
         fun normalizeM3uCategoryKey(categoryName: String): String =
             categoryName.trim().lowercase(Locale.ROOT)
+
+        fun filterDeletedAndDeduplicateM3uPlaylists(
+            localLists: List<UserM3uPlaylist>,
+            remoteLists: List<UserM3uPlaylist>,
+            deletedMap: Map<String, Long>
+        ): List<UserM3uPlaylist> {
+            val merged = mutableListOf<UserM3uPlaylist>()
+            val seenUrls = mutableSetOf<String>()
+            val seenIds = mutableSetOf<String>()
+
+            fun addIfNewAndNotDeleted(p: UserM3uPlaylist) {
+                val ts = maxOf(p.lastUpdatedAt, p.addedAt)
+                val idDelTs = deletedMap[p.id] ?: 0L
+                if (idDelTs > 0L && idDelTs > ts) return
+
+                val normUrl = M3uPlaylistParser.normalizeM3uUrlKey(p.sourceUrl)
+                if (normUrl.isNotBlank()) {
+                    val urlDelTs = deletedMap["url:$normUrl"] ?: 0L
+                    if (urlDelTs > 0L && urlDelTs > ts) return
+                }
+
+                if (seenIds.add(p.id)) {
+                    if (normUrl.isNotBlank()) seenUrls.add(normUrl)
+                    merged.add(p)
+                } else if (normUrl.isNotBlank() && !seenUrls.contains(normUrl)) {
+                    seenUrls.add(normUrl)
+                    merged.add(p)
+                }
+            }
+
+            localLists.forEach(::addIfNewAndNotDeleted)
+            remoteLists.forEach { remote ->
+                val normUrl = M3uPlaylistParser.normalizeM3uUrlKey(remote.sourceUrl)
+                if (normUrl.isNotBlank() && !seenUrls.contains(normUrl)) {
+                    addIfNewAndNotDeleted(remote)
+                }
+            }
+
+            return merged.sortedByDescending { it.addedAt }
+        }
 
         fun filterExcludedM3uChannels(
             channels: List<LiveTvChannel>,

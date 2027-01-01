@@ -796,6 +796,259 @@ class AccountSyncTest {
         assertTrue(afterRestore.m3uExclusions["m3u_1"]?.excludedChannelIds.orEmpty().isEmpty())
         assertTrue(afterRestore.hiddenDefaultLiveChannelKeys.isEmpty())
     }
+
+    @Test
+    fun syncMerger_remapsM3uExclusionsAndPreservesChannelOrderAcrossDifferentInitialPlaylistIdsAndRemoteConfigZeroAddedAt() {
+        val sharedUrl = "https://example.com/live/tr_channels.m3u8"
+        val canonicalId = com.example.falcontv.data.parser.M3uPlaylistParser.canonicalM3uPlaylistId(sharedUrl)
+        val sampleM3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Ulusal",TRT 1
+            https://stream.example.com/trt1.m3u8
+            #EXTINF:-1 group-title="Ulusal",Kanal Silinen
+            https://stream.example.com/deleted.m3u8
+            #EXTINF:-1 group-title="Ulusal",Star TV
+            https://stream.example.com/star.m3u8
+        """.trimIndent()
+
+        // Two devices parse the exact same URL using completely different initial playlistIds
+        val phoneChannels = com.example.falcontv.data.parser.M3uPlaylistParser.parse(
+            rawText = sampleM3u,
+            playlistId = "phone_legacy_uuid_1234",
+            playlistName = "Telefon IPTV",
+            sourceUrl = sharedUrl
+        )
+        val tvChannels = com.example.falcontv.data.parser.M3uPlaylistParser.parse(
+            rawText = sampleM3u,
+            playlistId = canonicalId,
+            playlistName = "Varsayılan Liste",
+            sourceUrl = sharedUrl
+        )
+        assertEquals(phoneChannels.map { it.id }, tvChannels.map { it.id })
+
+        val ch1 = phoneChannels[0]
+        val chDeleted = phoneChannels[1]
+        val ch3 = phoneChannels[2]
+
+        val phoneSnap = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 20_000L,
+            userM3uPlaylists = listOf(
+                com.example.falcontv.data.model.UserM3uPlaylist(
+                    id = "phone_legacy_uuid_1234",
+                    name = "Telefon IPTV",
+                    sourceUrl = sharedUrl,
+                    channelCount = 3,
+                    enabled = true,
+                    addedAt = 15_000L,
+                    lastUpdatedAt = 15_000L,
+                    isRemoteDefault = false
+                )
+            ),
+            m3uExclusions = mapOf(
+                "phone_legacy_uuid_1234" to com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions(
+                    excludedChannelIds = setOf(chDeleted.id),
+                    excludedChannelDeletedAt = mapOf(chDeleted.id to 16_000L)
+                )
+            ),
+            liveTvChannelOrderMap = mapOf(
+                "ulusal" to listOf(ch3.id, ch1.id)
+            ),
+            liveTvChannelOrderUpdatedAt = 18_000L,
+            liveTvChannelOrderCategoryUpdatedAt = mapOf("ulusal" to 18_000L)
+        )
+
+        val tvRemoteConfigSnap = SyncSnapshot(
+            deviceId = "dev_tv",
+            updatedAt = 5_000L,
+            userM3uPlaylists = listOf(
+                com.example.falcontv.data.model.UserM3uPlaylist(
+                    id = canonicalId,
+                    name = "Varsayılan Liste",
+                    sourceUrl = sharedUrl,
+                    channelCount = 3,
+                    enabled = true,
+                    addedAt = 0L,
+                    lastUpdatedAt = 0L,
+                    isRemoteDefault = true
+                )
+            ),
+            m3uExclusions = mapOf(
+                canonicalId to com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions(
+                    excludedCategories = setOf("reklam"),
+                    excludedCategoryDeletedAt = mapOf("reklam" to 14_000L)
+                )
+            )
+        )
+
+        val merged = SyncMerger.merge(
+            local = tvRemoteConfigSnap,
+            remote = phoneSnap,
+            localDeviceId = "dev_tv"
+        )
+
+        assertEquals(1, merged.userM3uPlaylists.size)
+        val mergedPlaylist = merged.userM3uPlaylists.first()
+        assertEquals(canonicalId, mergedPlaylist.id)
+        assertEquals("Telefon IPTV", mergedPlaylist.name)
+        assertEquals(15_000L, mergedPlaylist.addedAt)
+
+        // Exclusions from the losing legacy playlistId must be remapped to the canonical playlistId
+        assertFalse(merged.m3uExclusions.containsKey("phone_legacy_uuid_1234"))
+        val mergedExclusions = merged.m3uExclusions[canonicalId]
+        assertNotNull(mergedExclusions)
+        assertTrue(chDeleted.id in mergedExclusions!!.excludedChannelIds)
+        assertTrue("reklam" in mergedExclusions.excludedCategories)
+
+        // Channel order must be preserved and align with TV's independently parsed channel IDs
+        assertEquals(listOf(ch3.id, ch1.id), merged.liveTvChannelOrderMap["ulusal"])
+        val remainingOnTv = com.example.falcontv.data.repository.MediaRepository.filterExcludedM3uChannels(
+            channels = tvChannels,
+            exclusions = mergedExclusions
+        )
+        assertEquals(listOf(ch1.id, ch3.id), remainingOnTv.map { it.id })
+    }
+
+    @Test
+    fun syncMerger_mergesEpgSourcesWithTimestampsAndTombstones() {
+        val activeUrl = "https://epg.example.com/tr.xml.gz"
+        val deletedUrl = "https://epg.example.com/old.xml"
+        val readdedUrl = "https://epg.example.com/readded.xml"
+
+        val localTv = SyncSnapshot(
+            deviceId = "dev_tv",
+            updatedAt = 30_000L,
+            epgSources = listOf(
+                com.example.falcontv.data.parser.EpgSource(
+                    id = "epg_tv_1",
+                    name = "TR EPG",
+                    url = activeUrl,
+                    enabled = true,
+                    addedAt = 5_000L,
+                    lastUpdatedAt = 25_000L, // Background refresh newer than edit must NOT override newer toggle
+                    editedAt = 5_000L
+                ),
+                com.example.falcontv.data.parser.EpgSource(
+                    id = "epg_tv_old",
+                    name = "Eski EPG",
+                    url = deletedUrl,
+                    enabled = true,
+                    addedAt = 3_000L,
+                    editedAt = 3_000L
+                )
+            ),
+            epgSourcesDeletedAt = mapOf(
+                "url:$readdedUrl" to 12_000L
+            )
+        )
+
+        val remotePhone = SyncSnapshot(
+            deviceId = "dev_phone",
+            updatedAt = 28_000L,
+            epgSources = listOf(
+                com.example.falcontv.data.parser.EpgSource(
+                    id = "epg_phone_1",
+                    name = "TR EPG (Pasif)",
+                    url = activeUrl,
+                    enabled = false,
+                    addedAt = 5_000L,
+                    editedAt = 15_000L
+                ),
+                com.example.falcontv.data.parser.EpgSource(
+                    id = "epg_phone_readded",
+                    name = "Yeniden Eklenen EPG",
+                    url = readdedUrl,
+                    enabled = true,
+                    addedAt = 22_000L,
+                    editedAt = 22_000L
+                )
+            ),
+            epgSourcesDeletedAt = mapOf(
+                "url:$deletedUrl" to 20_000L
+            )
+        )
+
+        val merged = SyncMerger.merge(
+            local = localTv,
+            remote = remotePhone,
+            localDeviceId = "dev_tv"
+        )
+
+        assertEquals(2, merged.epgSources.size)
+        val mergedByUrl = merged.epgSources.associateBy { it.url }
+        assertFalse(mergedByUrl.containsKey(deletedUrl))
+        assertEquals(false, mergedByUrl[activeUrl]?.enabled)
+        assertEquals("TR EPG (Pasif)", mergedByUrl[activeUrl]?.name)
+        assertEquals(true, mergedByUrl[readdedUrl]?.enabled)
+        assertEquals(20_000L, merged.epgSourcesDeletedAt["url:$deletedUrl"])
+    }
+
+    @Test
+    fun m3uUrlDeleteTombstone_filtersDeletedPlaylistsInSyncMergerAndRepository() {
+        val deletedUrl = "https://example.com/DeletedList.m3u8"
+        val normUrl = com.example.falcontv.data.parser.M3uPlaylistParser.normalizeM3uUrlKey(deletedUrl)
+        val keptUrl = "https://example.com/kept.m3u8"
+
+        val remoteDefaultDeleted = com.example.falcontv.data.model.UserM3uPlaylist(
+            id = com.example.falcontv.data.parser.M3uPlaylistParser.canonicalM3uPlaylistId(deletedUrl),
+            name = "Remote Default Silinen",
+            sourceUrl = deletedUrl,
+            addedAt = 0L,
+            lastUpdatedAt = 0L,
+            isRemoteDefault = true
+        )
+        val localOldDeleted = com.example.falcontv.data.model.UserM3uPlaylist(
+            id = "different_local_id",
+            name = "Yerel Eski Kopya",
+            sourceUrl = deletedUrl,
+            addedAt = 5_000L,
+            lastUpdatedAt = 5_000L
+        )
+        val keptPlaylist = com.example.falcontv.data.model.UserM3uPlaylist(
+            id = com.example.falcontv.data.parser.M3uPlaylistParser.canonicalM3uPlaylistId(keptUrl),
+            name = "Aktif Liste",
+            sourceUrl = keptUrl,
+            addedAt = 6_000L,
+            lastUpdatedAt = 6_000L
+        )
+
+        val deletedMap = mapOf("url:$normUrl" to 10_000L)
+
+        // 1) MediaRepository filter must respect "url:$normUrl" tombstones (regression test for escaped \$normUrl bug)
+        val repoFiltered = com.example.falcontv.data.repository.MediaRepository.filterDeletedAndDeduplicateM3uPlaylists(
+            localLists = listOf(localOldDeleted, keptPlaylist),
+            remoteLists = listOf(remoteDefaultDeleted),
+            deletedMap = deletedMap
+        )
+        assertEquals(listOf("Aktif Liste"), repoFiltered.map { it.name })
+
+        // Re-adding the same URL with a timestamp newer than the tombstone must be allowed
+        val readdedNewer = localOldDeleted.copy(name = "Yeniden Eklenen", addedAt = 15_000L, lastUpdatedAt = 15_000L)
+        val repoAfterReadd = com.example.falcontv.data.repository.MediaRepository.filterDeletedAndDeduplicateM3uPlaylists(
+            localLists = listOf(readdedNewer, keptPlaylist),
+            remoteLists = listOf(remoteDefaultDeleted),
+            deletedMap = deletedMap
+        )
+        assertEquals(setOf("Yeniden Eklenen", "Aktif Liste"), repoAfterReadd.map { it.name }.toSet())
+
+        // 2) SyncMerger must also suppress the URL-tombstoned RemoteConfig playlist across devices
+        val merged = SyncMerger.merge(
+            local = SyncSnapshot(
+                deviceId = "dev_tv",
+                updatedAt = 2_000L,
+                userM3uPlaylists = listOf(remoteDefaultDeleted, keptPlaylist)
+            ),
+            remote = SyncSnapshot(
+                deviceId = "dev_phone",
+                updatedAt = 12_000L,
+                userM3uPlaylists = listOf(keptPlaylist),
+                userM3uPlaylistsDeletedAt = deletedMap
+            ),
+            localDeviceId = "dev_tv"
+        )
+        assertEquals(listOf("Aktif Liste"), merged.userM3uPlaylists.map { it.name })
+        assertEquals(10_000L, merged.userM3uPlaylistsDeletedAt["url:$normUrl"])
+    }
 }
 
 

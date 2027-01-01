@@ -26,6 +26,7 @@ import java.util.zip.GZIPInputStream
 
 private const val EPG_PREFS_NAME = "falcontv_epg_prefs"
 private const val EPG_SOURCES_KEY = "epg_sources_v1"
+private const val EPG_SOURCES_DELETED_TS_KEY = "epg_sources_deleted_ts_v1"
 private const val EPG_CACHE_KEY = "epg_programs_cache_v1"
 private const val MAX_LOOKAHEAD_MS = 12L * 60L * 60L * 1000L
 
@@ -36,7 +37,8 @@ data class EpgSource(
     val enabled: Boolean = true,
     val addedAt: Long = System.currentTimeMillis(),
     val lastUpdatedAt: Long = 0L,
-    val matchedChannelCount: Int = 0
+    val matchedChannelCount: Int = 0,
+    val editedAt: Long = 0L
 ) {
     fun sanitized(): EpgSource {
         val safeUrl = safeString(url).trim()
@@ -46,9 +48,10 @@ data class EpgSource(
             name = safeName,
             url = safeUrl,
             enabled = enabled,
-            addedAt = addedAt,
-            lastUpdatedAt = lastUpdatedAt,
-            matchedChannelCount = matchedChannelCount
+            addedAt = addedAt.coerceAtLeast(0L),
+            lastUpdatedAt = lastUpdatedAt.coerceAtLeast(0L),
+            matchedChannelCount = matchedChannelCount.coerceAtLeast(0),
+            editedAt = editedAt.coerceAtLeast(0L)
         )
     }
 
@@ -107,8 +110,6 @@ class LiveTvEpgManager(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(EPG_PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
-    private val storageLock = Any()
-
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(ResilientDns)
@@ -119,7 +120,7 @@ class LiveTvEpgManager(context: Context) {
             .build()
     }
 
-    fun getSources(): List<EpgSource> = synchronized(storageLock) {
+    fun getSources(): List<EpgSource> = synchronized(STORAGE_LOCK) {
         val raw = prefs.getString(EPG_SOURCES_KEY, null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<EpgSource?>>() {}.type
@@ -133,12 +134,47 @@ class LiveTvEpgManager(context: Context) {
         }
     }
 
-    fun saveSources(sources: List<EpgSource>) = synchronized(storageLock) {
-        val sanitized = sources.filter { it.url.isNotBlank() }
+    fun getSourcesDeletedAt(): Map<String, Long> = synchronized(STORAGE_LOCK) {
+        val raw = prefs.getString(EPG_SOURCES_DELETED_TS_KEY, null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String?, Long?>>() {}.type
+            val parsed = gson.fromJson<Map<String?, Long?>>(raw, type).orEmpty()
+            val out = LinkedHashMap<String, Long>(parsed.size)
+            for ((k, v) in parsed) {
+                if (!k.isNullOrBlank() && v != null && v > 0L) {
+                    out[k] = v
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveSources(sources: List<EpgSource>) = synchronized(STORAGE_LOCK) {
+        val sanitized = sources.map { it.sanitized() }.filter { it.url.isNotBlank() }
         prefs.edit().putString(EPG_SOURCES_KEY, gson.toJson(sanitized)).apply()
     }
 
-    fun addSource(rawName: String, rawUrl: String): Result<EpgSource> {
+    fun applySyncedSources(
+        sources: List<EpgSource>,
+        deletedAt: Map<String, Long>
+    ): Boolean = synchronized(STORAGE_LOCK) {
+        val previous = getSources()
+        val sanitized = sources.map { it.sanitized() }.filter { it.url.isNotBlank() }
+        val prevSig = previous.map { Triple(canonicalSourceKey(it.url), it.name, it.enabled) }
+        val nextSig = sanitized.map { Triple(canonicalSourceKey(it.url), it.name, it.enabled) }
+        prefs.edit()
+            .putString(EPG_SOURCES_KEY, gson.toJson(sanitized))
+            .putString(EPG_SOURCES_DELETED_TS_KEY, gson.toJson(deletedAt))
+            .apply()
+        if (sanitized.none { it.enabled }) {
+            clearCachedEpg()
+        }
+        prevSig != nextSig
+    }
+
+    fun addSource(rawName: String, rawUrl: String): Result<EpgSource> = synchronized(STORAGE_LOCK) {
         val normalizedUrl = normalizeEpgUrl(rawUrl)
             ?: return Result.failure(IllegalArgumentException("Geçerli bir http:// veya https:// XMLTV EPG bağlantısı girin."))
 
@@ -147,37 +183,65 @@ class LiveTvEpgManager(context: Context) {
             return Result.failure(IllegalStateException("Bu EPG bağlantısı zaten ekli."))
         }
 
+        val now = System.currentTimeMillis()
         val resolvedName = rawName.trim().ifBlank { deriveSourceNameFromUrl(normalizedUrl) }
         val newSource = EpgSource(
             id = "epg_${UUID.randomUUID().toString().take(8)}",
             name = resolvedName,
             url = normalizedUrl,
             enabled = true,
-            addedAt = System.currentTimeMillis()
+            addedAt = now,
+            lastUpdatedAt = 0L,
+            editedAt = now
         )
-        saveSources(existing + newSource)
-        return Result.success(newSource)
+        val urlKey = canonicalSourceKey(normalizedUrl)
+        val deletedMap = getSourcesDeletedAt().toMutableMap()
+        deletedMap.remove(newSource.id)
+        if (urlKey.isNotBlank()) {
+            deletedMap.remove(urlKey)
+            deletedMap.remove("url:$urlKey")
+        }
+        prefs.edit()
+            .putString(EPG_SOURCES_KEY, gson.toJson(existing + newSource))
+            .putString(EPG_SOURCES_DELETED_TS_KEY, gson.toJson(deletedMap))
+            .apply()
+        Result.success(newSource)
     }
 
-    fun setSourceEnabled(sourceId: String, enabled: Boolean): List<EpgSource> {
+    fun setSourceEnabled(sourceId: String, enabled: Boolean): List<EpgSource> = synchronized(STORAGE_LOCK) {
+        val now = System.currentTimeMillis()
         val updated = getSources().map { source ->
-            if (source.id == sourceId) source.copy(enabled = enabled) else source
+            if (source.id == sourceId) source.copy(enabled = enabled, editedAt = now) else source
         }
         saveSources(updated)
-        return updated
+        updated
     }
 
-    fun removeSource(sourceId: String): List<EpgSource> {
-        val updated = getSources().filterNot { it.id == sourceId }
-        saveSources(updated)
+    fun removeSource(sourceId: String): List<EpgSource> = synchronized(STORAGE_LOCK) {
+        val existing = getSources()
+        val removed = existing.firstOrNull { it.id == sourceId }
+        val updated = existing.filterNot { it.id == sourceId }
+        val now = System.currentTimeMillis()
+        val deletedMap = getSourcesDeletedAt().toMutableMap()
+        if (sourceId.isNotBlank()) {
+            deletedMap[sourceId] = now
+        }
+        val urlKey = removed?.url?.let(::canonicalSourceKey).orEmpty()
+        if (urlKey.isNotBlank()) {
+            deletedMap["url:$urlKey"] = now
+        }
+        prefs.edit()
+            .putString(EPG_SOURCES_KEY, gson.toJson(updated))
+            .putString(EPG_SOURCES_DELETED_TS_KEY, gson.toJson(deletedMap))
+            .apply()
         if (updated.none { it.enabled }) {
             clearCachedEpg()
         }
-        return updated
+        updated
     }
 
     fun loadCachedEpg(nowMs: Long = System.currentTimeMillis()): Map<String, ChannelEpgInfo> =
-        synchronized(storageLock) {
+        synchronized(STORAGE_LOCK) {
             val raw = prefs.getString(EPG_CACHE_KEY, null) ?: return emptyMap()
             return try {
                 val type = object : TypeToken<Map<String?, ChannelEpgInfo?>>() {}.type
@@ -208,7 +272,7 @@ class LiveTvEpgManager(context: Context) {
             }
         }
 
-    fun saveCachedEpg(map: Map<String, ChannelEpgInfo>) = synchronized(storageLock) {
+    fun saveCachedEpg(map: Map<String, ChannelEpgInfo>) = synchronized(STORAGE_LOCK) {
         if (map.isEmpty()) {
             prefs.edit().remove(EPG_CACHE_KEY).apply()
         } else {
@@ -216,7 +280,7 @@ class LiveTvEpgManager(context: Context) {
         }
     }
 
-    fun clearCachedEpg() = synchronized(storageLock) {
+    fun clearCachedEpg() = synchronized(STORAGE_LOCK) {
         prefs.edit().remove(EPG_CACHE_KEY).apply()
     }
 
@@ -270,18 +334,22 @@ class LiveTvEpgManager(context: Context) {
             }
         }
 
-        val updatedSources = allSources.map { src ->
-            val updatedAt = sourceUpdatedTimes[src.id]
-            if (updatedAt != null) {
-                src.copy(
-                    lastUpdatedAt = updatedAt,
-                    matchedChannelCount = sourceMatchCounts[src.id] ?: src.matchedChannelCount
-                )
-            } else {
-                src
+        val updatedSources = synchronized(STORAGE_LOCK) {
+            val latestSources = getSources()
+            val merged = latestSources.map { src ->
+                val updatedAt = sourceUpdatedTimes[src.id]
+                if (updatedAt != null) {
+                    src.copy(
+                        lastUpdatedAt = updatedAt,
+                        matchedChannelCount = sourceMatchCounts[src.id] ?: src.matchedChannelCount
+                    )
+                } else {
+                    src
+                }
             }
+            saveSources(merged)
+            merged
         }
-        saveSources(updatedSources)
         if (finalMap.isNotEmpty() || failures.isEmpty()) {
             saveCachedEpg(finalMap)
         }
@@ -609,10 +677,14 @@ class LiveTvEpgManager(context: Context) {
     }
 
     companion object {
+        private val STORAGE_LOCK = Any()
         private val COUNTRY_PREFIX_REGEX = Regex("""^(tr|uk|us|de|fr|nl|be|az|eu)\s*[:|\-_/]\s*""")
         private val QUALITY_TOKEN_REGEX = Regex("""\b(uhd|fhd|hd|sd|4k|hevc|h265|raw|vip|backup|yedek|turkiye|turkey|tr)\b""")
         private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]+""")
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+        fun canonicalSourceKey(rawUrl: String): String =
+            normalizeEpgUrl(rawUrl)?.lowercase(Locale.ROOT) ?: rawUrl.trim().lowercase(Locale.ROOT)
 
         fun normalizeEpgUrl(rawUrl: String): String? {
             val trimmed = rawUrl.trim()

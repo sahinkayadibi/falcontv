@@ -7,6 +7,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 
 data class M3uParseResult(
     val channels: List<LiveTvChannel>,
@@ -29,6 +30,28 @@ data class M3uParseResult(
 object M3uPlaylistParser {
 
     const val DEFAULT_MAX_CHANNELS = 25_000
+
+    fun normalizeM3uSourceUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("file://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
+    fun normalizeM3uUrlKey(rawUrl: String): String =
+        normalizeM3uSourceUrl(rawUrl).lowercase(Locale.ROOT)
+
+    fun canonicalM3uPlaylistId(rawUrl: String): String {
+        val normalizedKey = normalizeM3uUrlKey(rawUrl)
+        if (normalizedKey.isBlank()) return UUID.randomUUID().toString()
+        return UUID.nameUUIDFromBytes(normalizedKey.toByteArray(Charsets.UTF_8)).toString()
+    }
 
     private val ATTR_REGEX = Regex("""([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
     private val HEX_CHARS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
@@ -136,6 +159,7 @@ object M3uPlaylistParser {
                         rawUrl = sourceUrl,
                         playlistId = playlistId,
                         playlistName = playlistName,
+                        sourceUrl = sourceUrl,
                         sha256 = sha256
                     )
                     return M3uParseResult(channels = listOf(direct), totalEntriesSeen = 1)
@@ -257,7 +281,13 @@ object M3uPlaylistParser {
                             val finalName = pendingName.ifBlank { deriveChannelNameFromUrl(cleanUrl, indexForName) }
 
                             val channel = LiveTvChannel(
-                                id = buildStableChannelId(playlistId, cleanUrl, indexForName - 1, sha256),
+                                id = buildStableChannelId(
+                                    playlistId = playlistId,
+                                    streamUrl = cleanUrl,
+                                    index = indexForName - 1,
+                                    sha256 = sha256,
+                                    sourceUrl = sourceUrl
+                                ),
                                 name = finalName,
                                 category = finalCategory,
                                 logoUrl = pendingLogo,
@@ -290,6 +320,7 @@ object M3uPlaylistParser {
                 rawUrl = firstNonEmptyLine,
                 playlistId = playlistId,
                 playlistName = playlistName,
+                sourceUrl = sourceUrl,
                 sha256 = sha256
             )
             return M3uParseResult(channels = listOf(direct), totalEntriesSeen = 1)
@@ -374,13 +405,20 @@ object M3uPlaylistParser {
         rawUrl: String,
         playlistId: String,
         playlistName: String,
+        sourceUrl: String = "",
         sha256: MessageDigest? = null
     ): LiveTvChannel {
         val (cleanUrl, headers, ua, ref, origin) = splitPipeHeaders(rawUrl)
         val displayName = playlistName.ifBlank { deriveChannelNameFromUrl(cleanUrl, 1) }
         val category = "M3U Listelerim"
         return LiveTvChannel(
-            id = buildStableChannelId(playlistId, cleanUrl, 0, sha256),
+            id = buildStableChannelId(
+                playlistId = playlistId,
+                streamUrl = cleanUrl,
+                index = 0,
+                sha256 = sha256,
+                sourceUrl = sourceUrl
+            ),
             name = displayName,
             category = category,
             logoUrl = "",
@@ -489,16 +527,24 @@ object M3uPlaylistParser {
         }
     }
 
-    private fun buildStableChannelId(
+    fun buildStableChannelId(
         playlistId: String,
         streamUrl: String,
-        index: Int,
-        sha256: MessageDigest?
+        index: Int = 0,
+        sha256: MessageDigest? = null,
+        sourceUrl: String = ""
     ): String {
+        val normalizedUrlKey = normalizeM3uUrlKey(sourceUrl)
+        val hashScope = normalizedUrlKey.ifBlank { playlistId }
+        val prefixScope = if (normalizedUrlKey.isNotBlank()) {
+            canonicalM3uPlaylistId(normalizedUrlKey).take(8)
+        } else {
+            playlistId.take(8)
+        }
         val hash = runCatching {
             val md = sha256 ?: MessageDigest.getInstance("SHA-256")
             md.reset()
-            val digest = md.digest("$playlistId|$streamUrl".toByteArray(Charsets.UTF_8))
+            val digest = md.digest("$hashScope|$streamUrl".toByteArray(Charsets.UTF_8))
             val chars = CharArray(12)
             for (i in 0 until 6) {
                 val b = digest[i].toInt() and 0xFF
@@ -507,7 +553,7 @@ object M3uPlaylistParser {
             }
             String(chars)
         }.getOrDefault(index.toString())
-        return "m3u_${playlistId.take(8)}_$hash"
+        return "m3u_${prefixScope}_$hash"
     }
 
     private fun pickAccentColor(category: String): Long {

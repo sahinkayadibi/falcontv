@@ -7,6 +7,9 @@ import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
+import com.example.falcontv.data.parser.EpgSource
+import com.example.falcontv.data.parser.LiveTvEpgManager
+import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions
 import com.example.falcontv.data.scraper.SiteDomainHelper
 import java.util.Locale
@@ -163,6 +166,10 @@ object SyncMerger {
         pairedDevices = safeList(snapshot.pairedDevices).map(::sanitizePairedDevice),
         userM3uPlaylists = safeList(snapshot.userM3uPlaylists).map(::sanitizeUserM3uPlaylist),
         userM3uPlaylistsDeletedAt = safeLongMap(snapshot.userM3uPlaylistsDeletedAt),
+        epgSources = safeList(snapshot.epgSources)
+            .map { AccountSyncManager.sanitizeEpgSource(it) }
+            .filter { it.url.isNotBlank() },
+        epgSourcesDeletedAt = safeLongMap(snapshot.epgSourcesDeletedAt),
         m3uExclusions = sanitizeM3uExclusionsMap(snapshot.m3uExclusions),
         m3uExclusionsRestoredAt = snapshot.m3uExclusionsRestoredAt.coerceAtLeast(0L),
         hiddenDefaultLiveChannelKeys = safeStringSet(snapshot.hiddenDefaultLiveChannelKeys)
@@ -268,11 +275,18 @@ object SyncMerger {
             retiredLocalDeviceIds = retiredLocalDeviceIds
         )
 
-        val (mergedM3uPlaylists, mergedM3uDeleted) = mergeUserM3uPlaylists(
+        val (mergedM3uPlaylists, mergedM3uDeleted, playlistIdRemap) = mergeUserM3uPlaylists(
             localList = safeLocal.userM3uPlaylists,
             localDeleted = safeLocal.userM3uPlaylistsDeletedAt,
             remoteList = safeRemote.userM3uPlaylists,
             remoteDeleted = safeRemote.userM3uPlaylistsDeletedAt
+        )
+
+        val (mergedEpgSources, mergedEpgDeleted) = mergeEpgSources(
+            localList = safeLocal.epgSources,
+            localDeleted = safeLocal.epgSourcesDeletedAt,
+            remoteList = safeRemote.epgSources,
+            remoteDeleted = safeRemote.epgSourcesDeletedAt
         )
 
         val (mergedSavedRepos, mergedReposAdded, mergedReposDeleted) = mergeSavedRepositories(
@@ -293,7 +307,8 @@ object SyncMerger {
 
         val (mergedM3uExclusions, mergedM3uExclusionsRestoredAt) = mergeM3uExclusions(
             local = safeLocal,
-            remote = safeRemote
+            remote = safeRemote,
+            playlistIdRemap = playlistIdRemap
         )
 
         val (mergedHiddenDefaultKeys, mergedHiddenDefaultDeletedAt, mergedHiddenDefaultRestoredAt) =
@@ -363,6 +378,8 @@ object SyncMerger {
             pairedDevicesDeletedAt = trimTombstones(mergedDevicesDeleted),
             userM3uPlaylists = mergedM3uPlaylists,
             userM3uPlaylistsDeletedAt = trimTombstones(mergedM3uDeleted),
+            epgSources = mergedEpgSources,
+            epgSourcesDeletedAt = trimTombstones(mergedEpgDeleted),
             savedRepositories = mergedSavedRepos,
             savedRepositoriesAddedAt = trimTombstones(mergedReposAdded),
             savedRepositoriesDeletedAt = trimTombstones(mergedReposDeleted),
@@ -432,22 +449,80 @@ object SyncMerger {
         }
     }
 
+    private fun remapM3uExclusions(
+        source: Map<String, M3uPlaylistExclusions>,
+        playlistIdRemap: Map<String, String>,
+        fallbackTs: Long
+    ): Map<String, M3uPlaylistExclusions> {
+        if (source.isEmpty() || playlistIdRemap.isEmpty()) return source
+        val remapped = LinkedHashMap<String, M3uPlaylistExclusions>(source.size)
+        for ((pid, ex) in source) {
+            val targetPid = playlistIdRemap[pid] ?: pid
+            val existing = remapped[targetPid]
+            if (existing == null) {
+                remapped[targetPid] = ex
+            } else {
+                val mergedChannels = LinkedHashSet<String>(existing.excludedChannelIds).apply {
+                    addAll(ex.excludedChannelIds)
+                }
+                val mergedChannelTs = LinkedHashMap<String, Long>(existing.excludedChannelDeletedAt)
+                existing.excludedChannelIds.forEach { chId ->
+                    mergedChannelTs.putIfAbsent(chId, fallbackTs)
+                }
+                ex.excludedChannelIds.forEach { chId ->
+                    val ts = ex.excludedChannelDeletedAt[chId] ?: fallbackTs
+                    mergedChannelTs[chId] = maxOf(mergedChannelTs[chId] ?: 0L, ts)
+                }
+                ex.excludedChannelDeletedAt.forEach { (chId, ts) ->
+                    mergedChannelTs[chId] = maxOf(mergedChannelTs[chId] ?: 0L, ts)
+                }
+
+                val mergedCats = LinkedHashSet<String>(existing.excludedCategories).apply {
+                    addAll(ex.excludedCategories)
+                }
+                val mergedCatTs = LinkedHashMap<String, Long>(existing.excludedCategoryDeletedAt)
+                existing.excludedCategories.forEach { cat ->
+                    mergedCatTs.putIfAbsent(cat, fallbackTs)
+                }
+                ex.excludedCategories.forEach { cat ->
+                    val ts = ex.excludedCategoryDeletedAt[cat] ?: fallbackTs
+                    mergedCatTs[cat] = maxOf(mergedCatTs[cat] ?: 0L, ts)
+                }
+                ex.excludedCategoryDeletedAt.forEach { (cat, ts) ->
+                    mergedCatTs[cat] = maxOf(mergedCatTs[cat] ?: 0L, ts)
+                }
+
+                remapped[targetPid] = M3uPlaylistExclusions(
+                    excludedCategories = mergedCats,
+                    excludedChannelIds = mergedChannels,
+                    excludedCategoryDeletedAt = mergedCatTs,
+                    excludedChannelDeletedAt = mergedChannelTs,
+                    restoredAt = maxOf(existing.restoredAt, ex.restoredAt)
+                )
+            }
+        }
+        return remapped
+    }
+
     private fun mergeM3uExclusions(
         local: SyncSnapshot,
-        remote: SyncSnapshot
+        remote: SyncSnapshot,
+        playlistIdRemap: Map<String, String> = emptyMap()
     ): Pair<Map<String, M3uPlaylistExclusions>, Long> {
         val globalRestoredAt = maxOf(local.m3uExclusionsRestoredAt, remote.m3uExclusionsRestoredAt)
-        val allPlaylistIds = LinkedHashSet<String>().apply {
-            addAll(local.m3uExclusions.keys)
-            addAll(remote.m3uExclusions.keys)
-        }
         val localFallbackTs = local.updatedAt.takeIf { it > 0L } ?: 1L
         val remoteFallbackTs = remote.updatedAt.takeIf { it > 0L } ?: 1L
+        val localExclusions = remapM3uExclusions(local.m3uExclusions, playlistIdRemap, localFallbackTs)
+        val remoteExclusions = remapM3uExclusions(remote.m3uExclusions, playlistIdRemap, remoteFallbackTs)
+        val allPlaylistIds = LinkedHashSet<String>().apply {
+            addAll(localExclusions.keys)
+            addAll(remoteExclusions.keys)
+        }
         val merged = LinkedHashMap<String, M3uPlaylistExclusions>(allPlaylistIds.size)
 
         for (pid in allPlaylistIds) {
-            val lEx = local.m3uExclusions[pid]
-            val rEx = remote.m3uExclusions[pid]
+            val lEx = localExclusions[pid]
+            val rEx = remoteExclusions[pid]
             val playlistRestoredAt = maxOf(
                 globalRestoredAt,
                 lEx?.restoredAt ?: 0L,
@@ -1020,7 +1095,7 @@ object SyncMerger {
         localDeleted: Map<String, Long>,
         remoteList: List<UserM3uPlaylist>,
         remoteDeleted: Map<String, Long>
-    ): Pair<List<UserM3uPlaylist>, Map<String, Long>> {
+    ): Triple<List<UserM3uPlaylist>, Map<String, Long>, Map<String, String>> {
         val mergedDeleted = HashMap<String, Long>()
         (localDeleted.keys + remoteDeleted.keys).forEach { key ->
             val maxTs = maxOf(localDeleted[key] ?: 0L, remoteDeleted[key] ?: 0L)
@@ -1028,31 +1103,127 @@ object SyncMerger {
         }
 
         val byKey = LinkedHashMap<String, UserM3uPlaylist>()
+        val originalIdsByKey = LinkedHashMap<String, MutableSet<String>>()
 
-        fun keyFor(p: UserM3uPlaylist): String {
-            val urlKey = p.sourceUrl.trim().lowercase(Locale.ROOT)
-            return if (urlKey.isNotBlank()) "url:$urlKey" else "id:${p.id}"
+        fun keyFor(p: UserM3uPlaylist): Pair<String, String> {
+            val urlKey = M3uPlaylistParser.normalizeM3uUrlKey(p.sourceUrl)
+            return if (urlKey.isNotBlank()) "url:$urlKey" to urlKey else "id:${p.id}" to ""
         }
 
         fun consider(rawPlaylist: UserM3uPlaylist) {
             val playlist = sanitizeUserM3uPlaylist(rawPlaylist)
             if (playlist.id.isBlank()) return
-            val key = keyFor(playlist)
-            val ts = maxOf(playlist.lastUpdatedAt, playlist.addedAt)
-            val delTs = maxOf(mergedDeleted[playlist.id] ?: 0L, mergedDeleted[key] ?: 0L)
+            val (key, urlKey) = keyFor(playlist)
+            val canonicalId = if (urlKey.isNotBlank()) {
+                M3uPlaylistParser.canonicalM3uPlaylistId(urlKey)
+            } else {
+                playlist.id
+            }
+            val normalizedPlaylist = if (urlKey.isNotBlank()) {
+                playlist.copy(
+                    id = canonicalId,
+                    sourceUrl = M3uPlaylistParser.normalizeM3uSourceUrl(playlist.sourceUrl)
+                )
+            } else {
+                playlist
+            }
+            val ts = maxOf(normalizedPlaylist.lastUpdatedAt, normalizedPlaylist.addedAt)
+            val delTs = maxOf(
+                mergedDeleted[playlist.id] ?: 0L,
+                mergedDeleted[canonicalId] ?: 0L,
+                mergedDeleted[key] ?: 0L
+            )
+            if (delTs > ts) return
+
+            originalIdsByKey.getOrPut(key) { LinkedHashSet() }.add(playlist.id)
+
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = normalizedPlaylist
+            } else {
+                val existingTs = maxOf(existing.lastUpdatedAt, existing.addedAt)
+                val incomingWins = when {
+                    ts > existingTs -> true
+                    ts < existingTs -> false
+                    !normalizedPlaylist.isRemoteDefault && existing.isRemoteDefault -> true
+                    normalizedPlaylist.isRemoteDefault && !existing.isRemoteDefault -> false
+                    else -> normalizedPlaylist.channelCount > existing.channelCount
+                }
+                val primary = if (incomingWins) normalizedPlaylist else existing
+                val fallback = if (incomingWins) existing else normalizedPlaylist
+                byKey[key] = primary.copy(
+                    id = canonicalId,
+                    rawContent = primary.rawContent.ifBlank { fallback.rawContent },
+                    channelCount = if (primary.channelCount > 0) primary.channelCount else fallback.channelCount
+                )
+            }
+        }
+
+        localList.forEach(::consider)
+        remoteList.forEach(::consider)
+
+        val playlistIdRemap = LinkedHashMap<String, String>()
+        for ((key, winner) in byKey) {
+            originalIdsByKey[key].orEmpty().forEach { origId ->
+                if (origId.isNotBlank() && origId != winner.id) {
+                    playlistIdRemap[origId] = winner.id
+                }
+            }
+        }
+
+        val sorted = byKey.values
+            .sortedByDescending { it.addedAt }
+        return Triple(sorted, mergedDeleted, playlistIdRemap)
+    }
+
+    internal fun mergeEpgSources(
+        localList: List<EpgSource>,
+        localDeleted: Map<String, Long>,
+        remoteList: List<EpgSource>,
+        remoteDeleted: Map<String, Long>
+    ): Pair<List<EpgSource>, Map<String, Long>> {
+        val mergedDeleted = HashMap<String, Long>()
+        (localDeleted.keys + remoteDeleted.keys).forEach { key ->
+            val maxTs = maxOf(localDeleted[key] ?: 0L, remoteDeleted[key] ?: 0L)
+            if (maxTs > 0L) mergedDeleted[key] = maxTs
+        }
+
+        val byKey = LinkedHashMap<String, EpgSource>()
+
+        fun effectiveTs(source: EpgSource): Long =
+            if (source.editedAt > 0L) source.editedAt else maxOf(source.lastUpdatedAt, source.addedAt)
+
+        fun consider(rawSource: EpgSource) {
+            val source = AccountSyncManager.sanitizeEpgSource(rawSource)
+            if (source.url.isBlank()) return
+            val urlKey = LiveTvEpgManager.canonicalSourceKey(source.url)
+            val key = if (urlKey.isNotBlank()) "url:$urlKey" else "id:${source.id}"
+            val ts = effectiveTs(source)
+            val delTs = maxOf(
+                mergedDeleted[source.id] ?: 0L,
+                mergedDeleted[key] ?: 0L,
+                if (urlKey.isNotBlank()) mergedDeleted[urlKey] ?: 0L else 0L
+            )
             if (delTs > ts) return
 
             val existing = byKey[key]
             if (existing == null) {
-                byKey[key] = playlist
+                byKey[key] = source
             } else {
-                val existingTs = maxOf(existing.lastUpdatedAt, existing.addedAt)
-                val incomingWins = ts > existingTs
-                val primary = if (incomingWins) playlist else existing
-                val fallback = if (incomingWins) existing else playlist
+                val existingTs = effectiveTs(existing)
+                val incomingWins = when {
+                    ts > existingTs -> true
+                    ts < existingTs -> false
+                    else -> source.matchedChannelCount > existing.matchedChannelCount
+                }
+                val primary = if (incomingWins) source else existing
+                val fallback = if (incomingWins) existing else source
                 byKey[key] = primary.copy(
-                    rawContent = primary.rawContent.ifBlank { fallback.rawContent },
-                    channelCount = if (primary.channelCount > 0) primary.channelCount else fallback.channelCount
+                    name = primary.name.ifBlank { fallback.name },
+                    addedAt = if (primary.addedAt > 0L) primary.addedAt else fallback.addedAt,
+                    lastUpdatedAt = maxOf(primary.lastUpdatedAt, fallback.lastUpdatedAt),
+                    editedAt = maxOf(primary.editedAt, fallback.editedAt),
+                    matchedChannelCount = if (primary.matchedChannelCount > 0) primary.matchedChannelCount else fallback.matchedChannelCount
                 )
             }
         }

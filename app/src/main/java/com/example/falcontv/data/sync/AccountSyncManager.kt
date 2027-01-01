@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -510,6 +511,10 @@ class AccountSyncManager(
             merged.liveTvCategoryOrderUpdatedAt > remote.liveTvCategoryOrderUpdatedAt
         val omdbApiKeyChanged = merged.omdbApiKey.orEmpty().trim() != remote.omdbApiKey.orEmpty().trim() ||
             merged.omdbApiKeyUpdatedAt > remote.omdbApiKeyUpdatedAt
+        val epgSourcesChanged =
+            merged.epgSources.map { Triple(it.url.trim().lowercase(Locale.ROOT), it.name, it.enabled) } !=
+                remote.epgSources.map { Triple(it.url.trim().lowercase(Locale.ROOT), it.name, it.enabled) } ||
+                merged.epgSourcesDeletedAt != remote.epgSourcesDeletedAt
         val devicesChanged = merged.pairedDevices.size != remote.pairedDevices.size ||
             merged.pairedDevices.map { it.id } != remote.pairedDevices.map { it.id }
         return merged.favorites.size > remote.favorites.size ||
@@ -524,6 +529,7 @@ class AccountSyncManager(
             hiddenDefaultChannelsChanged ||
             liveTvOrderChanged ||
             omdbApiKeyChanged ||
+            epgSourcesChanged ||
             devicesChanged
     }
 
@@ -1165,117 +1171,138 @@ class AccountSyncManager(
         remoteHost: String
     ): SyncEncryptedEnvelope? {
         val envelope = sanitizeEnvelope(rawEnvelope)
+        if (envelope.senderDeviceId == localDeviceId) return null
         val entry = activeKeysByChannel[envelope.channelId] ?: return null
         val remoteSnapshot = decryptEnvelope(envelope, entry.secretKey) ?: return null
 
-        val retiredIds = repository.getRetiredLocalDeviceIds()
-        val localSnapshot = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
-        var merged = SyncMerger.merge(
-            local = localSnapshot,
-            remote = remoteSnapshot,
-            localDeviceId = localDeviceId,
-            retiredLocalDeviceIds = retiredIds
-        )
+        val (replySnapshot, effectiveAccountAfterLan) = runBlocking {
+            syncMutex.withLock {
+                val retiredIds = repository.getRetiredLocalDeviceIds()
+                val localSnapshot = repository.exportSyncSnapshot(localDeviceName, localDeviceType)
+                var merged = SyncMerger.merge(
+                    local = localSnapshot,
+                    remote = remoteSnapshot,
+                    localDeviceId = localDeviceId,
+                    retiredLocalDeviceIds = retiredIds
+                )
 
-        val peerId = envelope.senderDeviceId.ifBlank { remoteSnapshot.deviceId }
-        val peerName = envelope.senderDeviceName.ifBlank { remoteSnapshot.deviceName }.ifBlank { "Falcon TV" }
-        val peerType = envelope.senderDeviceType.ifBlank { remoteSnapshot.deviceType }.ifBlank { "Android" }
-        val peerPort = envelope.senderPort.takeIf { it > 0 } ?: LanSyncTransport.DEFAULT_TCP_PORT
+                val peerId = envelope.senderDeviceId.ifBlank { remoteSnapshot.deviceId }
+                val peerName = envelope.senderDeviceName.ifBlank { remoteSnapshot.deviceName }.ifBlank { "Falcon TV" }
+                val peerType = envelope.senderDeviceType.ifBlank { remoteSnapshot.deviceType }.ifBlank { "Android" }
+                val peerPort = envelope.senderPort.takeIf { it > 0 } ?: LanSyncTransport.DEFAULT_TCP_PORT
 
-        merged = upsertPeerInSnapshot(
-            snapshot = merged,
-            peerId = peerId,
-            peerName = peerName,
-            peerType = peerType,
-            pairingCode = entry.pairingCode,
-            now = System.currentTimeMillis(),
-            retiredIds = retiredIds,
-            host = remoteHost,
-            port = peerPort
-        )
+                merged = upsertPeerInSnapshot(
+                    snapshot = merged,
+                    peerId = peerId,
+                    peerName = peerName,
+                    peerType = peerType,
+                    pairingCode = entry.pairingCode,
+                    now = System.currentTimeMillis(),
+                    retiredIds = retiredIds,
+                    host = remoteHost,
+                    port = peerPort
+                )
 
-        repository.applyMergedSyncSnapshot(merged)
+                repository.applyMergedSyncSnapshot(merged)
 
-        // If this device was hosting its pairing code (or on a code channel) and the incoming peer handed off
-        // an Email / canonical group channel, adopt that shared channel so all devices stay on one channel!
-        val currentAccount = repository.getUserAccount()
-        val now = System.currentTimeMillis()
-        val stats = buildSyncStatsLabel(merged)
-        val summary = "$peerName ile Wi-Fi eşitlendi • $stats"
-        val incomingSharedKey = if (remoteSnapshot.sharedChannelId.isNotBlank()) {
-            SyncCrypto.decodeKeyBase64(remoteSnapshot.sharedSecretKeyBase64)
-        } else {
-            null
-        }
+                // If this device was hosting its pairing code (or on a code channel) and the incoming peer handed off
+                // an Email / canonical group channel, adopt that shared channel so all devices stay on one channel!
+                val currentAccount = repository.getUserAccount()
+                val now = System.currentTimeMillis()
+                val stats = buildSyncStatsLabel(merged)
+                val summary = "$peerName ile Wi-Fi eşitlendi • $stats"
+                val incomingSharedKey = if (remoteSnapshot.sharedChannelId.isNotBlank()) {
+                    SyncCrypto.decodeKeyBase64(remoteSnapshot.sharedSecretKeyBase64)
+                } else {
+                    null
+                }
 
-        val effectiveAccountAfterLan: UserAccount? = when {
-            incomingSharedKey != null && (!currentAccount.isSignedIn || currentAccount.authMethod == AccountAuthMethod.PAIRING_CODE) -> {
-                val adopted = if (remoteSnapshot.sharedAccountEmail.isNotBlank()) {
-                    UserAccount(
-                        isSignedIn = true,
-                        authMethod = AccountAuthMethod.EMAIL,
-                        email = remoteSnapshot.sharedAccountEmail,
-                        displayName = remoteSnapshot.sharedAccountDisplayName.ifBlank { "$peerName ile Eşleşti" },
-                        pairingCode = entry.pairingCode.ifBlank { currentAccount.pairingCode },
-                        signedInAt = currentAccount.signedInAt.takeIf { it > 0L } ?: now,
-                        syncChannelId = remoteSnapshot.sharedChannelId,
-                        syncSecretKeyBase64 = remoteSnapshot.sharedSecretKeyBase64,
-                        cloudSyncUrl = remoteSnapshot.sharedCloudSyncUrl.ifBlank { currentAccount.cloudSyncUrl },
-                        lastSyncedAt = now,
-                        lastSyncSummary = summary
+                val updatedAccount: UserAccount? = when {
+                    incomingSharedKey != null && (!currentAccount.isSignedIn || currentAccount.authMethod == AccountAuthMethod.PAIRING_CODE) -> {
+                        val adopted = if (remoteSnapshot.sharedAccountEmail.isNotBlank()) {
+                            UserAccount(
+                                isSignedIn = true,
+                                authMethod = AccountAuthMethod.EMAIL,
+                                email = remoteSnapshot.sharedAccountEmail,
+                                displayName = remoteSnapshot.sharedAccountDisplayName.ifBlank { "$peerName ile Eşleşti" },
+                                pairingCode = entry.pairingCode.ifBlank { currentAccount.pairingCode },
+                                signedInAt = currentAccount.signedInAt.takeIf { it > 0L } ?: now,
+                                syncChannelId = remoteSnapshot.sharedChannelId,
+                                syncSecretKeyBase64 = remoteSnapshot.sharedSecretKeyBase64,
+                                cloudSyncUrl = remoteSnapshot.sharedCloudSyncUrl.ifBlank { currentAccount.cloudSyncUrl },
+                                lastSyncedAt = now,
+                                lastSyncSummary = summary
+                            )
+                        } else {
+                            UserAccount(
+                                isSignedIn = true,
+                                authMethod = AccountAuthMethod.PAIRING_CODE,
+                                displayName = remoteSnapshot.sharedAccountDisplayName.ifBlank { "$peerName ile Eşleşti" },
+                                pairingCode = entry.pairingCode.ifBlank { currentAccount.pairingCode },
+                                signedInAt = currentAccount.signedInAt.takeIf { it > 0L } ?: now,
+                                syncChannelId = remoteSnapshot.sharedChannelId,
+                                syncSecretKeyBase64 = remoteSnapshot.sharedSecretKeyBase64,
+                                cloudSyncUrl = remoteSnapshot.sharedCloudSyncUrl.ifBlank { currentAccount.cloudSyncUrl },
+                                lastSyncedAt = now,
+                                lastSyncSummary = summary
+                            )
+                        }
+                        repository.saveUserAccount(adopted)
+                        refreshRegisteredChannels()
+                        adopted
+                    }
+                    entry.isPairingListener && !currentAccount.isSignedIn -> {
+                        val promoted = UserAccount(
+                            isSignedIn = true,
+                            authMethod = AccountAuthMethod.PAIRING_CODE,
+                            displayName = "$peerName ile Eşleşti",
+                            pairingCode = entry.pairingCode,
+                            signedInAt = now,
+                            syncChannelId = entry.channelId,
+                            syncSecretKeyBase64 = SyncCrypto.encodeKeyBase64(entry.secretKey),
+                            cloudSyncUrl = remoteSnapshot.sharedCloudSyncUrl.ifBlank { currentAccount.cloudSyncUrl },
+                            lastSyncedAt = now,
+                            lastSyncSummary = summary
+                        )
+                        repository.saveUserAccount(promoted)
+                        refreshRegisteredChannels()
+                        promoted
+                    }
+                    currentAccount.isSignedIn -> {
+                        val updated = currentAccount.copy(
+                            lastSyncedAt = now,
+                            lastSyncSummary = summary
+                        )
+                        repository.saveUserAccount(updated)
+                        updated
+                    }
+                    else -> null
+                }
+
+                _syncStatus.value = SyncStatusState.Success(
+                    summary = summary,
+                    syncedAt = now,
+                    viaLan = true,
+                    viaCloud = false
+                )
+
+                // If this host device is already signed in with Email or Pairing Code group, hand off the shared channel
+                // inside the AES-256-GCM encrypted pairing reply so both devices remain on the exact same channel.
+                val activeForHandoff = updatedAccount ?: currentAccount
+                val reply = if (entry.isPairingListener && activeForHandoff.isSignedIn && activeForHandoff.syncChannelId.isNotBlank()) {
+                    merged.copy(
+                        sharedAccountEmail = activeForHandoff.email,
+                        sharedAccountDisplayName = activeForHandoff.displayName,
+                        sharedChannelId = activeForHandoff.syncChannelId,
+                        sharedSecretKeyBase64 = activeForHandoff.syncSecretKeyBase64,
+                        sharedCloudSyncUrl = activeForHandoff.cloudSyncUrl
                     )
                 } else {
-                    UserAccount(
-                        isSignedIn = true,
-                        authMethod = AccountAuthMethod.PAIRING_CODE,
-                        displayName = remoteSnapshot.sharedAccountDisplayName.ifBlank { "$peerName ile Eşleşti" },
-                        pairingCode = entry.pairingCode.ifBlank { currentAccount.pairingCode },
-                        signedInAt = currentAccount.signedInAt.takeIf { it > 0L } ?: now,
-                        syncChannelId = remoteSnapshot.sharedChannelId,
-                        syncSecretKeyBase64 = remoteSnapshot.sharedSecretKeyBase64,
-                        cloudSyncUrl = remoteSnapshot.sharedCloudSyncUrl.ifBlank { currentAccount.cloudSyncUrl },
-                        lastSyncedAt = now,
-                        lastSyncSummary = summary
-                    )
+                    merged.copy(sharedCloudSyncUrl = activeForHandoff.cloudSyncUrl)
                 }
-                repository.saveUserAccount(adopted)
-                refreshRegisteredChannels()
-                adopted
+                reply to updatedAccount
             }
-            entry.isPairingListener && !currentAccount.isSignedIn -> {
-                val promoted = UserAccount(
-                    isSignedIn = true,
-                    authMethod = AccountAuthMethod.PAIRING_CODE,
-                    displayName = "$peerName ile Eşleşti",
-                    pairingCode = entry.pairingCode,
-                    signedInAt = now,
-                    syncChannelId = entry.channelId,
-                    syncSecretKeyBase64 = SyncCrypto.encodeKeyBase64(entry.secretKey),
-                    cloudSyncUrl = remoteSnapshot.sharedCloudSyncUrl.ifBlank { currentAccount.cloudSyncUrl },
-                    lastSyncedAt = now,
-                    lastSyncSummary = summary
-                )
-                repository.saveUserAccount(promoted)
-                refreshRegisteredChannels()
-                promoted
-            }
-            currentAccount.isSignedIn -> {
-                val updated = currentAccount.copy(
-                    lastSyncedAt = now,
-                    lastSyncSummary = summary
-                )
-                repository.saveUserAccount(updated)
-                updated
-            }
-            else -> null
         }
-
-        _syncStatus.value = SyncStatusState.Success(
-            summary = summary,
-            syncedAt = now,
-            viaLan = true,
-            viaCloud = false
-        )
 
         scope.launch(Dispatchers.Main) {
             onDataMerged()
@@ -1293,21 +1320,6 @@ class AccountSyncManager(
                     lastObservedCloudDigest = envelopeDigest(env)
                 }
             }
-        }
-
-        // If this host device is already signed in with Email or Pairing Code group, hand off the shared channel
-        // inside the AES-256-GCM encrypted pairing reply so both devices remain on the exact same channel.
-        val activeForHandoff = effectiveAccountAfterLan ?: currentAccount
-        val replySnapshot = if (entry.isPairingListener && activeForHandoff.isSignedIn && activeForHandoff.syncChannelId.isNotBlank()) {
-            merged.copy(
-                sharedAccountEmail = activeForHandoff.email,
-                sharedAccountDisplayName = activeForHandoff.displayName,
-                sharedChannelId = activeForHandoff.syncChannelId,
-                sharedSecretKeyBase64 = activeForHandoff.syncSecretKeyBase64,
-                sharedCloudSyncUrl = activeForHandoff.cloudSyncUrl
-            )
-        } else {
-            merged.copy(sharedCloudSyncUrl = activeForHandoff.cloudSyncUrl)
         }
 
         return encryptSnapshot(replySnapshot, entry.channelId, entry.secretKey)

@@ -8,6 +8,7 @@ import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.UserM3uPlaylist
 import com.example.falcontv.data.model.WatchProgress
+import com.example.falcontv.data.parser.EpgSource
 import com.example.falcontv.data.repository.MediaRepository.M3uPlaylistExclusions
 
 /**
@@ -33,6 +34,8 @@ data class SyncSnapshot(
     val pairedDevices: List<PairedDevice> = emptyList(),
     val userM3uPlaylists: List<UserM3uPlaylist> = emptyList(),
     val userM3uPlaylistsDeletedAt: Map<String, Long> = emptyMap(),
+    val epgSources: List<EpgSource> = emptyList(),
+    val epgSourcesDeletedAt: Map<String, Long> = emptyMap(),
     val m3uExclusions: Map<String, M3uPlaylistExclusions> = emptyMap(),
     val m3uExclusionsRestoredAt: Long = 0L,
     val hiddenDefaultLiveChannelKeys: Set<String> = emptySet(),
