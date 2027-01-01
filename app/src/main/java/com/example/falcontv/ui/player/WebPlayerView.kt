@@ -254,7 +254,10 @@ fun WebPlayerScreen(
                             webView.keepScreenOn = false
                             webView.onPause()
                             webView.stopLoading()
+                            webView.webViewClient = WebViewClient()
+                            webView.webChromeClient = null
                             webView.loadUrl("about:blank")
+                            (webView.parent as? ViewGroup)?.removeView(webView)
                             webView.removeAllViews()
                             webView.destroy()
                         } catch (_: Throwable) {

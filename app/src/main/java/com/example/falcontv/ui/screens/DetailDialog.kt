@@ -91,6 +91,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -163,11 +165,17 @@ import com.example.falcontv.ui.viewmodel.formatTargetEpisodeLabel
 import com.example.falcontv.ui.viewmodel.resolveNextTargetEpisodeDetails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+
+private val EmptyDetailSourceScanStateFlow: StateFlow<DetailSourceScanState> =
+    MutableStateFlow(DetailSourceScanState())
+private val LiveQualityBadgeShape = RoundedCornerShape(6.dp)
 
 
 fun formatSeconds(seconds: Float): String {
@@ -363,7 +371,7 @@ fun ContentDetailScreen(
     onPlayFromBeginning: (Episode) -> Unit = onPlayEpisode,
     watchProgressByEpisodeKey: Map<String, WatchProgress> = emptyMap(),
     detailUrl: String = "",
-    sourceScanState: DetailSourceScanState = DetailSourceScanState(),
+    sourceScanStateFlow: StateFlow<DetailSourceScanState> = EmptyDetailSourceScanStateFlow,
     onSelectPreScannedSource: ((VerifiedDetailSource) -> Unit)? = null,
     onSelectSimilarContent: ((ContentItem) -> Unit)? = null,
     onLoadActorCredits: (suspend (CastMember) -> Result<List<ContentItem>>)? = null,
@@ -713,10 +721,8 @@ fun ContentDetailScreen(
         if (res.resumeProgress != null) res.episode to res.resumeProgress else null
     }
     val isContinueWatchingNextEpisode = targetEpisodeResolution?.isNextAfterCompleted == true
-    val resolvedTargetEpisodeLabel = remember(sourceScanState.targetEpisodeLabel, primaryTargetEpisode, isSeries) {
-        sourceScanState.targetEpisodeLabel.ifBlank {
-            formatTargetEpisodeLabel(primaryTargetEpisode, isSeries)
-        }
+    val fallbackTargetEpisodeLabel = remember(primaryTargetEpisode, isSeries) {
+        formatTargetEpisodeLabel(primaryTargetEpisode, isSeries)
     }
     var selectedSeason by remember(detail) {
         val initialSeason = primaryTargetEpisode?.let { ep ->
@@ -1321,7 +1327,7 @@ fun ContentDetailScreen(
                                     platformLogo = resolvedHeroPlatformLogo,
                                     providerName = detail.providerName,
                                     technicalBadges = technicalBadges,
-                                    sourceScanState = sourceScanState,
+                                    sourceScanStateFlow = sourceScanStateFlow,
                                     onQualityBadgeClick = { showSourcePicker = true },
                                     accentColor = themeAccentColor,
                                     accentTextColor = themeSoftAccentText,
@@ -1721,7 +1727,7 @@ fun ContentDetailScreen(
                             platformLogo = resolvedHeroPlatformLogo,
                             providerName = detail.providerName,
                             technicalBadges = technicalBadges,
-                            sourceScanState = sourceScanState,
+                            sourceScanStateFlow = sourceScanStateFlow,
                             onQualityBadgeClick = { showSourcePicker = true },
                             accentColor = themeAccentColor,
                             accentTextColor = themeSoftAccentText,
@@ -3256,14 +3262,11 @@ fun ContentDetailScreen(
         }
 
         if (showSourcePicker) {
-            val pickerHeaderTitle = if (isSeries && resolvedTargetEpisodeLabel.isNotBlank()) {
-                "$resolvedTargetEpisodeLabel — Kaynaklar"
-            } else {
-                "${detail.title} — Kaynaklar"
-            }
             DetailSourcePickerSheet(
-                title = pickerHeaderTitle,
-                scanState = sourceScanState,
+                fallbackTitle = detail.title,
+                fallbackEpisodeLabel = fallbackTargetEpisodeLabel,
+                isSeries = isSeries,
+                scanStateFlow = sourceScanStateFlow,
                 accentColor = themeAccentColor,
                 isTv = isTv,
                 onSelectSource = { selectedSource ->
@@ -4449,7 +4452,7 @@ private fun DetailQualityAndRatingsRow(
     platformLogo: com.example.falcontv.data.model.ResolvedPlatformLogo?,
     providerName: String,
     technicalBadges: List<DetailTechBadge>,
-    sourceScanState: DetailSourceScanState,
+    sourceScanStateFlow: StateFlow<DetailSourceScanState>,
     onQualityBadgeClick: () -> Unit,
     accentColor: Color,
     accentTextColor: Color,
@@ -4510,7 +4513,7 @@ private fun DetailQualityAndRatingsRow(
         }
 
         LiveQualityScanBadge(
-            scanState = sourceScanState,
+            scanStateFlow = sourceScanStateFlow,
             accentColor = accentColor,
             accentTextColor = accentTextColor,
             onClick = onQualityBadgeClick,
@@ -4588,7 +4591,7 @@ private fun DetailQualityAndRatingsRow(
 
 @Composable
 private fun LiveQualityScanBadge(
-    scanState: DetailSourceScanState,
+    scanStateFlow: StateFlow<DetailSourceScanState>,
     accentColor: Color,
     accentTextColor: Color,
     onClick: () -> Unit,
@@ -4596,6 +4599,7 @@ private fun LiveQualityScanBadge(
     downFocusRequester: FocusRequester? = null,
     isTv: Boolean = false
 ) {
+    val scanState by scanStateFlow.collectAsState()
     val isScanning = scanState.isScanning
     val hasSources = scanState.sources.isNotEmpty()
     val isNoSource = !isScanning && !hasSources &&
@@ -4604,10 +4608,11 @@ private fun LiveQualityScanBadge(
             ignoreCase = true
         )
 
-    val pulseAlpha = if (isScanning) {
+    // Keep pulse animation strictly in the draw/graphicsLayer phase so it never triggers 60fps recomposition.
+    val pulseAlphaState: State<Float>? = if (isScanning) {
         val infiniteTransition = rememberInfiniteTransition(label = "detail_quality_pulse")
-        val animated by infiniteTransition.animateFloat(
-            initialValue = 0.45f,
+        infiniteTransition.animateFloat(
+            initialValue = 0.55f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
@@ -4615,9 +4620,8 @@ private fun LiveQualityScanBadge(
             ),
             label = "detail_quality_pulse_alpha"
         )
-        animated
     } else {
-        1f
+        null
     }
 
     val badgeLabel = when {
@@ -4635,8 +4639,8 @@ private fun LiveQualityScanBadge(
     }
     val containerColor = when {
         isNoSource -> Color.White.copy(alpha = 0.08f)
-        badgeLabel.startsWith("4K", ignoreCase = true) -> Color(0xFFF59E0B).copy(alpha = 0.18f * pulseAlpha)
-        else -> accentColor.copy(alpha = 0.22f * pulseAlpha)
+        badgeLabel.startsWith("4K", ignoreCase = true) -> Color(0xFFF59E0B).copy(alpha = 0.18f)
+        else -> accentColor.copy(alpha = 0.22f)
     }
     val textColor = when {
         isNoSource -> Color(0xFFD1D5DB)
@@ -4648,9 +4652,9 @@ private fun LiveQualityScanBadge(
         color = containerColor,
         border = BorderStroke(
             width = if (isScanning) 1.25.dp else 1.dp,
-            color = baseBorderColor.copy(alpha = if (isScanning) pulseAlpha else 0.72f)
+            color = baseBorderColor.copy(alpha = if (isScanning) 0.9f else 0.72f)
         ),
-        shape = RoundedCornerShape(6.dp),
+        shape = LiveQualityBadgeShape,
         modifier = Modifier
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
@@ -4667,9 +4671,13 @@ private fun LiveQualityScanBadge(
                 }
             }
             .tvFocusHighlight(
-                shape = RoundedCornerShape(6.dp),
-                scaleOnFocus = 1.04f
+                shape = LiveQualityBadgeShape,
+                scaleOnFocus = 1.04f,
+                isTv = isTv
             )
+            .graphicsLayer {
+                alpha = pulseAlphaState?.value ?: 1f
+            }
             .clickable(role = Role.Button, onClick = onClick)
     ) {
         Row(
@@ -4686,14 +4694,14 @@ private fun LiveQualityScanBadge(
                 CircularProgressIndicator(
                     modifier = Modifier.size(10.dp),
                     strokeWidth = 1.5.dp,
-                    color = baseBorderColor.copy(alpha = pulseAlpha)
+                    color = baseBorderColor
                 )
             }
             Text(
                 text = badgeLabel,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 10.sp,
-                color = textColor.copy(alpha = if (isScanning) (0.72f + 0.28f * pulseAlpha) else 1f),
+                color = textColor,
                 letterSpacing = 0.3.sp,
                 maxLines = 1
             )
@@ -4711,13 +4719,22 @@ private fun LiveQualityScanBadge(
 
 @Composable
 private fun DetailSourcePickerSheet(
-    title: String,
-    scanState: DetailSourceScanState,
+    fallbackTitle: String,
+    fallbackEpisodeLabel: String,
+    isSeries: Boolean,
+    scanStateFlow: StateFlow<DetailSourceScanState>,
     accentColor: Color,
     isTv: Boolean,
     onSelectSource: (VerifiedDetailSource) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scanState by scanStateFlow.collectAsState()
+    val resolvedEpisodeLabel = scanState.targetEpisodeLabel.ifBlank { fallbackEpisodeLabel }
+    val title = if (isSeries && resolvedEpisodeLabel.isNotBlank()) {
+        "$resolvedEpisodeLabel — Kaynaklar"
+    } else {
+        "$fallbackTitle — Kaynaklar"
+    }
     val firstItemFocusRequester = remember { FocusRequester() }
     val closeFocusRequester = remember { FocusRequester() }
 

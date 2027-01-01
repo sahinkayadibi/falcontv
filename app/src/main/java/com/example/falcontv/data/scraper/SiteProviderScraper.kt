@@ -7,6 +7,7 @@ import com.example.falcontv.data.model.SiteProvider
 import com.example.falcontv.data.model.StreamSourceOption
 import com.example.falcontv.data.model.SubtitleTrack
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -98,6 +99,26 @@ class SiteProviderScraper(
             "menü",
             "menu"
         )
+
+        const val MAX_HTML_BODY_BYTES = 2 * 1024 * 1024L
+        const val MAX_M3U8_BODY_BYTES = 256 * 1024L
+
+        val HLS_RES_REGEX = Regex("""RESOLUTION\s*=\s*(\d+)\s*x\s*(\d+)""", RegexOption.IGNORE_CASE)
+        val HLS_EXTINF_REGEX = Regex("""#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+        val DIRECT_MEDIA_OBJ_REGEX = Regex("""\{[^{}]{10,450}\}""")
+        val DIRECT_MEDIA_OBJ_URL_REGEX = Regex("""(?:["']?(?:file|src|source|url)["']?\s*:\s*["'](https?://[^"'<>]+)["'])""", RegexOption.IGNORE_CASE)
+        val DIRECT_MEDIA_OBJ_LABEL_REGEX = Regex("""(?:["']?(?:label|res|size|quality|name)["']?\s*:\s*["']?([A-Za-z0-9\s]{2,20})["']?)""", RegexOption.IGNORE_CASE)
+        val DIRECT_MEDIA_URL_PATTERN: Pattern = Pattern.compile("""(https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*\?*[^"'<>]*)""")
+        val DIRECT_MEDIA_FILE_PATTERN: Pattern = Pattern.compile("""(?:file|src|source)\s*:\s*["'](https?://[^"']+)["']""")
+    }
+
+    private fun okhttp3.Response.readBoundedString(maxBytes: Long = MAX_HTML_BODY_BYTES): String {
+        val responseBody = body ?: return ""
+        val source = responseBody.source()
+        source.request(maxBytes)
+        val buffer = source.buffer
+        val size = buffer.size.coerceAtMost(maxBytes)
+        return if (size <= 0L) "" else buffer.readUtf8(size)
     }
 
     private fun normalizeName(name: String): String =
@@ -285,18 +306,20 @@ class SiteProviderScraper(
                 htmlFromWebView
             } else {
                 val req = buildGetRequest(catalogUrl, ua, cookie, referer = domain)
-                client.newCall(req).execute().use { response ->
+                client.executeCancellable(req).use { response ->
                     notifyIfDomainRedirected(catalogUrl, response.request.url.toString())
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(Exception("Siteye erişilemedi: HTTP ${response.code}"))
                     }
-                    response.body?.string() ?: ""
+                    response.readBoundedString()
                 }
             }
 
             val doc = Jsoup.parse(html, catalogUrl)
             val items = parseCatalogDocument(doc, kind, provider.name)
             Result.success(items.distinctBy { it.detailUrl })
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -648,7 +671,7 @@ class SiteProviderScraper(
                 }
 
                 try {
-                    client.newCall(reqBuilder.build()).execute().use { response ->
+                    client.executeCancellable(reqBuilder.build()).use { response ->
                         notifyIfDomainRedirected(searchUrl, response.request.url.toString())
                         if (!response.isSuccessful) {
                             val code = response.code
@@ -662,8 +685,8 @@ class SiteProviderScraper(
                                     .header("Referer", "$domain/")
                                     .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
                                     .build()
-                                val legacyBody = client.newCall(legacyReq).execute().use { legacyResp ->
-                                    if (legacyResp.isSuccessful) legacyResp.body?.string() ?: "" else null
+                                val legacyBody = client.executeCancellable(legacyReq).use { legacyResp ->
+                                    if (legacyResp.isSuccessful) legacyResp.readBoundedString() else null
                                 }
                                 if (!legacyBody.isNullOrBlank()) {
                                     return@use legacyBody
@@ -683,9 +706,9 @@ class SiteProviderScraper(
                             }
                             return@withContext Result.failure(Exception("Site araması başarısız: HTTP $code"))
                         }
-                        response.body?.string() ?: ""
+                        response.readBoundedString()
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     if (kind == ProviderKind.DIZIBOX) {
@@ -728,11 +751,15 @@ class SiteProviderScraper(
                         .header("Referer", "$domain/")
                         .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
                         .build()
-                    val fallbackBody = runCatching {
-                        client.newCall(fallbackReq).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                    val fallbackBody = try {
+                        client.executeCancellable(fallbackReq).use { resp ->
+                            if (resp.isSuccessful) resp.readBoundedString() else ""
                         }
-                    }.getOrDefault("")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        ""
+                    }
                     if (fallbackBody.isNotBlank()) {
                         items.addAll(parseHdFilmSearchResponse(fallbackBody, domain, provider.name))
                         if (items.isEmpty()) {
@@ -756,6 +783,8 @@ class SiteProviderScraper(
             }
 
             Result.success(items.distinctBy { it.detailUrl })
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1557,11 +1586,11 @@ class SiteProviderScraper(
                 htmlFromWebView
             } else {
                 val req = buildGetRequest(detailUrl, ua, cookie, referer = detailUrl)
-                client.newCall(req).execute().use { response ->
+                client.executeCancellable(req).use { response ->
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(Exception("Detay sayfası yüklenemedi: HTTP ${response.code}"))
                     }
-                    response.body?.string() ?: ""
+                    response.readBoundedString()
                 }
             }
             val doc = Jsoup.parse(html, detailUrl)
@@ -1611,13 +1640,15 @@ class SiteProviderScraper(
                                 val list = mutableListOf<Episode>()
                                 try {
                                     val seasonReq = buildGetRequest(seasonUrl, ua, cookie, referer = detailUrl)
-                                    seasonClient.newCall(seasonReq).execute().use { seasonResp ->
+                                    seasonClient.executeCancellable(seasonReq).use { seasonResp ->
                                         if (seasonResp.isSuccessful) {
-                                            val seasonHtml = seasonResp.body?.string() ?: ""
+                                            val seasonHtml = seasonResp.readBoundedString()
                                             val seasonDoc = Jsoup.parse(seasonHtml, seasonUrl)
                                             collectDiziboxEpisodes(seasonDoc, seasonUrl, list)
                                         }
                                     }
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (_: Exception) {
                                     // Continue with other seasons
                                 }
@@ -1734,13 +1765,15 @@ class SiteProviderScraper(
                                     val list = mutableListOf<Episode>()
                                     try {
                                         val seasonReq = buildGetRequest(seasonUrl, ua, cookie, referer = detailUrl)
-                                        seasonClient.newCall(seasonReq).execute().use { seasonResp ->
+                                        seasonClient.executeCancellable(seasonReq).use { seasonResp ->
                                             if (seasonResp.isSuccessful) {
-                                                val seasonHtml = seasonResp.body?.string() ?: ""
+                                                val seasonHtml = seasonResp.readBoundedString()
                                                 val seasonDoc = Jsoup.parse(seasonHtml, seasonUrl)
                                                 collectGenericEpisodes(seasonDoc, seasonUrl, detailUrl, list)
                                             }
                                         }
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (_: Exception) {
                                         // Continue with other seasons
                                     }
@@ -1771,6 +1804,8 @@ class SiteProviderScraper(
                     episodes = episodes.distinctBy { it.url.trimEnd('/') }
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2043,19 +2078,28 @@ class SiteProviderScraper(
         episodeUrl: String,
         ua: String? = null,
         cookie: String? = null,
-        htmlFromWebView: String? = null
+        htmlFromWebView: String? = null,
+        isPreScan: Boolean = false
     ): Result<ExtractedStream> = withContext(Dispatchers.IO) {
         try {
             val effectiveUa = ua ?: DEFAULT_USER_AGENT
+            val activeClient = if (isPreScan) {
+                client.newBuilder()
+                    .connectTimeout(4, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .build()
+            } else {
+                client
+            }
             val html = if (htmlFromWebView != null) {
                 htmlFromWebView
             } else {
                 val req = buildGetRequest(episodeUrl, effectiveUa, cookie, referer = episodeUrl)
-                client.newCall(req).execute().use { response ->
+                activeClient.executeCancellable(req).use { response ->
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(Exception("Bölüm sayfası yüklenemedi: HTTP ${response.code}"))
                     }
-                    response.body?.string() ?: ""
+                    response.readBoundedString()
                 }
             }
             val doc = Jsoup.parse(html, episodeUrl)
@@ -2183,14 +2227,15 @@ class SiteProviderScraper(
                     ".player-tabs a[href], .parts a[href], .part-list a[href], .alternatifler a[href], " +
                     ".video-parts a[href], [role=tab][href]"
             )
-            for (opt in optionLinks.take(8)) {
+            val maxOptionTabs = if (isPreScan) 3 else 8
+            for (opt in optionLinks.take(maxOptionTabs)) {
                 val optUrl = opt.attr("abs:href")
                 if (optUrl.isBlank() || optUrl == episodeUrl || optUrl.startsWith("javascript:") || optUrl.startsWith("#")) continue
                 try {
                     val optReq = buildGetRequest(optUrl, effectiveUa, cookie, referer = episodeUrl)
-                    val optHtml = client.newCall(optReq).execute().use { optResp ->
+                    val optHtml = activeClient.executeCancellable(optReq).use { optResp ->
                         if (!optResp.isSuccessful) return@use ""
-                        optResp.body?.string() ?: ""
+                        optResp.readBoundedString()
                     }
                     if (optHtml.isBlank()) continue
                     val optDoc = Jsoup.parse(optHtml, optUrl)
@@ -2221,6 +2266,8 @@ class SiteProviderScraper(
                             return@withContext Result.success(resolvedStream)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -2307,6 +2354,8 @@ class SiteProviderScraper(
             }
 
             Result.failure(Exception("Bölüm sayfasından doğrudan oynatılabilir video adresi çıkarılamadı."))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -3654,6 +3703,8 @@ class SiteProviderScraper(
                     )
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4220,25 +4271,36 @@ class SiteProviderScraper(
     )
 
     /**
-     * Fetches an HLS master playlist with a tight 4s timeout and returns the highest
+     * Fetches an HLS master playlist with a tight timeout and returns the highest
      * `(width, height)` pair declared in `#EXT-X-STREAM-INF:...RESOLUTION=WxH`.
      */
-    fun inspectHlsMaxResolution(streamUrl: String, headers: Map<String, String>): Pair<Int, Int> {
-        val probe = inspectHlsQualityAndDuration(streamUrl, headers, fetchVariantDuration = false)
+    suspend fun inspectHlsMaxResolution(
+        streamUrl: String,
+        headers: Map<String, String>,
+        timeoutMs: Long = 2_000L
+    ): Pair<Int, Int> {
+        val probe = inspectHlsQualityAndDuration(
+            streamUrl = streamUrl,
+            headers = headers,
+            fetchVariantDuration = false,
+            timeoutMs = timeoutMs
+        )
         return probe.width to probe.height
     }
 
     /**
      * Lightweight HTTP-only HLS probe: reads max `(width, height)` from `#EXT-X-STREAM-INF`
-     * and optionally resolves the highest variant playlist once (3s timeout) to sum `#EXTINF`
+     * and optionally resolves the highest variant playlist once to sum `#EXTINF`
      * segment durations for safe 1080p switch verification (`<= 5s` diff).
+     * Runs network IO on [Dispatchers.IO] (cancellable) and manifest parsing on [Dispatchers.Default].
      */
-    fun inspectHlsQualityAndDuration(
+    suspend fun inspectHlsQualityAndDuration(
         streamUrl: String,
         headers: Map<String, String>,
         fetchVariantDuration: Boolean = true,
-        timeoutSeconds: Long = 4L
-    ): HlsStreamProbe {
+        timeoutSeconds: Long = 4L,
+        timeoutMs: Long = timeoutSeconds * 1_000L
+    ): HlsStreamProbe = withContext(Dispatchers.IO) {
         val lower = streamUrl.lowercase()
         val looksLikeHls = lower.contains(".m3u8") ||
             lower.contains("master.txt") ||
@@ -4247,21 +4309,21 @@ class SiteProviderScraper(
             lower.contains("/hls2/") ||
             lower.contains("/m8/") ||
             lower.contains("/m3u8")
-        if (!looksLikeHls) return HlsStreamProbe()
-        val effectiveTimeoutSec = timeoutSeconds.coerceIn(2L, 8L)
-        return try {
+        if (!looksLikeHls) return@withContext HlsStreamProbe()
+        val effectiveTimeoutMs = timeoutMs.coerceIn(1_000L, 8_000L)
+        try {
             val quickClient = client.newBuilder()
-                .connectTimeout(effectiveTimeoutSec, TimeUnit.SECONDS)
-                .readTimeout(effectiveTimeoutSec, TimeUnit.SECONDS)
+                .connectTimeout(effectiveTimeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(effectiveTimeoutMs, TimeUnit.MILLISECONDS)
                 .build()
 
-            fun fetchText(targetUrl: String, readTimeoutSec: Long = effectiveTimeoutSec): Pair<String, String>? {
-                val c = if (readTimeoutSec == effectiveTimeoutSec) {
+            suspend fun fetchText(targetUrl: String, readTimeoutMs: Long = effectiveTimeoutMs): Pair<String, String>? {
+                val c = if (readTimeoutMs == effectiveTimeoutMs) {
                     quickClient
                 } else {
                     client.newBuilder()
-                        .connectTimeout(readTimeoutSec, TimeUnit.SECONDS)
-                        .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+                        .connectTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+                        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
                         .build()
                 }
                 val reqBuilder = Request.Builder().url(targetUrl)
@@ -4271,26 +4333,39 @@ class SiteProviderScraper(
                 if (!headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
                     reqBuilder.header("User-Agent", DEFAULT_USER_AGENT)
                 }
-                return c.newCall(reqBuilder.build()).execute().use { resp ->
+                return c.executeCancellable(reqBuilder.build()).use { resp ->
                     if (!resp.isSuccessful) return null
                     val finalUrl = resp.request.url.toString()
-                    finalUrl to resp.body?.string().orEmpty()
+                    finalUrl to resp.readBoundedString(MAX_M3U8_BODY_BYTES)
                 }
             }
 
-            val (effectiveUrl, body) = fetchText(streamUrl, readTimeoutSec = effectiveTimeoutSec) ?: return HlsStreamProbe()
-            val (bestW, bestH, bestVariantRel) = parseHlsMaxResolutionAndVariant(body)
-            val directDurationMs = parseHlsPlaylistDurationMs(body)
+            val (effectiveUrl, body) = fetchText(streamUrl, readTimeoutMs = effectiveTimeoutMs)
+                ?: return@withContext HlsStreamProbe()
+            val (bestW, bestH, bestVariantRel, directDurationMs) = withContext(Dispatchers.Default) {
+                val (w, h, variantRel) = parseHlsMaxResolutionAndVariant(body)
+                val dur = if (fetchVariantDuration) parseHlsPlaylistDurationMs(body) else 0L
+                listOf(w, h, variantRel, dur)
+            }
+            val parsedW = bestW as Int
+            val parsedH = bestH as Int
+            val parsedVariantRel = bestVariantRel as String?
+            var durationMs = directDurationMs as Long
 
-            var durationMs = directDurationMs
-            if (durationMs <= 0L && fetchVariantDuration && !bestVariantRel.isNullOrBlank()) {
-                val variantUrl = resolveRelativeUrl(effectiveUrl, bestVariantRel)
+            if (durationMs <= 0L && fetchVariantDuration && !parsedVariantRel.isNullOrBlank()) {
+                val variantUrl = resolveRelativeUrl(effectiveUrl, parsedVariantRel)
                 if (!variantUrl.isNullOrBlank()) {
-                    val variantBody = fetchText(variantUrl, readTimeoutSec = 3L)?.second.orEmpty()
-                    durationMs = parseHlsPlaylistDurationMs(variantBody)
+                    val variantBody = fetchText(variantUrl, readTimeoutMs = effectiveTimeoutMs.coerceAtMost(3_000L))?.second.orEmpty()
+                    if (variantBody.isNotBlank()) {
+                        durationMs = withContext(Dispatchers.Default) {
+                            parseHlsPlaylistDurationMs(variantBody)
+                        }
+                    }
                 }
             }
-            HlsStreamProbe(width = bestW, height = bestH, durationMs = durationMs)
+            HlsStreamProbe(width = parsedW, height = parsedH, durationMs = durationMs)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             HlsStreamProbe()
         }
@@ -4303,7 +4378,6 @@ class SiteProviderScraper(
 
     internal fun parseHlsMaxResolutionAndVariant(manifest: String): Triple<Int, Int, String?> {
         if (!manifest.contains("#EXT-X-STREAM-INF", ignoreCase = true)) return Triple(0, 0, null)
-        val resRegex = Regex("""RESOLUTION\s*=\s*(\d+)\s*x\s*(\d+)""", RegexOption.IGNORE_CASE)
         val lines = manifest.lines()
         var bestW = 0
         var bestH = 0
@@ -4313,7 +4387,7 @@ class SiteProviderScraper(
         while (i < lines.size) {
             val line = lines[i].trim()
             if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                val m = resRegex.find(line)
+                val m = HLS_RES_REGEX.find(line)
                 if (m != null) {
                     val w = m.groupValues[1].toIntOrNull()
                     val h = m.groupValues[2].toIntOrNull()
@@ -4346,13 +4420,12 @@ class SiteProviderScraper(
 
     internal fun parseHlsPlaylistDurationMs(manifest: String): Long {
         if (!manifest.contains("#EXTINF:", ignoreCase = true)) return 0L
-        val extinfRegex = Regex("""#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
         var totalSeconds = 0.0
         var count = 0
         for (rawLine in manifest.lineSequence()) {
             val line = rawLine.trim()
             if (!line.startsWith("#EXTINF:", ignoreCase = true)) continue
-            val sec = extinfRegex.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: continue
+            val sec = HLS_EXTINF_REGEX.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: continue
             if (sec > 0.0 && sec < 3600.0) {
                 totalSeconds += sec
                 count++
@@ -4632,7 +4705,7 @@ class SiteProviderScraper(
     }
 
     internal fun findDirectMediaUrl(html: String): String? {
-        val cleaned = html.replace("\\/", "/")
+        val cleaned = if (html.contains("\\/")) html.replace("\\/", "/") else html
         val candidates = mutableListOf<Pair<String, String>>()
         val seen = HashSet<String>()
 
@@ -4646,12 +4719,9 @@ class SiteProviderScraper(
         }
 
         // 1. JSON / JS source objects with explicit quality label/res/size (e.g. {file:"...", label:"1080p"})
-        val objRegex = Regex("""\{[^{}]{10,450}\}""")
-        val objUrlRegex = Regex("""(?:["']?(?:file|src|source|url)["']?\s*:\s*["'](https?://[^"'<>]+)["'])""", RegexOption.IGNORE_CASE)
-        val objLabelRegex = Regex("""(?:["']?(?:label|res|size|quality|name)["']?\s*:\s*["']?([A-Za-z0-9\s]{2,20})["']?)""", RegexOption.IGNORE_CASE)
-        for (match in objRegex.findAll(cleaned)) {
+        for (match in DIRECT_MEDIA_OBJ_REGEX.findAll(cleaned)) {
             val block = match.value
-            val url = objUrlRegex.find(block)?.groupValues?.getOrNull(1) ?: continue
+            val url = DIRECT_MEDIA_OBJ_URL_REGEX.find(block)?.groupValues?.getOrNull(1) ?: continue
             if (url.contains(".m3u8", ignoreCase = true) ||
                 url.contains(".mp4", ignoreCase = true) ||
                 url.contains("master.txt", ignoreCase = true) ||
@@ -4660,21 +4730,19 @@ class SiteProviderScraper(
                 url.contains("/hls/", ignoreCase = true) ||
                 url.contains("/hls2/", ignoreCase = true)
             ) {
-                val label = objLabelRegex.find(block)?.groupValues?.getOrNull(1).orEmpty()
+                val label = DIRECT_MEDIA_OBJ_LABEL_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()
                 addCandidate(url, label)
             }
         }
 
         // 2. Direct .m3u8 / .mp4 URLs anywhere in HTML/scripts
-        val pattern = Pattern.compile("""(https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*\?*[^"'<>]*)""")
-        val matcher = pattern.matcher(cleaned)
+        val matcher = DIRECT_MEDIA_URL_PATTERN.matcher(cleaned)
         while (matcher.find()) {
             addCandidate(matcher.group(1))
         }
 
         // 3. Generic file/src/source properties pointing to HLS/video endpoints
-        val filePattern = Pattern.compile("""(?:file|src|source)\s*:\s*["'](https?://[^"']+)["']""")
-        val fileMatcher = filePattern.matcher(cleaned)
+        val fileMatcher = DIRECT_MEDIA_FILE_PATTERN.matcher(cleaned)
         while (fileMatcher.find()) {
             val url = fileMatcher.group(1)
             if (url != null &&

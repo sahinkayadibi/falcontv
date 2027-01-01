@@ -3,6 +3,7 @@ package com.example.falcontv.data.scraper
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -130,9 +131,32 @@ object CloudflarePageInspector {
  * 1) Silently resolving Cloudflare JS challenges and fetching rendered page HTML without showing any website UI.
  * 2) Executing embed players (Close / Rapidrame / JWPlayer) in the background to extract the real HLS/MP4 stream URL.
  */
-class BackgroundStreamSniffer(private val context: Context) {
+class BackgroundStreamSniffer(context: Context) {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val appContext: Context = context.applicationContext
+    private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
+
+    private fun destroyWebViewSafely(target: WebView?) {
+        if (target == null) return
+        val destroyBlock = {
+            try {
+                target.onPause()
+                target.stopLoading()
+                target.webViewClient = WebViewClient()
+                target.webChromeClient = null
+                target.loadUrl("about:blank")
+                (target.parent as? ViewGroup)?.removeView(target)
+                target.removeAllViews()
+                target.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            destroyBlock()
+        } else {
+            mainHandler.post(destroyBlock)
+        }
+    }
 
     /**
      * Loads [pageUrl] inside an invisible off-screen WebView using the device's native WebView User-Agent
@@ -140,27 +164,27 @@ class BackgroundStreamSniffer(private val context: Context) {
      */
     suspend fun fetchPageSilently(
         pageUrl: String,
-        timeoutMs: Long = 8_000L
-    ): Result<SilentPageResult> = withContext(Dispatchers.Main) {
+        timeoutMs: Long = 8_000L,
+        allowWebViewSniffing: Boolean = true
+    ): Result<SilentPageResult> {
+        if (!allowWebViewSniffing) {
+            return Result.failure(IllegalStateException("WebView sniffing is disabled during pre-scan."))
+        }
+        return withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             val isResumed = AtomicBoolean(false)
-            var webView: WebView? = null
+            val webViewRef = AtomicReference<WebView?>(null)
             val activeUrlRef = AtomicReference(pageUrl)
 
-            lateinit var pollRunnable: Runnable
-            lateinit var timeoutRunnable: Runnable
+            var pollRunnable: Runnable? = null
+            var timeoutRunnable: Runnable? = null
 
             val cleanup = {
-                mainHandler.removeCallbacks(timeoutRunnable)
-                mainHandler.removeCallbacks(pollRunnable)
-                mainHandler.post {
-                    try {
-                        webView?.stopLoading()
-                        webView?.destroy()
-                        webView = null
-                    } catch (_: Exception) {
-                    }
-                }
+                timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                timeoutRunnable = null
+                pollRunnable = null
+                destroyWebViewSafely(webViewRef.getAndSet(null))
             }
 
             fun fail(message: String) {
@@ -177,7 +201,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             pollRunnable = Runnable {
-                val view = webView
+                val view = webViewRef.get()
                 if (isResumed.get() || view == null) return@Runnable
                 val nativeUa = view.settings.userAgentString
                 val cookieManager = CookieManager.getInstance()
@@ -186,7 +210,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     "(function(){return JSON.stringify({title:document.title||'',text:document.body?document.body.innerText:'',html:document.documentElement?document.documentElement.outerHTML:''});})()"
                 ) { value ->
                     if (isResumed.get() || value == null || value == "null") {
-                        if (!isResumed.get()) mainHandler.postDelayed(pollRunnable, 160L)
+                        if (!isResumed.get()) pollRunnable?.let { mainHandler.postDelayed(it, 160L) }
                         return@evaluateJavascript
                     }
                     try {
@@ -224,18 +248,18 @@ class BackgroundStreamSniffer(private val context: Context) {
                     } catch (_: Exception) {
                     }
                     if (!isResumed.get()) {
-                        mainHandler.postDelayed(pollRunnable, 160L)
+                        pollRunnable?.let { mainHandler.postDelayed(it, 160L) }
                     }
                 }
             }
 
-            mainHandler.postDelayed(timeoutRunnable, timeoutMs)
+            timeoutRunnable?.let { mainHandler.postDelayed(it, timeoutMs) }
 
             try {
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
 
-                webView = WebView(context).apply {
+                val createdWebView = WebView(appContext).apply {
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -271,8 +295,10 @@ class BackgroundStreamSniffer(private val context: Context) {
                             if (!url.isNullOrBlank()) activeUrlRef.set(url)
                             super.onPageFinished(view, url)
                             if (!isResumed.get()) {
-                                mainHandler.removeCallbacks(pollRunnable)
-                                mainHandler.postDelayed(pollRunnable, 80L)
+                                pollRunnable?.let {
+                                    mainHandler.removeCallbacks(it)
+                                    mainHandler.postDelayed(it, 80L)
+                                }
                             }
                         }
 
@@ -289,8 +315,9 @@ class BackgroundStreamSniffer(private val context: Context) {
                     }
 
                     loadUrl(pageUrl)
-                    mainHandler.postDelayed(pollRunnable, 350L)
+                    pollRunnable?.let { mainHandler.postDelayed(it, 350L) }
                 }
+                webViewRef.set(createdWebView)
             } catch (e: Exception) {
                 fail(e.localizedMessage ?: "Sessiz WebView başlatılamadı.")
             }
@@ -300,17 +327,23 @@ class BackgroundStreamSniffer(private val context: Context) {
                 cleanup()
             }
         }
+        }
     }
 
     suspend fun sniffStreamUrl(
         pageUrl: String,
         timeoutMs: Long = 15_000L,
-        referer: String? = null
-    ): Result<StreamResult> = withContext(Dispatchers.Main) {
+        referer: String? = null,
+        allowWebViewSniffing: Boolean = true
+    ): Result<StreamResult> {
+        if (!allowWebViewSniffing) {
+            return Result.failure(IllegalStateException("WebView sniffing is disabled during pre-scan."))
+        }
+        return withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             val isResumed = AtomicBoolean(false)
             val isCapturingSubtitles = AtomicBoolean(false)
-            var webView: WebView? = null
+            val webViewRef = AtomicReference<WebView?>(null)
             val activePageUrlRef = AtomicReference(pageUrl)
             val effectiveUaRef = AtomicReference("")
             val collectedSubtitles = Collections.synchronizedList(mutableListOf<SubtitleTrack>())
@@ -347,15 +380,11 @@ class BackgroundStreamSniffer(private val context: Context) {
                 timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                 jsProbeRunnable?.let { mainHandler.removeCallbacks(it) }
                 uaFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+                timeoutRunnable = null
+                jsProbeRunnable = null
+                uaFallbackRunnable = null
                 pendingChildFallbackRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
-                mainHandler.post {
-                    try {
-                        webView?.stopLoading()
-                        webView?.destroy()
-                        webView = null
-                    } catch (_: Exception) {
-                    }
-                }
+                destroyWebViewSafely(webViewRef.getAndSet(null))
             }
 
             fun mergeSubtitles(extra: List<SubtitleTrack>): List<SubtitleTrack> {
@@ -604,7 +633,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                 if (isResumed.get() || !isCapturingSubtitles.compareAndSet(false, true)) return
                 pendingChildFallbackRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
                 mainHandler.post {
-                    val view = webView
+                    val view = webViewRef.get()
                     if (isResumed.get() || view == null) {
                         finishWithStream(foundUrl, reqReferer, reqOrigin, cookieHeader, reqUserAgent, extraSubtitles)
                         return@post
@@ -658,7 +687,7 @@ class BackgroundStreamSniffer(private val context: Context) {
             }
 
             jsProbeRunnable = Runnable {
-                val view = webView
+                val view = webViewRef.get()
                 if (isResumed.get() || isCapturingSubtitles.get() || view == null) return@Runnable
                 val cookieManager = CookieManager.getInstance()
                 view.evaluateJavascript(jsProbeScript) { value ->
@@ -745,7 +774,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
 
-                webView = WebView(context).apply {
+                val createdWebView = WebView(appContext).apply {
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -770,7 +799,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                                     android.util.Log.w("FalconSniffer", "6.5sn içerisinde video akışı yakalanamadı. Native Mobil UA'ya dönüp sayfa yenileniyor: $pageUrl")
                                     userAgentString = nativeUa
                                     effectiveUaRef.set(nativeUa)
-                                    webView?.reload()
+                                    webViewRef.get()?.reload()
                                 }
                             }
                             mainHandler.postDelayed(uaFallbackRunnable!!, 6500L)
@@ -860,6 +889,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                     }
                     jsProbeRunnable?.let { mainHandler.postDelayed(it, 400L) }
                 }
+                webViewRef.set(createdWebView)
             } catch (e: Exception) {
                 if (isResumed.compareAndSet(false, true)) {
                     cleanup()
@@ -873,6 +903,7 @@ class BackgroundStreamSniffer(private val context: Context) {
                 isResumed.set(true)
                 cleanup()
             }
+        }
         }
     }
 

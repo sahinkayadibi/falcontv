@@ -3,6 +3,7 @@ package com.example.falcontv.data.scraper
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -12,6 +13,7 @@ import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 data class CloudflareResult(
@@ -20,23 +22,36 @@ data class CloudflareResult(
     val html: String? = null
 )
 
-class CloudflareBypasser(private val context: Context) {
-    private val mainHandler = Handler(Looper.getMainLooper())
+class CloudflareBypasser(context: Context) {
+    private val appContext: Context = context.applicationContext
+    private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
 
     suspend fun bypass(url: String, timeoutMs: Long = 20000): Result<CloudflareResult> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             var isResumed = false
-            var webView: WebView? = null
+            val webViewRef = AtomicReference<WebView?>(null)
             val userAgent = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
             val cleanup = {
-                mainHandler.post {
-                    try {
-                        webView?.stopLoading()
-                        webView?.destroy()
-                        webView = null
-                    } catch (e: Exception) {
-                        e.printStackTrace()
+                val target = webViewRef.getAndSet(null)
+                if (target != null) {
+                    val destroyBlock = {
+                        try {
+                            target.onPause()
+                            target.stopLoading()
+                            target.webViewClient = WebViewClient()
+                            target.webChromeClient = null
+                            target.loadUrl("about:blank")
+                            (target.parent as? ViewGroup)?.removeView(target)
+                            target.removeAllViews()
+                            target.destroy()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        destroyBlock()
+                    } else {
+                        mainHandler.post(destroyBlock)
                     }
                 }
             }
@@ -57,7 +72,7 @@ class CloudflareBypasser(private val context: Context) {
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
 
-                webView = WebView(context).apply {
+                val created = WebView(appContext).apply {
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -109,6 +124,7 @@ class CloudflareBypasser(private val context: Context) {
 
                     loadUrl(url)
                 }
+                webViewRef.set(created)
             } catch (e: Exception) {
                 if (!isResumed) {
                     isResumed = true

@@ -100,9 +100,12 @@ class MediaRepository(
     private val jsonParser: JsonPlaylistParser = JsonPlaylistParser(),
     private val siteScraper: SiteProviderScraper = SiteProviderScraper(dynamicSelectorRepository = DynamicSelectorRepository(context)),
     private val inatBoxScraper: InatBoxScraper = InatBoxScraper(),
-    private val streamSniffer: BackgroundStreamSniffer = BackgroundStreamSniffer(context)
+    streamSniffer: BackgroundStreamSniffer? = null
 ) {
     private val appContext = context.applicationContext
+    private val streamSniffer: BackgroundStreamSniffer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        streamSniffer ?: BackgroundStreamSniffer(appContext)
+    }
     private val remoteConfig = RemoteConfigRepository(appContext)
     private val prefs = appContext.getSharedPreferences("falcontv_prefs", Context.MODE_PRIVATE)
     private val platformOrderPrefs by lazy {
@@ -125,10 +128,11 @@ class MediaRepository(
         return url.toHttpUrlOrNull()?.host?.lowercase()?.removePrefix("www.") ?: ""
     }
 
-    private fun credentialsForUrl(url: String): CfCredentials? {
+    private fun credentialsForUrl(url: String, allowWebViewCookies: Boolean = true): CfCredentials? {
         val key = hostKey(url)
         if (key.isBlank()) return null
         cfCredentialsByHost[key]?.let { return it }
+        if (!allowWebViewCookies) return null
         val webCookie = try {
             CookieManager.getInstance().getCookie(url)
         } catch (_: Exception) {
@@ -164,7 +168,17 @@ class MediaRepository(
 
     fun updateCloudflareCredentials(cookie: String, userAgent: String, html: String?, url: String? = null) {
         val key = url?.let { hostKey(it) }.orEmpty()
-        val creds = CfCredentials(cookie = cookie, userAgent = userAgent, html = html, htmlUrl = url)
+        val boundedHtml = html?.takeIf { it.length <= 1_500_000 }
+        // Evict stale unconsumed HTML blobs and cap host cache size to prevent RSS growth
+        if (cfCredentialsByHost.size >= 24) {
+            cfCredentialsByHost.values.forEach { entry ->
+                entry.html = null
+                entry.htmlUrl = null
+            }
+            val oldestKey = cfCredentialsByHost.keys.firstOrNull { it != key }
+            if (oldestKey != null) cfCredentialsByHost.remove(oldestKey)
+        }
+        val creds = CfCredentials(cookie = cookie, userAgent = userAgent, html = boundedHtml, htmlUrl = if (boundedHtml != null) url else null)
         if (key.isNotBlank()) {
             cfCredentialsByHost[key] = creds
         } else {
@@ -2597,20 +2611,27 @@ class MediaRepository(
         }
     }
 
-    suspend fun searchProvider(provider: SiteProvider, query: String): Result<List<ContentItem>> {
+    suspend fun searchProvider(
+        provider: SiteProvider,
+        query: String,
+        allowWebViewSniffing: Boolean = true
+    ): Result<List<ContentItem>> {
         if (isInatBoxProvider(provider)) {
             return inatBoxScraper.search(resolveProviderUrl(provider), query, provider.name)
         }
         val resolvedDomain = siteScraper.resolveProviderDomain(provider)
-        val creds = credentialsForUrl(resolvedDomain)
+        val creds = credentialsForUrl(resolvedDomain, allowWebViewCookies = allowWebViewSniffing)
         val cachedHtml = consumeCachedHtml(resolvedDomain)
         val result = siteScraper.search(provider, query, creds?.userAgent, creds?.cookie, cachedHtml)
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
+                val primarySearchUrl = siteScraper.buildPrimarySearchUrl(provider, resolvedDomain, query)
+                if (!allowWebViewSniffing) {
+                    return Result.failure(Exception("CLOUDFLARE_REQUIRED:$primarySearchUrl"))
+                }
                 // Fetch the actual search URL invisibly in WebView so TLS/WAF-protected sites
                 // (e.g. FilmModu) return search results directly in the background without popping a visible dialog.
-                val primarySearchUrl = siteScraper.buildPrimarySearchUrl(provider, resolvedDomain, query)
                 val silentSearch = streamSniffer.fetchPageSilently(primarySearchUrl, timeoutMs = 9_000L).getOrNull()
                 if (silentSearch != null) {
                     updateCloudflareCredentials(
@@ -2658,7 +2679,8 @@ class MediaRepository(
         title: String,
         originalTitle: String,
         year: String,
-        expectSeries: Boolean
+        expectSeries: Boolean,
+        allowWebViewSniffing: Boolean = true
     ): Pair<ContentItem?, String?> = withContext(Dispatchers.IO) {
         val domain = siteScraper.resolveProviderDomain(provider)
         val candidates = siteScraper.buildDirectSlugCandidates(domain, title, originalTitle, expectSeries)
@@ -2684,18 +2706,25 @@ class MediaRepository(
 
                 var fetchedHtml = ""
                 var finalUrl = candidateUrl
-                var usedCookie = credentialsForUrl(candidateUrl)?.cookie.orEmpty()
-                var usedUa = credentialsForUrl(candidateUrl)?.userAgent.orEmpty()
+                val initialCreds = credentialsForUrl(candidateUrl, allowWebViewCookies = allowWebViewSniffing)
+                var usedCookie = initialCreds?.cookie.orEmpty()
+                var usedUa = initialCreds?.userAgent.orEmpty()
 
                 val code = probeClient.executeCancellable(req).use { resp ->
                     finalUrl = resp.request.url.toString()
                     if (resp.isSuccessful) {
-                        fetchedHtml = resp.body?.string().orEmpty()
+                        val src = resp.body?.source()
+                        if (src != null) {
+                            src.request(2L * 1024L * 1024L)
+                            val buf = src.buffer
+                            val sz = buf.size.coerceAtMost(2L * 1024L * 1024L)
+                            fetchedHtml = if (sz > 0L) buf.readUtf8(sz) else ""
+                        }
                     }
                     resp.code
                 }
 
-                if ((code == 403 || code == 503) && !triedSilentCf) {
+                if ((code == 403 || code == 503) && allowWebViewSniffing && !triedSilentCf) {
                     triedSilentCf = true
                     val silentPage = streamSniffer.fetchPageSilently(candidateUrl, timeoutMs = 8_000L).getOrNull()
                     if (silentPage != null && silentPage.html.length > 200) {
@@ -2757,12 +2786,14 @@ class MediaRepository(
                 )
                 if (matched != null) {
                     android.util.Log.d("FalconTV", "Custom site direct slug matched on ${provider.name}: $finalUrl")
-                    updateCloudflareCredentials(
-                        cookie = usedCookie,
-                        userAgent = usedUa.ifBlank { defaultWebViewUserAgent },
-                        html = fetchedHtml,
-                        url = finalUrl
-                    )
+                    if (allowWebViewSniffing) {
+                        updateCloudflareCredentials(
+                            cookie = usedCookie,
+                            userAgent = usedUa.ifBlank { defaultWebViewUserAgent },
+                            html = fetchedHtml,
+                            url = finalUrl
+                        )
+                    }
                     return@withContext matched to null
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2789,7 +2820,8 @@ class MediaRepository(
     suspend fun probeCustomSiteEpisodeUrl(
         seriesUrl: String,
         season: Int,
-        episode: Int
+        episode: Int,
+        allowWebViewSniffing: Boolean = true
     ): String? = withContext(Dispatchers.IO) {
         val base = seriesUrl.trimEnd('/')
         if (!base.startsWith("http")) return@withContext null
@@ -2823,19 +2855,30 @@ class MediaRepository(
                     .header("Referer", "$base/")
                     .build()
                 val (code, html, finalUrl) = probeClient.executeCancellable(req).use { resp ->
-                    Triple(resp.code, if (resp.isSuccessful) resp.body?.string().orEmpty() else "", resp.request.url.toString())
+                    val boundedBody = if (resp.isSuccessful) {
+                        val src = resp.body?.source()
+                        if (src != null) {
+                            src.request(2L * 1024L * 1024L)
+                            val buf = src.buffer
+                            val sz = buf.size.coerceAtMost(2L * 1024L * 1024L)
+                            if (sz > 0L) buf.readUtf8(sz) else ""
+                        } else ""
+                    } else ""
+                    Triple(resp.code, boundedBody, resp.request.url.toString())
                 }
                 if (code !in 200..299 || html.length < 200) continue
                 val titleLower = Jsoup.parse(html, finalUrl).title().lowercase(Locale.ROOT)
                 if (titleLower.contains("404") || titleLower.contains("bulunamad") || titleLower.contains("not found")) continue
                 if (finalUrl.trimEnd('/').equals(base, ignoreCase = true)) continue
-                val creds = credentialsForUrl(finalUrl)
-                updateCloudflareCredentials(
-                    cookie = creds?.cookie.orEmpty(),
-                    userAgent = creds?.userAgent ?: defaultWebViewUserAgent,
-                    html = html,
-                    url = finalUrl
-                )
+                if (allowWebViewSniffing) {
+                    val creds = credentialsForUrl(finalUrl, allowWebViewCookies = true)
+                    updateCloudflareCredentials(
+                        cookie = creds?.cookie.orEmpty(),
+                        userAgent = creds?.userAgent ?: defaultWebViewUserAgent,
+                        html = html,
+                        url = finalUrl
+                    )
+                }
                 android.util.Log.d("FalconTV", "Direct custom episode URL matched: $finalUrl")
                 return@withContext finalUrl
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2859,12 +2902,17 @@ class MediaRepository(
         try {
             val matches = searchProvider(getHdFilmCehennemiProvider(), title).getOrNull().orEmpty()
             matches.firstOrNull { it.detailUrl.startsWith("http") }?.detailUrl
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
     }
 
-    suspend fun fetchContentDetail(detailUrl: String): Result<ContentDetail> {
+    suspend fun fetchContentDetail(
+        detailUrl: String,
+        allowWebViewSniffing: Boolean = true
+    ): Result<ContentDetail> {
         if (InatBoxScraper.isInatBoxUrl(detailUrl)) {
             return inatBoxScraper.fetchContentDetail(detailUrl)
         }
@@ -2878,12 +2926,15 @@ class MediaRepository(
             )
         }
 
-        val creds = credentialsForUrl(detailUrl)
+        val creds = credentialsForUrl(detailUrl, allowWebViewCookies = allowWebViewSniffing)
         val cachedHtml = consumeCachedHtml(detailUrl)
         val result = siteScraper.fetchContentDetail(detailUrl, creds?.userAgent, creds?.cookie, cachedHtml)
         if (result.isFailure) {
             val msg = result.exceptionOrNull()?.message ?: ""
             if (msg.contains("HTTP 403") || msg.contains("HTTP 503")) {
+                if (!allowWebViewSniffing) {
+                    return Result.failure(Exception("CLOUDFLARE_REQUIRED:$detailUrl"))
+                }
                 // First attempt invisible background Cloudflare clearance before ever showing a visible dialog
                 val silent = streamSniffer.fetchPageSilently(detailUrl, timeoutMs = 8_000L)
                 val silentPage = silent.getOrNull()
@@ -2907,7 +2958,13 @@ class MediaRepository(
         return result
     }
 
-    suspend fun extractEpisodeStream(episodeUrl: String): Result<MediaItem> {
+    suspend fun extractEpisodeStream(
+        episodeUrl: String,
+        allowWebViewSniffing: Boolean = true
+    ): Result<MediaItem> {
+        if (!allowWebViewSniffing) {
+            return extractEpisodeStreamLightweight(episodeUrl)
+        }
         if (InatBoxScraper.isInatBoxUrl(episodeUrl)) {
             val inatRes = inatBoxScraper.extractStream(episodeUrl)
             return inatRes.fold(
@@ -3383,7 +3440,8 @@ class MediaRepository(
                                     sourceOptions = sourceOptions,
                                     activeSourceId = activeId,
                                     audioTrackHints = candidate.audioTrackHints,
-                                    sourcePageUrl = episodeUrl
+                                    sourcePageUrl = episodeUrl,
+                                    allowWebViewCookies = false
                                 )
                             )
                         }
@@ -3410,7 +3468,8 @@ class MediaRepository(
                                     sourceOptions = sourceOptions,
                                     activeSourceId = activeId,
                                     audioTrackHints = staticEmbed.audioTrackHints.ifEmpty { candidate.audioTrackHints },
-                                    sourcePageUrl = episodeUrl
+                                    sourcePageUrl = episodeUrl,
+                                    allowWebViewCookies = false
                                 )
                             )
                         }
@@ -3447,13 +3506,20 @@ class MediaRepository(
                 buildNormalizedMediaItem(
                     streamUrl = episodeUrl,
                     referer = episodeUrl,
-                    sourcePageUrl = episodeUrl
+                    sourcePageUrl = episodeUrl,
+                    allowWebViewCookies = false
                 )
             )
         }
 
-        val creds = credentialsForUrl(episodeUrl)
-        val staticResult = siteScraper.extractStreamFromEpisode(episodeUrl, creds?.userAgent, creds?.cookie, null)
+        val creds = credentialsForUrl(episodeUrl, allowWebViewCookies = false)
+        val staticResult = siteScraper.extractStreamFromEpisode(
+            episodeUrl = episodeUrl,
+            ua = creds?.userAgent,
+            cookie = creds?.cookie,
+            htmlFromWebView = null,
+            isPreScan = true
+        )
         val extracted = staticResult.getOrNull()
             ?: return Result.failure(staticResult.exceptionOrNull() ?: Exception("Hafif akış çıkarılamadı."))
 
@@ -3465,13 +3531,14 @@ class MediaRepository(
                     referer = extracted.referer ?: episodeUrl,
                     origin = extracted.headers["Origin"],
                     userAgent = extracted.userAgent ?: creds?.userAgent,
-                    cookie = credentialsForUrl(stream)?.cookie,
+                    cookie = credentialsForUrl(stream, allowWebViewCookies = false)?.cookie,
                     extraHeaders = extracted.headers,
                     subtitles = extracted.subtitles,
                     sourceOptions = extracted.sourceOptions,
                     activeSourceId = extracted.activeSourceId,
                     audioTrackHints = extracted.audioTrackHints,
-                    sourcePageUrl = episodeUrl
+                    sourcePageUrl = episodeUrl,
+                    allowWebViewCookies = false
                 )
             )
         }
@@ -3484,13 +3551,14 @@ class MediaRepository(
                     referer = fallbackDirect.referer ?: episodeUrl,
                     origin = fallbackDirect.headers["Origin"],
                     userAgent = fallbackDirect.userAgent ?: creds?.userAgent,
-                    cookie = credentialsForUrl(fallbackDirect.streamUrl)?.cookie,
+                    cookie = credentialsForUrl(fallbackDirect.streamUrl, allowWebViewCookies = false)?.cookie,
                     extraHeaders = fallbackDirect.headers,
                     subtitles = fallbackDirect.subtitles,
                     sourceOptions = fallbackDirect.sourceOptions.ifEmpty { extracted.sourceOptions },
                     activeSourceId = fallbackDirect.activeSourceId ?: extracted.activeSourceId,
                     audioTrackHints = fallbackDirect.audioTrackHints,
-                    sourcePageUrl = episodeUrl
+                    sourcePageUrl = episodeUrl,
+                    allowWebViewCookies = false
                 )
             )
         }
@@ -3507,7 +3575,7 @@ class MediaRepository(
             for (embedUrl in embedCandidates) {
                 val matchedOption = extracted.sourceOptions.firstOrNull { it.embedUrl == embedUrl }
                 val candidateReferer = matchedOption?.referer?.takeIf { it.isNotBlank() } ?: embedReferer
-                val candidateCreds = credentialsForUrl(embedUrl) ?: creds
+                val candidateCreds = credentialsForUrl(embedUrl, allowWebViewCookies = false) ?: creds
                 val staticEmbed = siteScraper.extractFromEmbedUrl(
                     embedUrl = embedUrl,
                     referer = candidateReferer,
@@ -3522,13 +3590,14 @@ class MediaRepository(
                             referer = staticEmbed.referer ?: candidateReferer,
                             origin = staticEmbed.headers["Origin"],
                             userAgent = staticEmbed.userAgent ?: candidateCreds?.userAgent,
-                            cookie = credentialsForUrl(staticEmbed.streamUrl)?.cookie,
+                            cookie = credentialsForUrl(staticEmbed.streamUrl, allowWebViewCookies = false)?.cookie,
                             extraHeaders = staticEmbed.headers,
                             subtitles = (staticEmbed.subtitles + extracted.subtitles).distinctBy { it.url },
                             sourceOptions = extracted.sourceOptions,
                             activeSourceId = matchedOptionId,
                             audioTrackHints = staticEmbed.audioTrackHints.ifEmpty { extracted.audioTrackHints },
-                            sourcePageUrl = episodeUrl
+                            sourcePageUrl = episodeUrl,
+                            allowWebViewCookies = false
                         )
                     )
                 }
@@ -3593,7 +3662,8 @@ class MediaRepository(
         }
 
         val referer = option.referer ?: option.embedUrl
-        val creds = credentialsForUrl(referer) ?: credentialsForUrl(option.embedUrl)
+        val creds = credentialsForUrl(referer, allowWebViewCookies = false)
+            ?: credentialsForUrl(option.embedUrl, allowWebViewCookies = false)
         val staticRes = siteScraper.extractFromEmbedUrl(
             embedUrl = option.embedUrl,
             referer = referer,
@@ -3608,13 +3678,14 @@ class MediaRepository(
                     referer = extracted.referer ?: referer,
                     origin = extracted.headers["Origin"],
                     userAgent = extracted.userAgent ?: creds?.userAgent,
-                    cookie = credentialsForUrl(extracted.streamUrl)?.cookie,
+                    cookie = credentialsForUrl(extracted.streamUrl, allowWebViewCookies = false)?.cookie,
                     extraHeaders = extracted.headers,
                     subtitles = extracted.subtitles,
                     sourceOptions = allOptions,
                     activeSourceId = option.id,
                     audioTrackHints = extracted.audioTrackHints,
-                    sourcePageUrl = option.embedUrl
+                    sourcePageUrl = option.embedUrl,
+                    allowWebViewCookies = false
                 )
             )
         }
@@ -3627,12 +3698,14 @@ class MediaRepository(
      */
     suspend fun probeStreamMaxResolution(
         mediaItem: MediaItem,
-        timeoutSeconds: Long = 4L
+        timeoutSeconds: Long = 2L,
+        timeoutMs: Long = timeoutSeconds * 1_000L
     ): Pair<Int, Int> {
         val probe = probeStreamQualityAndDuration(
             mediaItem = mediaItem,
             fetchVariantDuration = false,
-            timeoutSeconds = timeoutSeconds
+            timeoutSeconds = timeoutSeconds,
+            timeoutMs = timeoutMs
         )
         return probe.width to probe.height
     }
@@ -3644,14 +3717,16 @@ class MediaRepository(
     suspend fun probeStreamQualityAndDuration(
         mediaItem: MediaItem,
         fetchVariantDuration: Boolean = true,
-        timeoutSeconds: Long = 4L
+        timeoutSeconds: Long = 4L,
+        timeoutMs: Long = timeoutSeconds * 1_000L
     ): SiteProviderScraper.HlsStreamProbe = withContext(Dispatchers.IO) {
         val normalized = StreamPlaybackUtils.normalizeHeadersForMediaItem(mediaItem)
         val manifestProbe = siteScraper.inspectHlsQualityAndDuration(
             streamUrl = mediaItem.streamUrl,
             headers = normalized.requestHeaders,
             fetchVariantDuration = fetchVariantDuration,
-            timeoutSeconds = timeoutSeconds
+            timeoutSeconds = timeoutSeconds,
+            timeoutMs = timeoutMs
         )
         if (manifestProbe.height > 0 || manifestProbe.width > 0) {
             return@withContext manifestProbe
@@ -3673,9 +3748,10 @@ class MediaRepository(
         sourceOptions: List<StreamSourceOption> = emptyList(),
         activeSourceId: String? = null,
         audioTrackHints: List<String> = emptyList(),
-        sourcePageUrl: String? = null
+        sourcePageUrl: String? = null,
+        allowWebViewCookies: Boolean = true
     ): MediaItem {
-        val streamCreds = credentialsForUrl(streamUrl)
+        val streamCreds = credentialsForUrl(streamUrl, allowWebViewCookies = allowWebViewCookies)
         val mergedCookie = StreamPlaybackUtils.mergeCookieHeaders(cookie, streamCreds?.cookie)
         val normalized = StreamPlaybackUtils.normalizeHeaders(
             referer = referer,

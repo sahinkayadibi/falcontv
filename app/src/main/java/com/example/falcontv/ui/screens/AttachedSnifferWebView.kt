@@ -158,10 +158,15 @@ fun AttachedSnifferWebView(
                 }
             },
             onRelease = { view ->
+                lowResTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+                fallbackTimerRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
                 val webView = view as? WebView ?: return@AndroidView
                 try {
+                    webView.onPause()
                     webView.stopLoading()
+                    webView.webViewClient = WebViewClient()
                     webView.loadUrl("about:blank")
+                    (webView.parent as? ViewGroup)?.removeView(webView)
                     webView.removeAllViews()
                     webView.destroy()
                 } catch (_: Throwable) {

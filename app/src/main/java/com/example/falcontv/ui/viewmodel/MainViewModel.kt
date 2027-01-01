@@ -884,7 +884,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppStopped() {
+        cancelDetailSourcePreScan(clearState = false)
+        cancelPreExtraction()
         syncManager.onBackground()
+    }
+
+    fun cancelDetailSourcePreScan(clearState: Boolean = false) {
+        if (clearState) {
+            sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
+        } else {
+            sourceScanCoordinator.cancelDetailPreScan()
+            val current = _detailSourceScanState.value
+            if (current.isScanning) {
+                _detailSourceScanState.value = current.copy(isScanning = false)
+            }
+        }
     }
 
     private fun reloadSyncedUserData() {
@@ -5456,8 +5470,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         activeDetailJob?.cancel()
+        cancelPreExtraction()
         if (currentContentDetailUrl != contentItem.detailUrl) {
-            sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
+            cancelDetailSourcePreScan(clearState = true)
+        } else {
+            cancelDetailSourcePreScan(clearState = false)
         }
         val previewBackdropUrl = contentItem.backdropUrl
             ?.trim()
@@ -6052,10 +6069,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _detailLoadingPreview.value = null
         currentSelectedContentItem = null
         _isLoadingDetail.value = false
-        if (_playingMedia.value == null) {
-            cancelPreExtraction()
-            sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
-        }
+        cancelPreExtraction()
+        cancelDetailSourcePreScan(clearState = true)
         cancelExtraction()
     }
 
@@ -6154,7 +6169,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             targetEpisode = targetEpisode,
             providers = enabledProviders,
             preferredAudioLanguage = preferredAudio,
-            m3u8ProbeTimeoutMs = 3_000L,
+            initialDelayMs = PlaybackSourceScanCoordinator.DEFAULT_DETAIL_PRE_SCAN_INITIAL_DELAY_MS,
+            perSiteTimeoutMs = PlaybackSourceScanCoordinator.DEFAULT_DETAIL_PRE_SCAN_SITE_TIMEOUT_MS,
+            m3u8ProbeTimeoutMs = PlaybackSourceScanCoordinator.DEFAULT_DETAIL_PRE_SCAN_M3U8_TIMEOUT_MS,
+            totalTimeoutMs = PlaybackSourceScanCoordinator.DEFAULT_DETAIL_PRE_SCAN_TOTAL_TIMEOUT_MS,
+            stateEmitMinIntervalMs = PlaybackSourceScanCoordinator.DEFAULT_DETAIL_STATE_EMIT_INTERVAL_MS,
             findMatch = { provider ->
                 val providerResolvedUrl = repository.resolveProviderUrl(provider)
                 val providerHost = StreamPlaybackUtils.extractHost(providerResolvedUrl)
@@ -6169,48 +6188,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     (provider.name.contains("hdfilmcehennemi", ignoreCase = true) ||
                         providerResolvedUrl.contains("hdfilmcehennemi", ignoreCase = true))
                 ) {
-                    val (hdUrl, _) = withTimeoutOrNull(10_000L) {
-                        getOrStartHdFilmMatch(tmdbMatchKey, searchTitle, originalTitle, year, isSeries)
-                    } ?: (null to null)
+                    val (hdUrl, _) = getOrStartHdFilmMatch(
+                        cacheKey = tmdbMatchKey,
+                        title = searchTitle,
+                        originalTitle = originalTitle,
+                        year = year,
+                        expectSeries = isSeries,
+                        allowWebViewSniffing = false
+                    )
                     if (hdUrl.isNullOrBlank()) {
                         null
                     } else if (!isSeries) {
                         ProviderPlaybackOption(provider.name, hdUrl)
                     } else {
-                        val (epUrl, _) = withTimeoutOrNull(10_000L) {
-                            resolveTvEpisodeFromSeries(hdUrl, episodeCode)
-                        } ?: (null to null)
+                        val (epUrl, _) = resolveTvEpisodeFromSeries(
+                            seriesUrl = hdUrl,
+                            episodeCode = episodeCode,
+                            allowWebViewSniffing = false
+                        )
                         epUrl?.takeIf { it.isNotBlank() }?.let { ProviderPlaybackOption(provider.name, it) }
                     }
                 } else if (isSeries && tmdbMatchKey.isNotBlank() &&
                     !provider.isCustom &&
                     provider.name.equals("Dizibox", ignoreCase = true)
                 ) {
-                    val (dbxUrl, _) = withTimeoutOrNull(10_000L) {
-                        getOrStartDiziboxMatch(tmdbMatchKey, searchTitle, originalTitle, year)
-                    } ?: (null to null)
+                    val (dbxUrl, _) = getOrStartDiziboxMatch(
+                        cacheKey = tmdbMatchKey,
+                        title = searchTitle,
+                        originalTitle = originalTitle,
+                        year = year,
+                        allowWebViewSniffing = false
+                    )
                     if (dbxUrl.isNullOrBlank()) {
                         null
                     } else {
-                        val (epUrl, _) = withTimeoutOrNull(10_000L) {
-                            resolveTvEpisodeFromSeries(dbxUrl, episodeCode)
-                        } ?: (null to null)
+                        val (epUrl, _) = resolveTvEpisodeFromSeries(
+                            seriesUrl = dbxUrl,
+                            episodeCode = episodeCode,
+                            allowWebViewSniffing = false
+                        )
                         epUrl?.takeIf { it.isNotBlank() }?.let { ProviderPlaybackOption(provider.name, it) }
                     }
                 } else {
                     val providerQueries = if (repository.isInatBoxProvider(provider)) queries else queries.take(2)
-                    val providerTimeoutMs = if (provider.isCustom) 14_000L else 10_000L
-                    val (matchedOpt, _) = withTimeoutOrNull(providerTimeoutMs) {
-                        findMatchForProvider(
-                            provider = provider,
-                            queries = providerQueries,
-                            searchTitle = searchTitle,
-                            originalTitle = originalTitle,
-                            year = year,
-                            isTv = isSeries,
-                            episodeCode = episodeCode
-                        )
-                    } ?: (null to null)
+                    val (matchedOpt, _) = findMatchForProvider(
+                        provider = provider,
+                        queries = providerQueries,
+                        searchTitle = searchTitle,
+                        originalTitle = originalTitle,
+                        year = year,
+                        isTv = isSeries,
+                        episodeCode = episodeCode,
+                        allowWebViewSniffing = false
+                    )
                     matchedOpt
                 }
             },
@@ -6222,17 +6252,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (cachedMedia != null) {
                     Result.success(cachedMedia)
                 } else {
-                    val extracted = withTimeoutOrNull(14_000L) {
-                        repository.extractEpisodeStream(pageUrl)
-                    } ?: Result.failure(Exception("Pre-scan extraction timeout"))
+                    val extracted = repository.extractEpisodeStream(
+                        episodeUrl = pageUrl,
+                        allowWebViewSniffing = false
+                    )
                     extracted.onSuccess { media ->
-                        preExtractedStreamCache[pageUrl] = System.currentTimeMillis() to media
+                        putPreExtractedStreamCache(pageUrl, media)
                     }
                     extracted
                 }
             },
             probeM3u8ResolutionHeight = { media ->
-                val (w, h) = repository.probeStreamMaxResolution(media, timeoutSeconds = 3L)
+                val (w, h) = repository.probeStreamMaxResolution(
+                    mediaItem = media,
+                    timeoutSeconds = 2L,
+                    timeoutMs = PlaybackSourceScanCoordinator.DEFAULT_DETAIL_PRE_SCAN_M3U8_TIMEOUT_MS
+                )
                 PlaybackSourceScanCoordinator.normalizeResolutionHeight(w, h)
             },
             onStateUpdated = { newState ->
@@ -6282,6 +6317,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         activePlayJob?.cancel()
         activePlayJob = null
+        cancelDetailSourcePreScan(clearState = false)
+        cancelPreExtraction()
         returnDetailOnPlayerDismiss = null
         continueWatchingDetailPreloadJob?.cancel()
         continueWatchingDetailPreloadJob = null
@@ -6366,6 +6403,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playingMedia.value = selectionResult.mediaItem
     }
 
+    private fun putPreExtractedStreamCache(pageUrl: String, media: MediaItem) {
+        val now = System.currentTimeMillis()
+        if (preExtractedStreamCache.size >= 30 && !preExtractedStreamCache.containsKey(pageUrl)) {
+            val expired = preExtractedStreamCache.entries
+                .filter { (now - it.value.first) >= PRE_EXTRACT_CACHE_TTL_MS }
+                .map { it.key }
+            expired.forEach { preExtractedStreamCache.remove(it) }
+            if (preExtractedStreamCache.size >= 30) {
+                val oldestKey = preExtractedStreamCache.entries.minByOrNull { it.value.first }?.key
+                if (oldestKey != null) preExtractedStreamCache.remove(oldestKey)
+            }
+        }
+        preExtractedStreamCache[pageUrl] = now to media
+    }
+
     private fun startPreExtraction(pageUrl: String) {
         if (!pageUrl.startsWith("http")) return
         val cached = preExtractedStreamCache[pageUrl]
@@ -6377,11 +6429,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         cancelPreExtraction()
         activePreExtractUrl = pageUrl
-        activePreExtractDeferred = viewModelScope.async {
-            val result = repository.extractEpisodeStream(pageUrl)
+        activePreExtractDeferred = viewModelScope.async(Dispatchers.IO) {
+            val result = repository.extractEpisodeStream(pageUrl, allowWebViewSniffing = false)
             result.onSuccess { media ->
                 PlayerNetworkPool.prewarmUrl(media.streamUrl)
-                preExtractedStreamCache[pageUrl] = System.currentTimeMillis() to media
+                putPreExtractedStreamCache(pageUrl, media)
             }
             result
         }
@@ -6396,17 +6448,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startPreFetchSeriesDetail(seriesUrl: String) {
         if (!seriesUrl.startsWith("http")) return
         if (tmdbHdFilmSeriesDetailCache.containsKey(seriesUrl)) return
-        viewModelScope.launch {
-            getOrFetchSeriesDetail(seriesUrl)
+        viewModelScope.launch(Dispatchers.IO) {
+            getOrFetchSeriesDetail(seriesUrl, allowWebViewSniffing = false)
         }
     }
 
-    private suspend fun getOrFetchSeriesDetail(seriesUrl: String): Result<ContentDetail> {
+    private suspend fun getOrFetchSeriesDetail(
+        seriesUrl: String,
+        allowWebViewSniffing: Boolean = true
+    ): Result<ContentDetail> {
         tmdbHdFilmSeriesDetailCache[seriesUrl]?.let { return Result.success(it) }
-        val deferred = inFlightSeriesDetails.computeIfAbsent(seriesUrl) {
-            viewModelScope.async {
-                val res = repository.fetchContentDetail(seriesUrl)
+        val inFlightKey = "$seriesUrl|$allowWebViewSniffing"
+        val deferred = inFlightSeriesDetails.computeIfAbsent(inFlightKey) {
+            viewModelScope.async(Dispatchers.IO) {
+                val res = repository.fetchContentDetail(seriesUrl, allowWebViewSniffing = allowWebViewSniffing)
                 res.onSuccess { detail ->
+                    if (tmdbHdFilmSeriesDetailCache.size >= 40 && !tmdbHdFilmSeriesDetailCache.containsKey(seriesUrl)) {
+                        val firstKey = tmdbHdFilmSeriesDetailCache.keys.firstOrNull()
+                        if (firstKey != null) tmdbHdFilmSeriesDetailCache.remove(firstKey)
+                    }
                     tmdbHdFilmSeriesDetailCache[seriesUrl] = detail
                 }
                 res
@@ -6417,7 +6477,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } finally {
-            inFlightSeriesDetails.remove(seriesUrl, deferred)
+            inFlightSeriesDetails.remove(inFlightKey, deferred)
         }
     }
 
@@ -6426,12 +6486,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         title: String,
         originalTitle: String,
         year: String,
-        expectSeries: Boolean
+        expectSeries: Boolean,
+        allowWebViewSniffing: Boolean = true
     ): Pair<String?, String?> {
         tmdbHdFilmMatchCache[cacheKey]?.let { return it to null }
-        val deferred = inFlightHdFilmMatches.computeIfAbsent(cacheKey) {
-            viewModelScope.async {
-                val match = findHdFilmCehennemiMatch(title, originalTitle, year, expectSeries)
+        val inFlightKey = "$cacheKey|$allowWebViewSniffing"
+        val deferred = inFlightHdFilmMatches.computeIfAbsent(inFlightKey) {
+            viewModelScope.async(Dispatchers.IO) {
+                val match = findHdFilmCehennemiMatch(
+                    title = title,
+                    originalTitle = originalTitle,
+                    year = year,
+                    expectSeries = expectSeries,
+                    allowWebViewSniffing = allowWebViewSniffing
+                )
                 if (!match.first.isNullOrBlank()) {
                     tmdbHdFilmMatchCache[cacheKey] = match.first!!
                 }
@@ -6443,7 +6511,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } finally {
-            inFlightHdFilmMatches.remove(cacheKey, deferred)
+            inFlightHdFilmMatches.remove(inFlightKey, deferred)
         }
     }
 
@@ -6451,7 +6519,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         title: String,
         originalTitle: String,
         year: String,
-        expectSeries: Boolean
+        expectSeries: Boolean,
+        allowWebViewSniffing: Boolean = true
     ): Pair<String?, String?> {
         val hdFilmProvider = repository.getHdFilmCehennemiProvider()
         if (!hdFilmProvider.isEnabled) return null to null
@@ -6463,7 +6532,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val initialBatch = queries.take(2)
         val initialResults = coroutineScope {
-            initialBatch.map { q -> async { repository.searchProvider(hdFilmProvider, q) } }.awaitAll()
+            initialBatch.map { q ->
+                async(Dispatchers.IO) {
+                    repository.searchProvider(hdFilmProvider, q, allowWebViewSniffing = allowWebViewSniffing)
+                }
+            }.awaitAll()
         }
         for (searchRes in initialResults) {
             val cf = searchRes.exceptionOrNull()?.message
@@ -6483,7 +6556,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )?.let { return it.detailUrl to null }
 
         for (query in queries.drop(initialBatch.size)) {
-            val searchRes = repository.searchProvider(hdFilmProvider, query)
+            val searchRes = repository.searchProvider(hdFilmProvider, query, allowWebViewSniffing = allowWebViewSniffing)
             val cf = searchRes.exceptionOrNull()?.message
                 ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
                 ?.substringAfter("CLOUDFLARE_REQUIRED:")
@@ -6511,12 +6584,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cacheKey: String,
         title: String,
         originalTitle: String,
-        year: String
+        year: String,
+        allowWebViewSniffing: Boolean = true
     ): Pair<String?, String?> {
         tmdbDiziboxMatchCache[cacheKey]?.let { return it to null }
-        val deferred = inFlightDiziboxMatches.computeIfAbsent(cacheKey) {
-            viewModelScope.async {
-                val match = findDiziboxMatch(title, originalTitle, year)
+        val inFlightKey = "$cacheKey|$allowWebViewSniffing"
+        val deferred = inFlightDiziboxMatches.computeIfAbsent(inFlightKey) {
+            viewModelScope.async(Dispatchers.IO) {
+                val match = findDiziboxMatch(
+                    title = title,
+                    originalTitle = originalTitle,
+                    year = year,
+                    allowWebViewSniffing = allowWebViewSniffing
+                )
                 if (!match.first.isNullOrBlank()) {
                     tmdbDiziboxMatchCache[cacheKey] = match.first!!
                 }
@@ -6528,14 +6608,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } finally {
-            inFlightDiziboxMatches.remove(cacheKey, deferred)
+            inFlightDiziboxMatches.remove(inFlightKey, deferred)
         }
     }
 
     private suspend fun findDiziboxMatch(
         title: String,
         originalTitle: String,
-        year: String
+        year: String,
+        allowWebViewSniffing: Boolean = true
     ): Pair<String?, String?> {
         val diziboxProvider = repository.getDiziboxProvider()
         if (!diziboxProvider.isEnabled) return null to null
@@ -6547,7 +6628,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val initialBatch = queries.take(2)
         val initialResults = coroutineScope {
-            initialBatch.map { q -> async { repository.searchProvider(diziboxProvider, q) } }.awaitAll()
+            initialBatch.map { q ->
+                async(Dispatchers.IO) {
+                    repository.searchProvider(diziboxProvider, q, allowWebViewSniffing = allowWebViewSniffing)
+                }
+            }.awaitAll()
         }
         for (searchRes in initialResults) {
             val cf = searchRes.exceptionOrNull()?.message
@@ -6567,7 +6652,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )?.let { return it.detailUrl to null }
 
         for (query in queries.drop(initialBatch.size)) {
-            val searchRes = repository.searchProvider(diziboxProvider, query)
+            val searchRes = repository.searchProvider(diziboxProvider, query, allowWebViewSniffing = allowWebViewSniffing)
             val cf = searchRes.exceptionOrNull()?.message
                 ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
                 ?.substringAfter("CLOUDFLARE_REQUIRED:")
@@ -6594,9 +6679,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun resolveTvEpisodeFromSeries(
         seriesUrl: String,
         episodeCode: String,
-        isCustomProvider: Boolean = false
+        isCustomProvider: Boolean = false,
+        allowWebViewSniffing: Boolean = true
     ): Pair<String?, String?> {
-        val detailRes = getOrFetchSeriesDetail(seriesUrl)
+        val detailRes = getOrFetchSeriesDetail(seriesUrl, allowWebViewSniffing = allowWebViewSniffing)
         val detailCf = detailRes.exceptionOrNull()?.message
             ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
             ?.substringAfter("CLOUDFLARE_REQUIRED:")
@@ -6629,7 +6715,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (isCustomProvider && targetSeason != null && targetEpisode != null) {
-            val probedUrl = repository.probeCustomSiteEpisodeUrl(seriesUrl, targetSeason, targetEpisode)
+            val probedUrl = repository.probeCustomSiteEpisodeUrl(
+                seriesUrl = seriesUrl,
+                season = targetSeason,
+                episode = targetEpisode,
+                allowWebViewSniffing = allowWebViewSniffing
+            )
             if (!probedUrl.isNullOrBlank()) {
                 return probedUrl to null
             }
@@ -7036,14 +7127,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         originalTitle: String,
         year: String,
         isTv: Boolean,
-        episodeCode: String
+        episodeCode: String,
+        allowWebViewSniffing: Boolean = true
     ): Pair<ProviderPlaybackOption?, String?> {
         val collected = mutableListOf<ContentItem>()
         var cfUrl: String? = null
         var matched: ContentItem? = null
 
         for (q in queries.ifEmpty { listOf(searchTitle) }) {
-            val searchRes = repository.searchProvider(provider, q)
+            val searchRes = repository.searchProvider(provider, q, allowWebViewSniffing = allowWebViewSniffing)
             if (cfUrl == null) {
                 cfUrl = searchRes.exceptionOrNull()?.message
                     ?.takeIf { it.startsWith("CLOUDFLARE_REQUIRED:") }
@@ -7065,7 +7157,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 title = searchTitle,
                 originalTitle = originalTitle,
                 year = year,
-                expectSeries = isTv
+                expectSeries = isTv,
+                allowWebViewSniffing = allowWebViewSniffing
             )
             if (directMatched != null) {
                 matched = directMatched
@@ -7080,7 +7173,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val (epUrl, epCf) = resolveTvEpisodeFromSeries(
             seriesUrl = best.detailUrl,
             episodeCode = episodeCode,
-            isCustomProvider = provider.isCustom
+            isCustomProvider = provider.isCustom,
+            allowWebViewSniffing = allowWebViewSniffing
         )
         return if (!epUrl.isNullOrBlank()) {
             ProviderPlaybackOption(provider.name, epUrl) to null
@@ -7306,28 +7400,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "playEpisode started for: $title, url: ${episode.url}, resumeMs=$pendingResumePositionMs"
             )
 
-            // Instant playback from Detail pre-scan RAM cache / active background scan
+            // Instant playback from already-discovered Detail pre-scan cache, and immediately cancel pre-scan Job
             val scanCacheKey = PlaybackSourceScanCoordinator.buildDetailScanCacheKey(contentKey, episodeKey)
             activePlayerScanCacheKey = scanCacheKey
             activePlayerExpectedTitle = title
 
             val liveScanState = _detailSourceScanState.value.takeIf { it.cacheKey == scanCacheKey }
-            var preScannedSources = liveScanState?.sources?.takeIf { it.isNotEmpty() }
+            val preScannedSources = liveScanState?.sources?.takeIf { it.isNotEmpty() }
                 ?: sourceScanCoordinator.getCachedDetailScan(scanCacheKey)?.sources.orEmpty()
 
-            if (preScannedSources.isEmpty() &&
-                sourceScanCoordinator.isDetailScanRunning &&
-                sourceScanCoordinator.activeDetailCacheKey == scanCacheKey
-            ) {
-                val awaitedState = withTimeoutOrNull(10_000L) {
-                    _detailSourceScanState.first { st ->
-                        st.cacheKey != scanCacheKey || st.sources.isNotEmpty() || !st.isScanning
-                    }
-                }
-                if (awaitedState != null && awaitedState.cacheKey == scanCacheKey) {
-                    preScannedSources = awaitedState.sources
-                }
-            }
+            // Cancel detail pre-scan immediately on Play without blocking/waiting
+            cancelDetailSourcePreScan(clearState = false)
 
             if (preScannedSources.isNotEmpty()) {
                 val preservedId = _playingMedia.value?.takeIf { it.streamUrl.isBlank() }?.id
@@ -9165,6 +9248,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        cancelDetailSourcePreScan(clearState = true)
+        cancelPreExtraction()
         syncManager.stop()
     }
 }

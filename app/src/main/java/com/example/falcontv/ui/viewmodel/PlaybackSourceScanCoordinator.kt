@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
@@ -239,12 +240,27 @@ fun formatTargetEpisodeLabel(episode: Episode?, isSeries: Boolean): String {
 
 internal class PlaybackSourceScanCoordinator(
     private val maxConcurrency: Int = 4,
+    private val detailScanConcurrency: Int = 2,
     private val detailCacheTtlMs: Long = DETAIL_SCAN_CACHE_TTL_MS
 ) {
     private data class DetailScanCacheEntry(
         val updatedAtMs: Long,
         val state: DetailSourceScanState
     )
+
+    private fun putDetailScanCache(key: String, nowMs: Long, state: DetailSourceScanState) {
+        if (detailScanCache.size >= MAX_DETAIL_SCAN_CACHE_ENTRIES && !detailScanCache.containsKey(key)) {
+            val expiredKeys = detailScanCache.entries
+                .filter { (nowMs - it.value.updatedAtMs) >= detailCacheTtlMs }
+                .map { it.key }
+            expiredKeys.forEach { detailScanCache.remove(it) }
+            if (detailScanCache.size >= MAX_DETAIL_SCAN_CACHE_ENTRIES) {
+                val oldestKey = detailScanCache.entries.minByOrNull { it.value.updatedAtMs }?.key
+                if (oldestKey != null) detailScanCache.remove(oldestKey)
+            }
+        }
+        detailScanCache[key] = DetailScanCacheEntry(nowMs, state)
+    }
 
     private val sessionIdCounter = AtomicInteger(0)
     private var producerJob: Job? = null
@@ -326,7 +342,11 @@ internal class PlaybackSourceScanCoordinator(
         targetEpisode: Episode?,
         providers: List<SiteProvider>,
         preferredAudioLanguage: AudioLanguagePreference = AudioLanguagePreference.TURKISH,
-        m3u8ProbeTimeoutMs: Long = 3_000L,
+        initialDelayMs: Long = DEFAULT_DETAIL_PRE_SCAN_INITIAL_DELAY_MS,
+        perSiteTimeoutMs: Long = DEFAULT_DETAIL_PRE_SCAN_SITE_TIMEOUT_MS,
+        m3u8ProbeTimeoutMs: Long = DEFAULT_DETAIL_PRE_SCAN_M3U8_TIMEOUT_MS,
+        totalTimeoutMs: Long = DEFAULT_DETAIL_PRE_SCAN_TOTAL_TIMEOUT_MS,
+        stateEmitMinIntervalMs: Long = DEFAULT_DETAIL_STATE_EMIT_INTERVAL_MS,
         nowProvider: () -> Long = { System.currentTimeMillis() },
         findMatch: suspend (SiteProvider) -> ProviderPlaybackOption?,
         extractStream: suspend (SiteProvider, ProviderPlaybackOption) -> Result<MediaItem>,
@@ -351,7 +371,7 @@ internal class PlaybackSourceScanCoordinator(
                 sources = emptyList(),
                 bestVerifiedQualityLabel = NO_SOURCE_LABEL
             )
-            detailScanCache[cacheKey] = DetailScanCacheEntry(nowProvider(), emptyFinal)
+            putDetailScanCache(cacheKey, nowProvider(), emptyFinal)
             onStateUpdated(emptyFinal)
             return scope.launch(dispatcher) {}
         }
@@ -367,13 +387,15 @@ internal class PlaybackSourceScanCoordinator(
             sources = emptyList(),
             bestVerifiedQualityLabel = ""
         )
-        detailScanCache[cacheKey] = DetailScanCacheEntry(nowProvider(), initialState)
+        val initialNowMs = nowProvider()
+        putDetailScanCache(cacheKey, initialNowMs, initialState)
         onStateUpdated(initialState)
 
         val stateLock = Any()
         val sourcesByNormalizedUrl = LinkedHashMap<String, VerifiedDetailSource>()
         var scannedCount = 0
-        val semaphore = Semaphore(maxConcurrency)
+        var lastEmitAtMs = initialNowMs
+        val semaphore = Semaphore(detailScanConcurrency.coerceAtLeast(1))
 
         fun buildSnapshotLocked(isScanning: Boolean): DetailSourceScanState {
             val sortedSources = sortDetailSources(
@@ -402,33 +424,44 @@ internal class PlaybackSourceScanCoordinator(
 
         val job = scope.launch(dispatcher) {
             try {
-                supervisorScope {
-                    for (provider in enabledProviders) {
-                        launch {
-                            semaphore.withPermit {
-                                if (detailScanSessionCounter.get() != scanSessionId) return@withPermit
-                                var discoveredSource: VerifiedDetailSource? = null
-                                try {
-                                    val matchedOption = try {
-                                        findMatch(provider)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        null
-                                    }
-                                    if (matchedOption != null && detailScanSessionCounter.get() == scanSessionId) {
-                                        val extractResult = try {
-                                            extractStream(provider, matchedOption)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            Result.failure(Exception("Extract failed"))
-                                        }
-                                        val media = extractResult.getOrNull()
-                                        if (media != null &&
-                                            media.streamUrl.isNotBlank() &&
-                                            detailScanSessionCounter.get() == scanSessionId
-                                        ) {
+                if (initialDelayMs > 0L) {
+                    delay(initialDelayMs)
+                }
+                if (detailScanSessionCounter.get() != scanSessionId) return@launch
+
+                val completedWithinTotalLimit = withTimeoutOrNull(totalTimeoutMs.coerceAtLeast(1_000L)) {
+                    supervisorScope {
+                        for (provider in enabledProviders) {
+                            launch {
+                                semaphore.withPermit {
+                                    if (detailScanSessionCounter.get() != scanSessionId) return@withPermit
+                                    var discoveredSource: VerifiedDetailSource? = null
+                                    try {
+                                        discoveredSource = withTimeoutOrNull(perSiteTimeoutMs.coerceAtLeast(1_000L)) {
+                                            val matchedOption = try {
+                                                findMatch(provider)
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                                null
+                                            }
+                                            if (matchedOption == null || detailScanSessionCounter.get() != scanSessionId) {
+                                                return@withTimeoutOrNull null
+                                            }
+                                            val extractResult = try {
+                                                extractStream(provider, matchedOption)
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                                Result.failure(Exception("Extract failed"))
+                                            }
+                                            val media = extractResult.getOrNull()
+                                            if (media == null ||
+                                                media.streamUrl.isBlank() ||
+                                                detailScanSessionCounter.get() != scanSessionId
+                                            ) {
+                                                return@withTimeoutOrNull null
+                                            }
                                             val activeOpt = media.sourceOptions.firstOrNull { it.id == media.activeSourceId }
                                                 ?: media.sourceOptions.firstOrNull()
                                             val hintText = buildString {
@@ -439,7 +472,7 @@ internal class PlaybackSourceScanCoordinator(
                                             var verifiedHeight = heightFromLabelOrUrl(hintText, media.streamUrl)
                                             if (verifiedHeight <= 0 && isHlsStreamUrl(media.streamUrl)) {
                                                 verifiedHeight = try {
-                                                    withTimeoutOrNull(m3u8ProbeTimeoutMs) {
+                                                    withTimeoutOrNull(m3u8ProbeTimeoutMs.coerceIn(500L, 2_000L)) {
                                                         probeM3u8ResolutionHeight(media)
                                                     } ?: 0
                                                 } catch (e: CancellationException) {
@@ -486,7 +519,7 @@ internal class PlaybackSourceScanCoordinator(
                                                 sourcePageUrl = matchedOption.pageUrl,
                                                 isFromCache = true
                                             )
-                                            discoveredSource = VerifiedDetailSource(
+                                            VerifiedDetailSource(
                                                 id = sourceId,
                                                 providerName = provider.name,
                                                 streamUrl = media.streamUrl,
@@ -499,37 +532,52 @@ internal class PlaybackSourceScanCoordinator(
                                                 sourceOption = sourceOption
                                             )
                                         }
-                                    }
-                                } finally {
-                                    if (detailScanSessionCounter.get() == scanSessionId) {
-                                        var addedOrUpgraded: VerifiedDetailSource? = null
-                                        val snapshot = synchronized(stateLock) {
-                                            scannedCount += 1
-                                            discoveredSource?.let { src ->
-                                                val normUrl = src.streamUrl.trim().lowercase(Locale.ROOT)
-                                                val existing = sourcesByNormalizedUrl[normUrl]
-                                                if (existing == null || src.verifiedHeight > existing.verifiedHeight) {
-                                                    sourcesByNormalizedUrl[normUrl] = src
-                                                    addedOrUpgraded = src
+                                    } finally {
+                                        if (detailScanSessionCounter.get() == scanSessionId) {
+                                            val nowMs = nowProvider()
+                                            var addedOrUpgraded: VerifiedDetailSource? = null
+                                            var shouldEmit = false
+                                            val snapshot = synchronized(stateLock) {
+                                                scannedCount += 1
+                                                discoveredSource?.let { src ->
+                                                    val normUrl = src.streamUrl.trim().lowercase(Locale.ROOT)
+                                                    val existing = sourcesByNormalizedUrl[normUrl]
+                                                    if (existing == null || src.verifiedHeight > existing.verifiedHeight) {
+                                                        sourcesByNormalizedUrl[normUrl] = src
+                                                        addedOrUpgraded = src
+                                                    }
+                                                }
+                                                val elapsed = nowMs - lastEmitAtMs
+                                                if (addedOrUpgraded != null || stateEmitMinIntervalMs <= 0L || elapsed >= stateEmitMinIntervalMs) {
+                                                    lastEmitAtMs = nowMs
+                                                    shouldEmit = true
+                                                    buildSnapshotLocked(isScanning = true)
+                                                } else {
+                                                    null
                                                 }
                                             }
-                                            buildSnapshotLocked(isScanning = true)
+                                            if (shouldEmit && snapshot != null) {
+                                                putDetailScanCache(cacheKey, nowMs, snapshot)
+                                                onStateUpdated(snapshot)
+                                            }
+                                            addedOrUpgraded?.let { onSourceFound(it) }
                                         }
-                                        detailScanCache[cacheKey] = DetailScanCacheEntry(nowProvider(), snapshot)
-                                        onStateUpdated(snapshot)
-                                        addedOrUpgraded?.let { onSourceFound(it) }
                                     }
                                 }
                             }
                         }
                     }
+                    true
                 }
                 if (detailScanSessionCounter.get() == scanSessionId) {
+                    val nowMs = nowProvider()
                     val finalSnapshot = synchronized(stateLock) {
-                        scannedCount = enabledProviders.size
+                        if (completedWithinTotalLimit == true) {
+                            scannedCount = enabledProviders.size
+                        }
                         buildSnapshotLocked(isScanning = false)
                     }
-                    detailScanCache[cacheKey] = DetailScanCacheEntry(nowProvider(), finalSnapshot)
+                    putDetailScanCache(cacheKey, nowMs, finalSnapshot)
                     onStateUpdated(finalSnapshot)
                 }
             } catch (e: CancellationException) {
@@ -708,6 +756,12 @@ internal class PlaybackSourceScanCoordinator(
 
     companion object {
         const val DETAIL_SCAN_CACHE_TTL_MS = 10 * 60 * 1000L
+        const val MAX_DETAIL_SCAN_CACHE_ENTRIES = 24
+        const val DEFAULT_DETAIL_PRE_SCAN_INITIAL_DELAY_MS = 800L
+        const val DEFAULT_DETAIL_PRE_SCAN_SITE_TIMEOUT_MS = 6_000L
+        const val DEFAULT_DETAIL_PRE_SCAN_M3U8_TIMEOUT_MS = 2_000L
+        const val DEFAULT_DETAIL_PRE_SCAN_TOTAL_TIMEOUT_MS = 15_000L
+        const val DEFAULT_DETAIL_STATE_EMIT_INTERVAL_MS = 280L
         const val NO_SOURCE_LABEL = "Kaynak Yok"
 
         fun buildDetailScanCacheKey(contentKey: String, episodeKey: String): String {

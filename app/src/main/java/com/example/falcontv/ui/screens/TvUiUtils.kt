@@ -68,7 +68,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
@@ -250,20 +249,24 @@ fun Modifier.tvFocusHighlight(
     includeChildFocus: Boolean = false
 ): Modifier = composed {
     val context = LocalContext.current
-    val inputModeManager = LocalInputModeManager.current
     val defaultIsTv = remember(context) { isTelevisionDevice(context) }
+    val inputModeManager = LocalInputModeManager.current
     val isFocusModeActive = enabled && when (isTv) {
         true -> true
         false -> false
         null -> defaultIsTv || inputModeManager.inputMode == InputMode.Keyboard
     }
 
-    var isFocused by remember { mutableStateOf(false) }
-    val isActiveHighlight = isFocused && isFocusModeActive
+    if (!isFocusModeActive) {
+        return@composed this
+    }
 
-    val pulseAlpha = if (isActiveHighlight) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    // Defer animation state reads to draw / graphicsLayer phases so focus highlight never triggers 60fps recomposition.
+    val pulseAlphaState = if (isFocused) {
         val infiniteTransition = rememberInfiniteTransition(label = "focusPulseTransition")
-        val animated by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = 0.55f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -272,29 +275,32 @@ fun Modifier.tvFocusHighlight(
             ),
             label = "focusAlpha"
         )
-        animated
     } else {
-        0f
+        null
     }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isActiveHighlight) scaleFactor else 1f,
+    val scaleState = animateFloatAsState(
+        targetValue = if (isFocused) scaleFactor else 1f,
         animationSpec = tween(durationMillis = 180),
         label = "tv_focus_scale"
     )
 
     this
         .onFocusChanged { focusState ->
-            isFocused = if (includeChildFocus) focusState.hasFocus else focusState.isFocused
+            val nextFocused = if (includeChildFocus) focusState.hasFocus else focusState.isFocused
+            if (isFocused != nextFocused) {
+                isFocused = nextFocused
+            }
         }
-        .zIndex(if (isActiveHighlight && elevateZIndexOnFocus) 1f else 0f)
+        .zIndex(if (isFocused && elevateZIndexOnFocus) 1f else 0f)
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
             clip = false
         }
         .then(
-            if (isActiveHighlight && focusedBackgroundColor != Color.Transparent) {
+            if (isFocused && focusedBackgroundColor != Color.Transparent) {
                 Modifier.background(focusedBackgroundColor, shape)
             } else {
                 Modifier
@@ -302,7 +308,8 @@ fun Modifier.tvFocusHighlight(
         )
         .drawWithContent {
             drawContent()
-            if (isActiveHighlight) {
+            val currentPulse = pulseAlphaState?.value ?: return@drawWithContent
+            if (isFocused) {
                 val strokePx = strokeWidth.toPx()
                 val gapPx = 1.5.dp.toPx()
                 val outsetPx = gapPx + strokePx / 2f
@@ -314,12 +321,12 @@ fun Modifier.tvFocusHighlight(
                 translate(left = -outsetPx, top = -outsetPx) {
                     drawOutline(
                         outline = outline,
-                        color = Color.White.copy(alpha = pulseAlpha * 0.28f),
+                        color = borderColor.copy(alpha = currentPulse * 0.28f),
                         style = Stroke(width = strokePx + 3.dp.toPx())
                     )
                     drawOutline(
                         outline = outline,
-                        color = Color.White.copy(alpha = pulseAlpha),
+                        color = borderColor.copy(alpha = currentPulse),
                         style = Stroke(width = strokePx)
                     )
                 }

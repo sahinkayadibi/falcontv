@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSoftKeyboardForcefully(this, currentFocus ?: window?.decorView)
+        viewModel.cancelDetailSourcePreScan(clearState = false)
         super.onStop()
     }
 
@@ -170,7 +171,6 @@ fun FalconTvApp(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedContentDetail by viewModel.selectedContentDetail.collectAsState()
     val selectedContentDetailUrl by viewModel.selectedContentDetailUrl.collectAsState()
-    val detailSourceScanState by viewModel.detailSourceScanState.collectAsState()
     val isLoadingDetail by viewModel.isLoadingDetail.collectAsState()
     val detailLoadingPreview by viewModel.detailLoadingPreview.collectAsState()
     val isExtractingStream by viewModel.isExtractingStream.collectAsState()
@@ -759,7 +759,7 @@ fun FalconTvApp(
                     watchProgressByEpisodeKey = watchProgressByEpisodeKey,
                     onDismiss = { viewModel.dismissContentDetail() },
                     detailUrl = selectedContentDetailUrl,
-                    sourceScanState = detailSourceScanState,
+                    sourceScanStateFlow = viewModel.detailSourceScanState,
                     onSelectPreScannedSource = { source -> viewModel.playSelectedDetailSource(source) },
                     onSelectSimilarContent = { contentItem -> viewModel.openContentDetail(contentItem) },
                     onLoadActorCredits = { actor -> viewModel.loadActorFilmography(actor) },

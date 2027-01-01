@@ -384,6 +384,7 @@ class MainViewModelVideoScannerTest {
             targetEpisode = Episode(title = "Inception", url = "tmdb://movie/100"),
             providers = listOf(site720, site1080, disabledSite),
             preferredAudioLanguage = AudioLanguagePreference.TURKISH,
+            initialDelayMs = 0L,
             findMatch = { provider ->
                 when (provider.name) {
                     "SiteA" -> {
@@ -500,6 +501,7 @@ class MainViewModelVideoScannerTest {
             targetEpisodeLabel = "",
             targetEpisode = null,
             providers = listOf(slowSite),
+            initialDelayMs = 0L,
             findMatch = {
                 delay(5_000L)
                 slowFinished = true
