@@ -2335,10 +2335,10 @@ fun HomeScreen(
                     }
                 }
 
-                // Stream / Detail Loading Overlay (Hafif GPU Falcon animasyonu)
-                if (isLoadingDetail || isExtractingStream) {
+                // Stream Extraction Loading Overlay (Hafif GPU Falcon animasyonu)
+                if (isExtractingStream) {
                     FalconLoadingOverlay(
-                        message = if (isLoadingDetail) "İçerik yükleniyor..." else "Video bağlantısı ayıklanıyor..."
+                        message = "Video bağlantısı ayıklanıyor..."
                     )
                 }
 

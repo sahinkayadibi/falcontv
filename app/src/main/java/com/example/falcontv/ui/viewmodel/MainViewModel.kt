@@ -123,6 +123,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -142,6 +143,13 @@ sealed interface CatalogUiState {
 data class ProviderPlaybackOption(
     val providerName: String,
     val pageUrl: String
+)
+
+data class DetailLoadingPreview(
+    val title: String = "",
+    val backdropUrl: String? = null,
+    val posterUrl: String = "",
+    val detailUrl: String = ""
 )
 
 enum class SortOrder(val label: String) {
@@ -319,6 +327,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isLoadingDetail = MutableStateFlow(false)
     val isLoadingDetail: StateFlow<Boolean> = _isLoadingDetail.asStateFlow()
+
+    private val _detailLoadingPreview = MutableStateFlow<DetailLoadingPreview?>(null)
+    val detailLoadingPreview: StateFlow<DetailLoadingPreview?> = _detailLoadingPreview.asStateFlow()
 
     private val _isExtractingStream = MutableStateFlow(false)
     val isExtractingStream: StateFlow<Boolean> = _isExtractingStream.asStateFlow()
@@ -4653,6 +4664,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun quickPlayHeroItem(hero: HeroBannerItem) {
         activeDetailJob?.cancel()
         _isLoadingDetail.value = false
+        _detailLoadingPreview.value = null
         val episode = Episode(
             title = hero.title,
             url = hero.detailUrl,
@@ -5447,13 +5459,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (currentContentDetailUrl != contentItem.detailUrl) {
             sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
         }
-        activeDetailJob = viewModelScope.launch {
-            currentContentDetailUrl = contentItem.detailUrl
-            _selectedContentDetailUrl.value = contentItem.detailUrl
-            currentSelectedContentItem = contentItem
-            _isLoadingDetail.value = true
-            _streamExtractError.value = null
+        val previewBackdropUrl = contentItem.backdropUrl
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: _heroBannerItems.value
+                .firstOrNull { it.detailUrl == contentItem.detailUrl && it.backdropUrl.isNotBlank() }
+                ?.backdropUrl
+                ?.trim()
 
+        currentContentDetailUrl = contentItem.detailUrl
+        _selectedContentDetailUrl.value = contentItem.detailUrl
+        currentSelectedContentItem = contentItem
+        _detailLoadingPreview.value = DetailLoadingPreview(
+            title = contentItem.title.trim(),
+            backdropUrl = previewBackdropUrl,
+            posterUrl = contentItem.posterUrl.trim(),
+            detailUrl = contentItem.detailUrl
+        )
+        _isLoadingDetail.value = true
+        _streamExtractError.value = null
+
+        activeDetailJob = viewModelScope.launch {
             val initialCatalogSimilar = getSimilarItems(contentItem)
 
             if (contentItem.detailUrl.startsWith("tmdb://")) {
@@ -5466,7 +5492,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var originalTitle = ""
                 var overview = ""
                 var posterUrl = contentItem.posterUrl
-                var backdropUrl = contentItem.posterUrl
+                var backdropUrl = previewBackdropUrl ?: contentItem.posterUrl
                 var year = contentItem.year.ifBlank { "2024" }
                 var rating = "8.2"
                 var resolvedTmdbId: Int? = tmdbId.takeIf { it > 0 }
@@ -5705,8 +5731,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     collection = movieCollection
                 )
 
+                if (!isActive || currentContentDetailUrl != contentItem.detailUrl) return@launch
+
                 if (isKidsModeActive && !KidsContentFilter.isAllowedContentDetail(baseTmdbDetail, isAdultFlag = resolvedAdultFlag)) {
                     _selectedContentDetail.value = null
+                    _detailLoadingPreview.value = null
                     _isLoadingDetail.value = false
                     _kidsContentBlockedNotice.value = "\"${baseTmdbDetail.title}\" içeriği 13+ yaş sınırı nedeniyle Çocuk Profili'nde engellendi."
                     return@launch
@@ -5719,7 +5748,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         prioritizeKids = false
                     )
                 )
+                if (!isActive || currentContentDetailUrl != contentItem.detailUrl) return@launch
                 _selectedContentDetail.value = resolvedTmdbDetail
+                _detailLoadingPreview.value = null
                 _isLoadingDetail.value = false
                 if (resolvedPlatformInfo?.hasLogo == true) {
                     applyPlatformLogosToCatalogStates()
@@ -5741,10 +5772,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Web Scraper or Site Provider Content
             val fetchResult = repository.fetchContentDetail(contentItem.detailUrl)
+            if (!isActive || currentContentDetailUrl != contentItem.detailUrl) return@launch
             fetchResult.onSuccess { scrapedDetail ->
-                var finalDetail = if (scrapedDetail.posterUrl.isBlank()) {
-                    scrapedDetail.copy(posterUrl = contentItem.posterUrl)
-                } else scrapedDetail
+                var finalDetail = scrapedDetail.copy(
+                    posterUrl = scrapedDetail.posterUrl.ifBlank { contentItem.posterUrl },
+                    backdropUrl = scrapedDetail.backdropUrl.orEmpty()
+                        .ifBlank { previewBackdropUrl.orEmpty() }
+                        .ifBlank { null }
+                )
 
                 finalDetail = finalDetail.copy(
                     similarItems = getSimilarItems(contentItem, finalDetail)
@@ -5935,14 +5970,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
 
+                if (!isActive || currentContentDetailUrl != contentItem.detailUrl) return@launch
+
                 if (isKidsModeActive && !KidsContentFilter.isAllowedContentDetail(finalResolvedDetail, isAdultFlag = contentItem.isAdult)) {
                     _selectedContentDetail.value = null
+                    _detailLoadingPreview.value = null
                     _isLoadingDetail.value = false
                     _kidsContentBlockedNotice.value = "\"${finalResolvedDetail.title}\" içeriği 13+ yaş sınırı nedeniyle Çocuk Profili'nde engellendi."
                     return@launch
                 }
 
                 _selectedContentDetail.value = finalResolvedDetail
+                _detailLoadingPreview.value = null
                 _isLoadingDetail.value = false
                 if (detectedIsSeries && finalDetail.episodes.isNotEmpty()) {
                     syncSeriesEpisodeBaselineOnDetailOpened(
@@ -5956,7 +5995,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     detailUrl = contentItem.detailUrl
                 )
             }.onFailure { err ->
+                if (err is CancellationException || !isActive || currentContentDetailUrl != contentItem.detailUrl) {
+                    return@onFailure
+                }
                 if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
+                    _detailLoadingPreview.value = null
                     _isLoadingDetail.value = false
                     val cfUrl = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
                     if (!requestCloudflareDialog(cfUrl) { openContentDetail(contentItem) }) {
@@ -5964,6 +6007,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     _streamExtractError.value = "Detaylar çekilemedi: ${err.localizedMessage}"
+                    _detailLoadingPreview.value = null
                     _isLoadingDetail.value = false
                 }
             }
@@ -6002,11 +6046,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissContentDetail() {
         activeDetailJob?.cancel()
         activeDetailJob = null
+        currentContentDetailUrl = ""
         _selectedContentDetail.value = null
         _selectedContentDetailUrl.value = ""
+        _detailLoadingPreview.value = null
         currentSelectedContentItem = null
         _isLoadingDetail.value = false
-        if (!_isExtractingStream.value && _playingMedia.value == null) {
+        if (_playingMedia.value == null) {
             cancelPreExtraction()
             sourceScanCoordinator.cancelDetailPreScan { _detailSourceScanState.value = it }
         }
@@ -8121,6 +8167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _streamExtractError.value = "Cloudflare doğrulaması iptal edildi."
         }
+        _detailLoadingPreview.value = null
         _isLoadingDetail.value = false
         cancelExtraction()
     }
@@ -9056,6 +9103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _showM3uManagerSheet.value = false
             _selectedContentDetail.value = null
             _selectedContentDetailUrl.value = ""
+            _detailLoadingPreview.value = null
             _isLoadingDetail.value = false
 
             val castMedia = FalconCastProtocol.toMediaItem(payload)

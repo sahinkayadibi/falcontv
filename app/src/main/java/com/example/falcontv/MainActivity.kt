@@ -70,6 +70,7 @@ import com.example.falcontv.ui.screens.AppSettingsSheet
 import com.example.falcontv.ui.screens.AppUpdateDialog
 import com.example.falcontv.ui.screens.AttachedSnifferWebView
 import com.example.falcontv.ui.screens.CloudflareDialog
+import com.example.falcontv.ui.screens.ContentDetailLoadingScreen
 import com.example.falcontv.ui.screens.ContentDetailScreen
 import com.example.falcontv.ui.screens.ForceHideImeOnPauseEffect
 import com.example.falcontv.ui.screens.HomeScreen
@@ -171,6 +172,7 @@ fun FalconTvApp(
     val selectedContentDetailUrl by viewModel.selectedContentDetailUrl.collectAsState()
     val detailSourceScanState by viewModel.detailSourceScanState.collectAsState()
     val isLoadingDetail by viewModel.isLoadingDetail.collectAsState()
+    val detailLoadingPreview by viewModel.detailLoadingPreview.collectAsState()
     val isExtractingStream by viewModel.isExtractingStream.collectAsState()
     val sniffingPageUrl by viewModel.sniffingPageUrl.collectAsState()
     val streamExtractError by viewModel.streamExtractError.collectAsState()
@@ -406,7 +408,7 @@ fun FalconTvApp(
                         viewModel.cancelExtraction()
                         if (cloudflareUrlToResolve != null) viewModel.dismissCloudflareDialog()
                     }
-                } else if (isLoadingDetail && selectedContentDetail == null) {
+                } else if (isLoadingDetail) {
                     BackHandler(enabled = true) {
                         viewModel.dismissContentDetail()
                     }
@@ -601,7 +603,7 @@ fun FalconTvApp(
                     }
                 }
                 .focusProperties {
-                    if (selectedContentDetail != null || showSplashOverlay) {
+                    if (selectedContentDetail != null || isLoadingDetail || showSplashOverlay) {
                         canFocus = false
                         onEnter = { cancelFocusChange() }
                     }
@@ -776,6 +778,15 @@ fun FalconTvApp(
                     onClearStreamError = { viewModel.clearStreamError() }
                 )
             }
+        }
+
+        if (isLoadingDetail) {
+            ContentDetailLoadingScreen(
+                title = detailLoadingPreview?.title.orEmpty(),
+                backdropUrl = detailLoadingPreview?.backdropUrl,
+                posterUrl = detailLoadingPreview?.posterUrl.orEmpty(),
+                onDismiss = { viewModel.dismissContentDetail() }
+            )
         }
 
         // Source Repository Configuration Dialog (4.a İçerik Girme İşlemi)

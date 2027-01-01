@@ -9,6 +9,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -25,6 +26,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -141,6 +143,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
 import coil.Coil
 import coil.compose.AsyncImage
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.falcontv.data.model.CastMember
@@ -172,6 +175,183 @@ fun formatSeconds(seconds: Float): String {
     val m = totalSecs / 60
     val s = totalSecs % 60
     return String.format(java.util.Locale.US, "%d:%02d", m, s)
+}
+
+private fun resolveExistingMemoryCacheKey(
+    context: Context,
+    vararg candidateUrls: String?
+): MemoryCache.Key? {
+    val cache = Coil.imageLoader(context).memoryCache ?: return null
+    for (rawUrl in candidateUrls) {
+        val url = rawUrl?.trim().orEmpty()
+        if (url.isBlank()) continue
+        val sharedKey = MemoryCache.Key(url)
+        if (cache[sharedKey] != null) return sharedKey
+        val matched = runCatching {
+            cache.keys.firstOrNull { it.key == url }
+        }.getOrNull()
+        if (matched != null) return matched
+    }
+    return null
+}
+
+internal fun buildDetailBackdropImageRequest(
+    context: Context,
+    imageUrl: String,
+    fallbackPosterUrl: String? = null,
+    crossfadeDurationMs: Int = 250
+): ImageRequest {
+    val normalizedUrl = imageUrl.trim()
+    val placeholderKey = resolveExistingMemoryCacheKey(
+        context = context,
+        normalizedUrl,
+        fallbackPosterUrl
+    )
+    return ImageRequest.Builder(context)
+        .data(normalizedUrl)
+        .memoryCacheKey(normalizedUrl)
+        .diskCacheKey(normalizedUrl)
+        .apply {
+            if (placeholderKey != null) {
+                placeholderMemoryCacheKey(placeholderKey)
+            }
+            if (crossfadeDurationMs > 0) {
+                crossfade(crossfadeDurationMs)
+            } else {
+                crossfade(false)
+            }
+        }
+        .build()
+}
+
+@Composable
+fun ContentDetailLoadingScreen(
+    title: String,
+    backdropUrl: String?,
+    posterUrl: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler(enabled = true, onBack = onDismiss)
+
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+    val normalizedBackdropUrl = remember(backdropUrl) { backdropUrl.orEmpty().trim() }
+    val normalizedPosterUrl = remember(posterUrl) { posterUrl.trim() }
+    val normalizedTitle = remember(title) { title.trim() }
+    var backdropLoadFailed by remember(normalizedBackdropUrl) { mutableStateOf(false) }
+
+    val effectiveImageUrl = remember(normalizedBackdropUrl, normalizedPosterUrl, backdropLoadFailed) {
+        if (normalizedBackdropUrl.isNotBlank() && !backdropLoadFailed) {
+            normalizedBackdropUrl
+        } else {
+            normalizedPosterUrl
+        }
+    }
+
+    val backdropRequest = remember(context, effectiveImageUrl, normalizedPosterUrl) {
+        if (effectiveImageUrl.isBlank()) {
+            null
+        } else {
+            buildDetailBackdropImageRequest(
+                context = context,
+                imageUrl = effectiveImageUrl,
+                fallbackPosterUrl = normalizedPosterUrl,
+                crossfadeDurationMs = 250
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .zIndex(25f)
+            .background(DetailCinematicDarkBase)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        if (backdropRequest != null) {
+            AsyncImage(
+                model = backdropRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                onError = {
+                    if (normalizedBackdropUrl.isNotBlank() && !backdropLoadFailed) {
+                        backdropLoadFailed = true
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to DetailCinematicDarkBase.copy(alpha = 0.36f),
+                        0.38f to DetailCinematicDarkBase.copy(alpha = 0.48f),
+                        0.72f to DetailCinematicDarkBase.copy(alpha = 0.84f),
+                        1.00f to DetailCinematicDarkBase.copy(alpha = 0.96f)
+                    )
+                )
+        )
+
+        if (!isTv) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+                    .statusBarsPadding()
+                    .background(Color.White.copy(alpha = 0.09f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Geri",
+                    tint = Color.White
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 32.dp, vertical = if (isTv) 52.dp else 44.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (normalizedTitle.isNotBlank()) {
+                Text(
+                    text = normalizedTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.7f),
+                            offset = Offset(0f, 2f),
+                            blurRadius = 6f
+                        )
+                    ),
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                strokeWidth = 2.5.dp,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.White.copy(alpha = 0.16f)
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -282,6 +462,18 @@ fun ContentDetailScreen(
 
     val heroBackdropUrl = remember(detail.backdropUrl, detail.posterUrl) {
         detail.backdropUrl.orEmpty().ifBlank { detail.posterUrl }
+    }
+    val heroBackdropRequest = remember(context, heroBackdropUrl, detail.posterUrl) {
+        if (heroBackdropUrl.isBlank()) {
+            null
+        } else {
+            buildDetailBackdropImageRequest(
+                context = context,
+                imageUrl = heroBackdropUrl,
+                fallbackPosterUrl = detail.posterUrl,
+                crossfadeDurationMs = 250
+            )
+        }
     }
     val paletteSourceUrl = remember(detail.posterUrl, detail.backdropUrl) {
         detail.posterUrl.ifBlank { detail.backdropUrl.orEmpty() }
@@ -959,9 +1151,9 @@ fun ContentDetailScreen(
                             .height(heroHeight)
                             .background(cinematicDarkBase)
                     ) {
-                        if (heroBackdropUrl.isNotBlank()) {
+                        if (heroBackdropRequest != null) {
                             AsyncImage(
-                                model = heroBackdropUrl,
+                                model = heroBackdropRequest,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 alignment = Alignment.TopCenter,
@@ -1421,9 +1613,9 @@ fun ContentDetailScreen(
                         )
                 ) {
                     // Üst-sağ kısımda net duran arka plan görseli
-                    if (heroBackdropUrl.isNotBlank()) {
+                    if (heroBackdropRequest != null) {
                         AsyncImage(
-                            model = heroBackdropUrl,
+                            model = heroBackdropRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
