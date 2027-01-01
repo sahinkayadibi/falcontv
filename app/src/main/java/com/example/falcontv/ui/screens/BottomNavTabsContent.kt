@@ -115,6 +115,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -880,9 +881,15 @@ fun LiveTvTabContent(
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
-    
-    if (isTv) {
+    val configuration = LocalConfiguration.current
+    val useWideLiveTvLayout = isTv || (
+        configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE &&
+            configuration.screenWidthDp >= 600
+    )
+
+    if (useWideLiveTvLayout) {
         LiveTvTvGuide(
+            isTv = isTv,
             isLiveTvFullscreen = isLiveTvFullscreen,
             onFullscreenToggle = onFullscreenToggle,
             liveTvViewMode = liveTvViewMode,
@@ -896,10 +903,6 @@ fun LiveTvTabContent(
             onSelectCategory = onSelectCategory,
             onPlayChannel = onPlayChannel,
             onToggleFavorite = onToggleFavorite,
-            onOpenM3uManager = onOpenM3uManager,
-            onOpenEpgManager = onOpenEpgManager,
-            onRefreshRemoteM3u = onRefreshRemoteM3u,
-            onRestoreHiddenDefaultChannels = onRestoreHiddenDefaultChannels,
             onMoveChannel = onMoveChannel,
             onCommitChannelOrder = onCommitChannelOrder,
             lastLiveTvChannelKey = lastLiveTvChannelKey,
@@ -1732,7 +1735,7 @@ fun LiveTvTabContent(
     }
 }
 
-private data class LiveTvFolderUi(
+internal data class LiveTvFolderUi(
     val name: String,
     val totalCount: Int,
     val m3uCount: Int
@@ -1740,7 +1743,7 @@ private data class LiveTvFolderUi(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun M3uFolderManagerSheet(
+internal fun M3uFolderManagerSheet(
     folders: List<LiveTvFolderUi>,
     excludedM3uCount: Int,
     hiddenDefaultChannelsCount: Int = 0,

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -1726,6 +1727,10 @@ fun AppSettingsSheet(
     onLanguageChange: (AppLanguage) -> Unit,
     onOrientationModeChange: (AppOrientationMode) -> Unit,
     onLiveTvViewModeChange: (com.example.falcontv.data.model.LiveTvViewMode) -> Unit,
+    onOpenM3uManager: () -> Unit = {},
+    onOpenEpgManager: () -> Unit = {},
+    onRestoreHiddenLiveTv: () -> Unit = {},
+    onRefreshLiveTv: () -> Unit = {},
     onShowSplashAnimationChange: (Boolean) -> Unit,
     onPlayIntroSoundChange: (Boolean) -> Unit,
     savedOmdbApiKey: String = "",
@@ -1924,29 +1929,85 @@ fun AppSettingsSheet(
                 }
             }
 
-            // Canlı TV Görünümü
+            // Canlı TV Ayarları
             SettingSectionCard(
-                icon = Icons.Default.Tv,
-                title = "Canlı TV Görünümü",
-                subtitle = "TV için 3 sütunlu rehber veya görsel vitrin",
-                highlighted = focusSection == "livetv_view_mode"
+                icon = Icons.Default.LiveTv,
+                title = "Canlı TV Ayarları",
+                subtitle = "Görünüm modu, M3U/EPG listeleri ve kanal yönetimi",
+                highlighted = focusSection == "livetv" || focusSection == "livetv_view_mode"
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChoiceChipOption(
-                        label = "3 Sütunlu Rehber",
-                        selected = settings.liveTvViewMode == com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL,
-                        onClick = { onLiveTvViewModeChange(com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL) },
-                        modifier = Modifier.weight(1f)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Canlı TV Görünümü",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    ChoiceChipOption(
-                        label = "Görsel Vitrin (Izgara)",
-                        selected = settings.liveTvViewMode == com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID,
-                        onClick = { onLiveTvViewModeChange(com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ChoiceChipOption(
+                            label = "3 Sütunlu Rehber",
+                            selected = settings.liveTvViewMode == com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL,
+                            onClick = { onLiveTvViewModeChange(com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ChoiceChipOption(
+                            label = "Görsel Vitrin",
+                            selected = settings.liveTvViewMode == com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID,
+                            onClick = { onLiveTvViewModeChange(com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenM3uManager()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.02f)
+                        ) {
+                            Text("M3U Listeleri", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenEpgManager()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.02f)
+                        ) {
+                            Text("EPG Listeleri", maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRestoreHiddenLiveTv,
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.02f)
+                        ) {
+                            Text("Gizlenenleri Geri Yükle", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshLiveTv,
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.02f)
+                        ) {
+                            Text("Yenile", maxLines = 1)
+                        }
+                    }
                 }
             }
 

@@ -1951,14 +1951,14 @@ class MediaRepository(
                     gson.fromJson<List<LiveTvChannel>>(reader, type) ?: emptyList()
                 }
             }.getOrNull()
-            if (fromDisk != null) return fromDisk
+            if (fromDisk != null) return fromDisk.map { sanitizeCachedLiveTvChannel(it) }
         }
 
         // Migrate legacy SharedPreferences cache to compressed file cache automatically
         val legacyKey = "user_m3u_channels_${playlistId}"
         val json = prefs.getString(legacyKey, null) ?: return emptyList()
         val migrated = try {
-            gson.fromJson<List<LiveTvChannel>>(json, type) ?: emptyList()
+            gson.fromJson<List<LiveTvChannel>>(json, type)?.map { sanitizeCachedLiveTvChannel(it) } ?: emptyList()
         } catch (_: Exception) {
             emptyList()
         }
@@ -1968,6 +1968,35 @@ class MediaRepository(
             prefs.edit().remove(legacyKey).apply()
         }
         return migrated
+    }
+
+    private fun sanitizeCachedLiveTvChannel(ch: LiveTvChannel): LiveTvChannel {
+        val rawLogo: String? = ch.logoUrl
+        val safeLogo = M3uPlaylistParser.normalizeLogoUrl(rawLogo.orEmpty())
+        val rawTvgId: String? = ch.tvgId
+        val rawCategory: String? = ch.category
+        val rawPlaylistId: String? = ch.playlistId
+        val rawPlaylistName: String? = ch.playlistName
+        val rawHeaders: Map<String, String>? = ch.headers
+        return if (
+            rawLogo == safeLogo &&
+            rawTvgId != null &&
+            rawCategory != null &&
+            rawPlaylistId != null &&
+            rawPlaylistName != null &&
+            rawHeaders != null
+        ) {
+            ch
+        } else {
+            ch.copy(
+                logoUrl = safeLogo,
+                tvgId = rawTvgId.orEmpty(),
+                category = rawCategory.orEmpty().ifBlank { "M3U Listelerim" },
+                playlistId = rawPlaylistId.orEmpty(),
+                playlistName = rawPlaylistName.orEmpty(),
+                headers = rawHeaders ?: emptyMap()
+            )
+        }
     }
 
     fun saveCachedM3uChannels(playlistId: String, channels: List<LiveTvChannel>) {

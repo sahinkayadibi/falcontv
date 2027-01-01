@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
@@ -72,7 +73,9 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SentimentVerySatisfied
 import androidx.compose.material.icons.filled.Settings
@@ -207,6 +210,10 @@ fun SettingsTabContent(
     appUpdateState: AppUpdateState,
     activeProvider: SiteProvider?,
     userM3uPlaylistsCount: Int,
+    epgSourcesCount: Int = 0,
+    liveTvFoldersCount: Int = 0,
+    hiddenLiveTvItemsCount: Int = 0,
+    isRefreshingLiveTv: Boolean = false,
     savedCount: Int,
     favoritesCount: Int,
     downloadsCount: Int,
@@ -221,6 +228,10 @@ fun SettingsTabContent(
     onOpenProviderManager: () -> Unit,
     onOpenSourceDialog: () -> Unit,
     onOpenM3uManager: () -> Unit,
+    onOpenEpgManager: () -> Unit = {},
+    onOpenLiveTvFolders: () -> Unit = {},
+    onRestoreHiddenLiveTv: () -> Unit = {},
+    onRefreshLiveTv: () -> Unit = {},
     onSyncRemoteConfig: () -> Unit,
     onCopySourcesJson: () -> Unit = {},
     onOpenMyListSection: (MyListSection) -> Unit,
@@ -267,6 +278,10 @@ fun SettingsTabContent(
         appUpdateState,
         activeProvider,
         userM3uPlaylistsCount,
+        epgSourcesCount,
+        liveTvFoldersCount,
+        hiddenLiveTvItemsCount,
+        isRefreshingLiveTv,
         savedCount,
         favoritesCount,
         downloadsCount,
@@ -447,14 +462,6 @@ fun SettingsTabContent(
                 onClick = onOpenSourceDialog
             ),
             SettingsRowModel(
-                id = "source_m3u",
-                icon = Icons.Default.LiveTv,
-                title = "Kişisel M3U / Canlı TV Listeleri",
-                subtitle = "IPTV M3U/M3U8 yayın listelerini ekleyin veya yenileyin",
-                badgeText = if (userM3uPlaylistsCount > 0) "$userM3uPlaylistsCount liste" else null,
-                onClick = onOpenM3uManager
-            ),
-            SettingsRowModel(
                 id = "source_update",
                 icon = Icons.Default.Refresh,
                 title = "Kaynakları Şimdi Güncelle",
@@ -629,30 +636,6 @@ fun SettingsTabContent(
                 onClick = {}
             ),
             SettingsRowModel(
-                id = "app_livetv_view_mode",
-                icon = Icons.Default.LiveTv,
-                title = "Canlı TV Görünümü",
-                subtitle = "3 Sütunlu Rehber / Görsel Vitrin",
-                badgeText = when (appSettings.liveTvViewMode) {
-                    com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL -> "Rehber"
-                    com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID -> "Vitrin"
-                },
-                isInlineChoice = true,
-                inlineChoices = listOf("Rehber", "Vitrin"),
-                inlineSelectedIndex = when (appSettings.liveTvViewMode) {
-                    com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL -> 0
-                    com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID -> 1
-                },
-                onInlineChoiceSelected = { index ->
-                    val mode = when (index) {
-                        1 -> com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID
-                        else -> com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL
-                    }
-                    onSetLiveTvViewMode(mode)
-                },
-                onClick = {}
-            ),
-            SettingsRowModel(
                 id = "app_splash",
                 icon = Icons.Default.AutoAwesome,
                 title = strings.splashAnimation,
@@ -671,7 +654,81 @@ fun SettingsTabContent(
                 booleanValue = appSettings.playIntroSound ?: isTv,
                 onBooleanToggle = onToggleIntroSound,
                 onClick = { onToggleIntroSound(!(appSettings.playIntroSound ?: isTv)) }
+            )
+        )
+
+        val liveTvRows = listOf(
+            SettingsRowModel(
+                id = "livetv_view_mode",
+                icon = Icons.Default.Tv,
+                title = "Canlı TV Görünümü",
+                subtitle = "3 Sütunlu Rehber / Görsel Vitrin",
+                badgeText = when (appSettings.liveTvViewMode) {
+                    com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL -> "3 Sütunlu Rehber"
+                    com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID -> "Görsel Vitrin"
+                },
+                isInlineChoice = true,
+                inlineChoices = listOf("3 Sütunlu Rehber", "Görsel Vitrin"),
+                inlineSelectedIndex = when (appSettings.liveTvViewMode) {
+                    com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL -> 0
+                    com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID -> 1
+                },
+                onInlineChoiceSelected = { index ->
+                    val mode = when (index) {
+                        1 -> com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID
+                        else -> com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL
+                    }
+                    onSetLiveTvViewMode(mode)
+                },
+                onClick = {}
             ),
+            SettingsRowModel(
+                id = "livetv_m3u_lists",
+                icon = Icons.Default.LiveTv,
+                title = "M3U Listeleri",
+                subtitle = "IPTV M3U/M3U8 yayın listelerini ekleyin, düzenleyin veya yenileyin",
+                badgeText = if (userM3uPlaylistsCount > 0) "$userM3uPlaylistsCount liste" else null,
+                onClick = onOpenM3uManager
+            ),
+            SettingsRowModel(
+                id = "livetv_epg_lists",
+                icon = Icons.Default.Schedule,
+                title = "EPG Listeleri",
+                subtitle = "XMLTV yayın akışı kaynaklarını yönetin ve güncelleyin",
+                badgeText = if (epgSourcesCount > 0) "$epgSourcesCount kaynak" else null,
+                onClick = onOpenEpgManager
+            ),
+            SettingsRowModel(
+                id = "livetv_folders",
+                icon = Icons.Default.Folder,
+                title = "Klasörler",
+                subtitle = "Canlı TV ve M3U klasörlerini sıralayın veya gizleyin",
+                badgeText = if (liveTvFoldersCount > 0) "$liveTvFoldersCount klasör" else null,
+                onClick = onOpenLiveTvFolders
+            ),
+            SettingsRowModel(
+                id = "livetv_restore_hidden",
+                icon = Icons.Default.Restore,
+                title = "Gizlenenleri Geri Yükle",
+                subtitle = "Gizlenen varsayılan kanalları ve silinen M3U öğelerini geri getir",
+                badgeText = if (hiddenLiveTvItemsCount > 0) "$hiddenLiveTvItemsCount gizli" else null,
+                onClick = onRestoreHiddenLiveTv
+            ),
+            SettingsRowModel(
+                id = "livetv_refresh",
+                icon = Icons.Default.Refresh,
+                title = "Yenile",
+                subtitle = if (isRefreshingLiveTv) {
+                    "M3U listeleri ve EPG verileri güncelleniyor..."
+                } else {
+                    "Uzak M3U listelerini ve EPG yayın rehberini şimdi yenile"
+                },
+                badgeText = if (isRefreshingLiveTv) "Yükleniyor" else null,
+                onClick = onRefreshLiveTv
+            )
+        )
+
+        val advancedSystemRows = listOf(
             SettingsRowModel(
                 id = "app_ai_healing",
                 icon = Icons.Default.SmartToy,
@@ -718,8 +775,8 @@ fun SettingsTabContent(
             )
         )
 
-        val appearanceRows = systemRows.take(5)
-        val advancedRows = listOf(systemRows[5], systemRows[6], systemRows[7]) + sourceRows
+        val appearanceRows = systemRows
+        val advancedRows = advancedSystemRows + sourceRows
 
         listOf(
             SettingsCategoryModel(
@@ -730,6 +787,16 @@ fun SettingsTabContent(
                 rows = accountRows,
                 pairedDevicesPreview = pairedDevices,
                 onPairedDeviceClick = { onOpenAccountDialog(AccountSheetTab.PAIRED_DEVICES) }
+            ),
+            SettingsCategoryModel(
+                id = "cat_live_tv",
+                icon = Icons.Default.LiveTv,
+                title = "Canlı TV Ayarları",
+                badgeText = when (appSettings.liveTvViewMode) {
+                    com.example.falcontv.data.model.LiveTvViewMode.GUIDE_3COL -> "Rehber"
+                    com.example.falcontv.data.model.LiveTvViewMode.SHOWCASE_GRID -> "Vitrin"
+                },
+                rows = liveTvRows
             ),
             SettingsCategoryModel(
                 id = "cat_playback",

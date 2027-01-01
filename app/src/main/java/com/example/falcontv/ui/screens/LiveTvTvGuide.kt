@@ -1,12 +1,21 @@
 package com.example.falcontv.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.util.Log
 import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -16,12 +25,15 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
@@ -29,30 +41,38 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
 import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.LiveTvChannel
@@ -60,6 +80,8 @@ import com.example.falcontv.data.model.LiveTvViewMode
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.ChannelEpgInfo
 import com.example.falcontv.data.parser.EpgProgram
+import com.example.falcontv.data.parser.LiveTvEpgManager
+import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +91,41 @@ import java.util.Locale
 
 private const val FAVORITES_CATEGORY = "Favoriler"
 private const val LONG_PRESS_THRESHOLD_MS = 500L
+private const val CHANNEL_REPEAT_THROTTLE_MS = 220L
+private const val LIVE_TV_LOGO_LOG_TAG = "LiveTvLogo"
+private const val LIVE_TV_LOGO_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+
+private val ELECTRIC_BLUE = Color(0xFF38BDF8)
+private val ELECTRIC_BLUE_FILL = Color(0xFF007AFF)
+private val MONOGRAM_PREFIX_REGEX = Regex("""^(tr|uk|us|de|fr|nl|be|az|eu)\s*[:|\-_/]\s*""", RegexOption.IGNORE_CASE)
+private val MONOGRAM_QUALITY_REGEX = Regex("""\b(uhd|fhd|hd|sd|4k|hevc|h265|raw|vip|backup|yedek)\b""", RegexOption.IGNORE_CASE)
+private val MONOGRAM_FALLBACK_COLORS = longArrayOf(
+    0xFF2563EB,
+    0xFF0EA5E9,
+    0xFF7C3AED,
+    0xFF059669,
+    0xFFD97706,
+    0xFFDC2626,
+    0xFF0891B2,
+    0xFF4F46E5
+)
+
+private data class ResolvedChannelEpg(
+    val info: ChannelEpgInfo?,
+    val activeProgram: EpgProgram?,
+    val nextProgram: EpgProgram?,
+    val upcomingPrograms: List<EpgProgram>
+)
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
 
 private fun isChannelFavorite(channel: LiveTvChannel, favoriteKeySet: Set<String>): Boolean {
     val liveKey = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl)
@@ -80,8 +137,227 @@ private fun lookupChannelEpg(
     channel: LiveTvChannel,
     liveTvEpgMap: Map<String, ChannelEpgInfo>
 ): ChannelEpgInfo? {
+    if (liveTvEpgMap.isEmpty()) return null
     val stableKey = DiscoveryCatalogs.liveTvChannelStableKey(channel)
-    return liveTvEpgMap[stableKey] ?: liveTvEpgMap[channel.id]
+    liveTvEpgMap[stableKey]?.let { return it }
+    liveTvEpgMap[channel.id]?.let { return it }
+    val lowerId = channel.id.trim().lowercase(Locale.ROOT)
+    if (lowerId.isNotEmpty()) {
+        liveTvEpgMap[lowerId]?.let { return it }
+    }
+    val streamKey = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl)
+    if (streamKey.isNotEmpty()) {
+        liveTvEpgMap[streamKey]?.let { return it }
+    }
+    if (channel.tvgId.isNotBlank()) {
+        val normTvgId = LiveTvEpgManager.normalizeRawId(channel.tvgId)
+        liveTvEpgMap[normTvgId]?.let { return it }
+    }
+    return null
+}
+
+private fun resolveChannelEpg(
+    channel: LiveTvChannel,
+    liveTvEpgMap: Map<String, ChannelEpgInfo>,
+    nowMs: Long
+): ResolvedChannelEpg {
+    val info = lookupChannelEpg(channel, liveTvEpgMap)
+    if (info == null) {
+        return ResolvedChannelEpg(null, null, null, emptyList())
+    }
+    val active = info.activeAt(nowMs)
+        ?: info.currentProgram?.takeIf { it.endTime > nowMs }
+    val upcoming = info.upcomingListAfter(nowMs)
+    val next = upcoming.firstOrNull()
+        ?: info.upcomingAfter(nowMs)
+        ?: info.nextProgram?.takeIf { it != active && it.endTime > nowMs }
+    return ResolvedChannelEpg(
+        info = info,
+        activeProgram = active,
+        nextProgram = next,
+        upcomingPrograms = upcoming
+    )
+}
+
+private fun resolveChannelLogoUrl(
+    channel: LiveTvChannel,
+    epgInfo: ChannelEpgInfo?
+): String? {
+    val rawPrimary: String? = channel.logoUrl
+    val primary = M3uPlaylistParser.normalizeLogoUrl(rawPrimary)
+    if (primary.isNotEmpty()) return primary
+    val epgIcon = M3uPlaylistParser.normalizeLogoUrl(epgInfo?.channelIconUrl)
+    return epgIcon.ifEmpty { null }
+}
+
+private fun buildLogoImageRequest(
+    context: Context,
+    url: String,
+    referer: String? = null,
+    explicitSizePx: Int? = null
+): ImageRequest {
+    return ImageRequest.Builder(context)
+        .data(url)
+        .addHeader("User-Agent", LIVE_TV_LOGO_USER_AGENT)
+        .addHeader("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+        .apply {
+            if (!referer.isNullOrBlank()) {
+                addHeader("Referer", referer.trim())
+            }
+            if (explicitSizePx != null && explicitSizePx > 0) {
+                size(explicitSizePx, explicitSizePx)
+            }
+        }
+        .crossfade(false)
+        .build()
+}
+
+internal fun buildLiveTvMonogram(channelName: String): String {
+    val cleaned = channelName
+        .trim()
+        .replace(MONOGRAM_PREFIX_REGEX, "")
+        .replace(MONOGRAM_QUALITY_REGEX, " ")
+        .replace(Regex("""[^A-Za-z0-9ÇĞİÖŞÜçğıöşü\s]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    if (cleaned.isEmpty()) return "TV"
+    val tokens = cleaned.split(' ').filter { it.isNotBlank() }
+    if (tokens.isEmpty()) return "TV"
+    val first = tokens[0]
+    val firstUpper = first.uppercase(Locale.forLanguageTag("tr"))
+    if (firstUpper.length in 2..3 && (firstUpper.all { it.isLetterOrDigit() } && (tokens.size == 1 || firstUpper.length == 3 || firstUpper.any { it.isDigit() }))) {
+        return firstUpper.take(3)
+    }
+    if (tokens.size >= 2) {
+        val secondUpper = tokens[1].uppercase(Locale.forLanguageTag("tr"))
+        if (secondUpper == "TV") {
+            return firstUpper.take(2)
+        }
+        if (firstUpper.length == 3 && secondUpper.length <= 2) {
+            return firstUpper
+        }
+        return (firstUpper.take(1) + secondUpper.take(1)).take(3)
+    }
+    return firstUpper.take(3)
+}
+
+private fun resolveMonogramBaseColor(channel: LiveTvChannel): Color {
+    val hex = channel.accentHex
+    val alpha = (hex ushr 24) and 0xFF
+    if (alpha > 0L && (hex and 0x00FFFFFFL) != 0L) {
+        return Color(hex)
+    }
+    val idx = (channel.name.lowercase(Locale.ROOT).hashCode() and 0x7FFFFFFF) % MONOGRAM_FALLBACK_COLORS.size
+    return Color(MONOGRAM_FALLBACK_COLORS[idx])
+}
+
+@Composable
+fun LiveTvChannelLogo(
+    channel: LiveTvChannel,
+    epgInfo: ChannelEpgInfo? = null,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(8.dp),
+    monogramFontSize: TextUnit = 13.sp,
+    logoPadding: Dp = 4.dp,
+    onLoadedChanged: ((Boolean) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val resolvedUrl = remember(channel.logoUrl, epgInfo?.channelIconUrl) {
+        resolveChannelLogoUrl(channel, epgInfo)
+    }
+    var logoLoaded by remember(resolvedUrl) { mutableStateOf(false) }
+    var logoFailed by remember(resolvedUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(resolvedUrl) {
+        logoLoaded = false
+        logoFailed = false
+        onLoadedChanged?.invoke(false)
+    }
+
+    val baseColor = remember(channel.accentHex, channel.name) { resolveMonogramBaseColor(channel) }
+    val monogram = remember(channel.name) { buildLiveTvMonogram(channel.name) }
+    val request = remember(context, resolvedUrl, channel.referer) {
+        resolvedUrl?.let { buildLogoImageRequest(context, it, channel.referer) }
+    }
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (logoLoaded) {
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.92f),
+                            Color(0xFFE2E8F0).copy(alpha = 0.90f)
+                        )
+                    )
+                } else {
+                    Brush.linearGradient(
+                        listOf(
+                            baseColor.copy(alpha = 0.85f),
+                            baseColor.copy(alpha = 0.48f),
+                            Color(0xFF0F172A)
+                        )
+                    )
+                }
+            )
+            .border(
+                width = 1.dp,
+                color = if (logoLoaded) Color.White.copy(alpha = 0.28f) else baseColor.copy(alpha = 0.42f),
+                shape = shape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!logoLoaded || logoFailed || request == null) {
+            Text(
+                text = monogram,
+                color = Color.White,
+                fontSize = monogramFontSize,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.5.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        if (request != null && !logoFailed) {
+            AsyncImage(
+                model = request,
+                contentDescription = channel.name,
+                contentScale = ContentScale.Fit,
+                onSuccess = {
+                    logoLoaded = true
+                    logoFailed = false
+                    onLoadedChanged?.invoke(true)
+                },
+                onError = { err ->
+                    logoLoaded = false
+                    logoFailed = true
+                    onLoadedChanged?.invoke(false)
+                    Log.w(
+                        LIVE_TV_LOGO_LOG_TAG,
+                        "Logo yüklenemedi [${channel.name}] url=$resolvedUrl neden=${err.result.throwable.localizedMessage ?: err.result.throwable.javaClass.simpleName}"
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(logoPadding)
+                    .alpha(if (logoLoaded) 1f else 0f)
+            )
+        }
+    }
+}
+
+private fun createLiveTvPlayerView(context: Context, preferTextureView: Boolean): PlayerView {
+    val layoutRes = if (preferTextureView) R.layout.view_exo_player else R.layout.view_exo_player_tv
+    return runCatching {
+        (LayoutInflater.from(context).inflate(layoutRes, null, false) as PlayerView).apply {
+            useController = false
+        }
+    }.getOrElse {
+        PlayerView(context).apply {
+            useController = false
+        }
+    }
 }
 
 private fun categoryDisplayLabel(category: String): String = when {
@@ -99,8 +375,18 @@ private fun isConfirmKeyCode(keyCode: Int): Boolean {
         keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
 }
 
+private fun isChannelUpKeyCode(keyCode: Int): Boolean {
+    return keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_PAGE_UP
+}
+
+private fun isChannelDownKeyCode(keyCode: Int): Boolean {
+    return keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN || keyCode == KeyEvent.KEYCODE_PAGE_DOWN
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LiveTvTvGuide(
+    isTv: Boolean = true,
     isLiveTvFullscreen: Boolean,
     onFullscreenToggle: (Boolean) -> Unit,
     liveTvViewMode: LiveTvViewMode = LiveTvViewMode.GUIDE_3COL,
@@ -114,10 +400,6 @@ fun LiveTvTvGuide(
     onSelectCategory: (String) -> Unit,
     onPlayChannel: (LiveTvChannel) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
-    onOpenM3uManager: () -> Unit,
-    onOpenEpgManager: () -> Unit,
-    onRefreshRemoteM3u: () -> Unit,
-    onRestoreHiddenDefaultChannels: () -> Unit,
     onMoveChannel: (fromChannelId: String, toChannelId: String) -> Unit,
     onCommitChannelOrder: (selectedCategory: String) -> Unit,
     lastLiveTvChannelKey: String?,
@@ -145,38 +427,24 @@ fun LiveTvTvGuide(
         }
     }
 
-    val showcaseCategories = remember(categories) {
-        val preferred = listOf(
-            FAVORITES_CATEGORY,
-            "Tümü",
-            "Ulusal",
-            "Spor",
-            "Sinema",
-            "Haber",
-            DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY
-        )
-        val result = ArrayList<String>(preferred.size + categories.size)
-        val seen = HashSet<String>()
-        for (cat in preferred) {
-            val norm = cat.lowercase(Locale.ROOT)
-            if (seen.add(norm)) result.add(cat)
-        }
-        for (cat in categories) {
-            val norm = cat.lowercase(Locale.ROOT)
-            if (seen.add(norm)) result.add(cat)
-        }
-        result
-    }
-
-    val guideCategories = remember(categories) {
-        val result = ArrayList<String>(categories.size + 1)
+    // Unified dynamic category source shared identically by 3-Column Guide, Showcase Grid, and Fullscreen Side Panel
+    val dynamicCategories = remember(categories, channels) {
+        val result = ArrayList<String>(categories.size + 4)
         val seen = HashSet<String>()
         if (seen.add(FAVORITES_CATEGORY.lowercase(Locale.ROOT))) {
             result.add(FAVORITES_CATEGORY)
         }
         for (cat in categories) {
-            val norm = cat.lowercase(Locale.ROOT)
-            if (seen.add(norm)) result.add(cat)
+            val trimmed = cat.trim()
+            if (trimmed.isNotEmpty() && seen.add(trimmed.lowercase(Locale.ROOT))) {
+                result.add(trimmed)
+            }
+        }
+        for (ch in channels) {
+            val trimmed = ch.category.trim()
+            if (trimmed.isNotEmpty() && seen.add(trimmed.lowercase(Locale.ROOT))) {
+                result.add(trimmed)
+            }
         }
         result
     }
@@ -209,7 +477,24 @@ fun LiveTvTvGuide(
         }
     }
 
+    var clockText by remember {
+        mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()))
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            clockText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            delay(15_000L)
+        }
+    }
+
     var previewChannel by remember { mutableStateOf<LiveTvChannel?>(null) }
+    val activePreviewChannel = remember(previewChannel, channels) {
+        val current = previewChannel ?: return@remember null
+        channels.firstOrNull { it.id == current.id }
+            ?: channels.firstOrNull { it.streamUrl == current.streamUrl }
+            ?: current
+    }
+
     var optionsTargetChannel by remember { mutableStateOf<LiveTvChannel?>(null) }
     var focusedChannelKey by remember { mutableStateOf<String?>(null) }
     var activeShowcasePreviewKey by remember { mutableStateOf<String?>(null) }
@@ -217,13 +502,18 @@ fun LiveTvTvGuide(
     var localReturnFocusNonce by remember { mutableIntStateOf(0) }
 
     var isOptionsPanelOpen by remember { mutableStateOf(false) }
-    var isSettingsPanelOpen by remember { mutableStateOf(false) }
-    var isOverlayPanelOpen by remember { mutableStateOf(false) }
-    var infoBarVisible by remember { mutableStateOf(false) }
+    var isSidePanelOpen by remember { mutableStateOf(false) }
+    var isInfoBarVisible by remember { mutableStateOf(false) }
+    var infoBarTriggerNonce by remember { mutableIntStateOf(0) }
 
     var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var preparedStreamUrl by remember { mutableStateOf<String?>(null) }
     var stoppedByLifecycle by remember { mutableStateOf(false) }
+    var playerPlaybackState by remember { mutableIntStateOf(Player.STATE_IDLE) }
+    var playerPlayWhenReady by remember { mutableStateOf(false) }
+    var playerHasError by remember { mutableStateOf(false) }
+    val liveTvOwnsKeepScreenOnFlag = remember { mutableStateOf(false) }
+    var lastChannelStepEventMs by remember { mutableLongStateOf(0L) }
 
     var currentAttachedPlayerView by remember { mutableStateOf<PlayerView?>(null) }
     var guidePreviewPlayerView by remember { mutableStateOf<PlayerView?>(null) }
@@ -232,11 +522,30 @@ fun LiveTvTvGuide(
 
     val channelListState = rememberLazyListState()
     val showcaseGridState = rememberLazyGridState()
-    val overlayFocusRequester = remember { FocusRequester() }
+    val overlayCategoryRowState = rememberLazyListState()
+    val overlayChannelListState = rememberLazyListState()
+
     val fullscreenFocusRequester = remember { FocusRequester() }
     val optionsFirstFocusRequester = remember { FocusRequester() }
-    val settingsFirstFocusRequester = remember { FocusRequester() }
     val channelFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
+    val overlayCategoryFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
+    val overlayChannelFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
+
+    fun applyLiveTvKeepScreenOn(enable: Boolean) {
+        fullscreenPlayerView?.keepScreenOn = enable
+        val window = context.findActivity()?.window ?: return
+        if (enable) {
+            if (!liveTvOwnsKeepScreenOnFlag.value) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                liveTvOwnsKeepScreenOnFlag.value = true
+            }
+        } else {
+            if (liveTvOwnsKeepScreenOnFlag.value) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                liveTvOwnsKeepScreenOnFlag.value = false
+            }
+        }
+    }
 
     // Keep lastWatchedChannelKey synced with ViewModel key if updated externally
     LaunchedEffect(lastLiveTvChannelKey) {
@@ -245,17 +554,37 @@ fun LiveTvTvGuide(
         }
     }
 
-    // Create shared ExoPlayer once (muted in preview by default)
+    // Create shared ExoPlayer once (muted in preview by default) with playback state listener
     DisposableEffect(Unit) {
         val player = ExoPlayer.Builder(context).build().apply {
             volume = 0f
         }
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                playerPlaybackState = playbackState
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                    playerHasError = false
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playerPlayWhenReady = playWhenReady
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playerHasError = true
+            }
+        }
+        player.addListener(listener)
         exoPlayer = player
         onDispose {
+            applyLiveTvKeepScreenOn(false)
+            runCatching { player.removeListener(listener) }
             currentAttachedPlayerView?.player = null
             currentAttachedPlayerView = null
             guidePreviewPlayerView?.player = null
             showcaseCardPlayerView?.player = null
+            fullscreenPlayerView?.keepScreenOn = false
             fullscreenPlayerView?.player = null
             player.release()
             exoPlayer = null
@@ -293,12 +622,37 @@ fun LiveTvTvGuide(
             player.playbackState == Player.STATE_IDLE ||
             player.playbackState == Player.STATE_ENDED
         if (needsPrepare) {
+            playerHasError = false
             player.stop()
             player.setMediaItem(MediaItem.fromUri(channel.streamUrl))
             player.prepare()
             preparedStreamUrl = channel.streamUrl
         }
         player.playWhenReady = true
+        playerPlayWhenReady = true
+    }
+
+    fun switchFullscreenChannel(channel: LiveTvChannel) {
+        previewChannel = channel
+        lastWatchedChannelKey = DiscoveryCatalogs.liveTvChannelStableKey(channel)
+        infoBarTriggerNonce += 1
+    }
+
+    fun stepFullscreenChannel(delta: Int) {
+        val list = filteredChannels.ifEmpty { channels }
+        if (list.isEmpty()) return
+        if (list.size == 1) {
+            infoBarTriggerNonce += 1
+            return
+        }
+        val currentId = activePreviewChannel?.id
+        val currentIdx = list.indexOfFirst { it.id == currentId }
+        val nextIdx = if (currentIdx < 0) {
+            0
+        } else {
+            ((currentIdx + delta) % list.size + list.size) % list.size
+        }
+        switchFullscreenChannel(list[nextIdx])
     }
 
     fun enterFullscreen(channel: LiveTvChannel) {
@@ -306,6 +660,9 @@ fun LiveTvTvGuide(
         lastWatchedChannelKey = key
         previewChannel = channel
         activeShowcasePreviewKey = null
+        isSidePanelOpen = false
+        isOptionsPanelOpen = false
+        infoBarTriggerNonce += 1
         detachPlayerFrom(guidePreviewPlayerView)
         detachPlayerFrom(showcaseCardPlayerView)
         showcaseCardPlayerView = null
@@ -315,8 +672,10 @@ fun LiveTvTvGuide(
     }
 
     fun exitFullscreenToActiveMode() {
-        isOverlayPanelOpen = false
-        infoBarVisible = false
+        isSidePanelOpen = false
+        isInfoBarVisible = false
+        isOptionsPanelOpen = false
+        applyLiveTvKeepScreenOn(false)
         detachPlayerFrom(fullscreenPlayerView)
         exoPlayer?.volume = 0f
         activeShowcasePreviewKey = null
@@ -324,10 +683,22 @@ fun LiveTvTvGuide(
         onFullscreenToggle(false)
     }
 
-    // Lifecycle observer: ON_STOP stops playback; ON_START safely re-prepares active stream if needed
+    // Fire TV / Android TV screensaver & standby prevention while Live TV fullscreen is actively playing/buffering
+    val shouldKeepScreenOn = isLiveTvFullscreen &&
+        !stoppedByLifecycle &&
+        !playerHasError &&
+        playerPlayWhenReady &&
+        playerPlaybackState != Player.STATE_ENDED &&
+        playerPlaybackState != Player.STATE_IDLE
+
+    LaunchedEffect(shouldKeepScreenOn, fullscreenPlayerView) {
+        applyLiveTvKeepScreenOn(shouldKeepScreenOn)
+    }
+
+    // Lifecycle observer: ON_STOP stops playback & clears keepScreenOn; ON_START safely re-prepares active stream
     val latestIsFullscreen by rememberUpdatedState(isLiveTvFullscreen)
     val latestViewMode by rememberUpdatedState(liveTvViewMode)
-    val latestPreviewChannel by rememberUpdatedState(previewChannel)
+    val latestPreviewChannel by rememberUpdatedState(activePreviewChannel)
     val latestActiveShowcaseKey by rememberUpdatedState(activeShowcasePreviewKey)
     val latestFilteredChannels by rememberUpdatedState(filteredChannels)
     val latestFullscreenView by rememberUpdatedState(fullscreenPlayerView)
@@ -339,8 +710,9 @@ fun LiveTvTvGuide(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    exoPlayer?.stop()
                     stoppedByLifecycle = true
+                    applyLiveTvKeepScreenOn(false)
+                    exoPlayer?.stop()
                 }
                 Lifecycle.Event.ON_START -> {
                     val player = exoPlayer ?: return@LifecycleEventObserver
@@ -381,7 +753,7 @@ fun LiveTvTvGuide(
     // Seed initial preview channel in Guide mode
     LaunchedEffect(filteredChannels, liveTvViewMode, isLiveTvFullscreen) {
         if (isLiveTvFullscreen) return@LaunchedEffect
-        if (liveTvViewMode == LiveTvViewMode.GUIDE_3COL && previewChannel == null && filteredChannels.isNotEmpty()) {
+        if (liveTvViewMode == LiveTvViewMode.GUIDE_3COL && activePreviewChannel == null && filteredChannels.isNotEmpty()) {
             val targetKey = lastWatchedChannelKey ?: lastLiveTvChannelKey
             val initial = targetKey?.let { key ->
                 filteredChannels.firstOrNull {
@@ -405,19 +777,20 @@ fun LiveTvTvGuide(
                 attachPlayerTo(fullscreenPlayerView)
             }
             player.volume = 1f
-            previewChannel?.let { ch ->
+            activePreviewChannel?.let { ch ->
                 prepareAndPlayChannel(ch, fullscreen = true)
             }
         } else {
+            applyLiveTvKeepScreenOn(false)
             detachPlayerFrom(fullscreenPlayerView)
             player.volume = 0f
-            isOverlayPanelOpen = false
-            infoBarVisible = false
+            isSidePanelOpen = false
+            isInfoBarVisible = false
             if (liveTvViewMode == LiveTvViewMode.GUIDE_3COL) {
                 if (guidePreviewPlayerView != null) {
                     attachPlayerTo(guidePreviewPlayerView)
                 }
-                previewChannel?.let { ch ->
+                activePreviewChannel?.let { ch ->
                     prepareAndPlayChannel(ch, fullscreen = false)
                 }
             }
@@ -443,9 +816,9 @@ fun LiveTvTvGuide(
         }
     }
 
-    // Prepare & play when previewChannel changes in Fullscreen or Guide mode
-    LaunchedEffect(previewChannel, isLiveTvFullscreen, liveTvViewMode) {
-        val ch = previewChannel ?: return@LaunchedEffect
+    // Prepare & play when activePreviewChannel changes in Fullscreen or Guide mode
+    LaunchedEffect(activePreviewChannel?.streamUrl, isLiveTvFullscreen, liveTvViewMode) {
+        val ch = activePreviewChannel ?: return@LaunchedEffect
         if (isLiveTvFullscreen || liveTvViewMode == LiveTvViewMode.GUIDE_3COL) {
             prepareAndPlayChannel(ch, fullscreen = isLiveTvFullscreen)
         }
@@ -456,7 +829,6 @@ fun LiveTvTvGuide(
         if (isLiveTvFullscreen) return@LaunchedEffect
         val key = focusedChannelKey
         if (liveTvViewMode == LiveTvViewMode.SHOWCASE_GRID) {
-            // Immediately detach any previous showcase card when focus moves
             if (activeShowcasePreviewKey != null && activeShowcasePreviewKey != key) {
                 activeShowcasePreviewKey = null
                 detachPlayerFrom(showcaseCardPlayerView)
@@ -480,18 +852,48 @@ fun LiveTvTvGuide(
             val ch = filteredChannels.firstOrNull {
                 DiscoveryCatalogs.liveTvChannelStableKey(it) == key || it.id == key
             }
-            if (ch != null && ch.id != previewChannel?.id) {
+            if (ch != null && ch.id != activePreviewChannel?.id) {
                 previewChannel = ch
             }
         }
     }
 
-    // Show fullscreen Info Bar for 3 seconds on channel change
-    LaunchedEffect(previewChannel, isLiveTvFullscreen, isOverlayPanelOpen) {
-        if (isLiveTvFullscreen && !isOverlayPanelOpen) {
-            infoBarVisible = true
+    // Show fullscreen Info Bar & Top-Right Clock/Logo Badge for 3 seconds on channel change or trigger
+    LaunchedEffect(activePreviewChannel?.id, infoBarTriggerNonce, isLiveTvFullscreen, isSidePanelOpen) {
+        if (isLiveTvFullscreen && !isSidePanelOpen) {
+            isInfoBarVisible = true
             delay(3000L)
-            infoBarVisible = false
+            isInfoBarVisible = false
+        }
+    }
+
+    // Side panel focus & scroll transfer when opened in fullscreen
+    LaunchedEffect(isSidePanelOpen) {
+        if (!isSidePanelOpen || !isLiveTvFullscreen) return@LaunchedEffect
+        val activeCatIdx = dynamicCategories.indexOfFirst { it == activeCategory }.coerceAtLeast(0)
+        runCatching { overlayCategoryRowState.scrollToItem(activeCatIdx) }
+
+        val activeChIdx = activePreviewChannel?.let { cur ->
+            filteredChannels.indexOfFirst { it.id == cur.id }
+        }?.takeIf { it >= 0 } ?: 0
+
+        if (filteredChannels.isNotEmpty()) {
+            runCatching { overlayChannelListState.scrollToItem(activeChIdx) }
+            val targetKey = DiscoveryCatalogs.liveTvChannelStableKey(filteredChannels[activeChIdx])
+            repeat(10) { attempt ->
+                delay(if (attempt == 0) 60L else 40L)
+                val chReq = overlayChannelFocusRequesters[targetKey]
+                if (chReq != null && chReq.safeRequestFocus()) return@LaunchedEffect
+                val firstKey = filteredChannels.firstOrNull()?.let { DiscoveryCatalogs.liveTvChannelStableKey(it) }
+                val firstReq = firstKey?.let { overlayChannelFocusRequesters[it] }
+                if (firstReq != null && firstReq.safeRequestFocus()) return@LaunchedEffect
+            }
+        }
+        repeat(6) { attempt ->
+            delay(if (attempt == 0) 50L else 40L)
+            val catReq = overlayCategoryFocusRequesters[activeCategory]
+                ?: dynamicCategories.firstOrNull()?.let { overlayCategoryFocusRequesters[it] }
+            if (catReq != null && catReq.safeRequestFocus()) return@LaunchedEffect
         }
     }
 
@@ -586,46 +988,47 @@ fun LiveTvTvGuide(
                 channelListState.scrollToItem(targetIdx)
             }
         }
-        repeat(12) { attempt ->
-            delay(if (attempt == 0) 50L else 40L)
-            val req = channelFocusRequesters[resolvedKey]
-            if (req != null && req.safeRequestFocus()) {
-                onItemFocused(req)
-                if (hasLocalReturn) localReturnFocusNonce = 0
-                if (hasExternalReturn) onLiveTvReturnScrollConsumed()
-                return@LaunchedEffect
-            }
-            if (contentEntryFocusRequester.safeRequestFocus()) {
-                onItemFocused(contentEntryFocusRequester)
-                if (hasLocalReturn) localReturnFocusNonce = 0
-                if (hasExternalReturn) onLiveTvReturnScrollConsumed()
-                return@LaunchedEffect
+        if (isTv) {
+            repeat(12) { attempt ->
+                delay(if (attempt == 0) 50L else 40L)
+                val req = channelFocusRequesters[resolvedKey]
+                if (req != null && req.safeRequestFocus()) {
+                    onItemFocused(req)
+                    if (hasLocalReturn) localReturnFocusNonce = 0
+                    if (hasExternalReturn) onLiveTvReturnScrollConsumed()
+                    return@LaunchedEffect
+                }
+                if (contentEntryFocusRequester.safeRequestFocus()) {
+                    onItemFocused(contentEntryFocusRequester)
+                    if (hasLocalReturn) localReturnFocusNonce = 0
+                    if (hasExternalReturn) onLiveTvReturnScrollConsumed()
+                    return@LaunchedEffect
+                }
             }
         }
         if (hasLocalReturn) localReturnFocusNonce = 0
         if (hasExternalReturn) onLiveTvReturnScrollConsumed()
     }
 
-    // Back handler priority: Options -> Settings -> Side Panel (stays fullscreen) -> Exit Fullscreen
-    BackHandler(enabled = isOptionsPanelOpen || isSettingsPanelOpen || isOverlayPanelOpen || isLiveTvFullscreen) {
+    // Back handler priority: Options -> Side Panel (stays fullscreen) -> Exit Fullscreen
+    BackHandler(enabled = isOptionsPanelOpen || isSidePanelOpen || isLiveTvFullscreen) {
         when {
             isOptionsPanelOpen -> {
                 isOptionsPanelOpen = false
-                if (isLiveTvFullscreen && !isOverlayPanelOpen) {
+                if (isLiveTvFullscreen && !isSidePanelOpen && isTv) {
                     scope.launch {
                         delay(50L)
                         fullscreenFocusRequester.safeRequestFocus()
                     }
                 }
             }
-            isSettingsPanelOpen -> {
-                isSettingsPanelOpen = false
-            }
-            isOverlayPanelOpen -> {
-                isOverlayPanelOpen = false
-                scope.launch {
-                    delay(50L)
-                    fullscreenFocusRequester.safeRequestFocus()
+            isSidePanelOpen -> {
+                isSidePanelOpen = false
+                if (isTv) {
+                    scope.launch {
+                        delay(50L)
+                        fullscreenFocusRequester.safeRequestFocus()
+                    }
                 }
             }
             isLiveTvFullscreen -> {
@@ -634,8 +1037,8 @@ fun LiveTvTvGuide(
         }
     }
 
-    val entryTargetKey = remember(filteredChannels, lastWatchedChannelKey, lastLiveTvChannelKey, previewChannel) {
-        val candidate = lastWatchedChannelKey ?: lastLiveTvChannelKey ?: previewChannel?.let {
+    val entryTargetKey = remember(filteredChannels, lastWatchedChannelKey, lastLiveTvChannelKey, activePreviewChannel) {
+        val candidate = lastWatchedChannelKey ?: lastLiveTvChannelKey ?: activePreviewChannel?.let {
             DiscoveryCatalogs.liveTvChannelStableKey(it)
         }
         if (!candidate.isNullOrBlank() && filteredChannels.any {
@@ -648,195 +1051,266 @@ fun LiveTvTvGuide(
         }
     }
 
+    val browseContainerPaddingModifier = if (isTv) {
+        Modifier.tvSafeOverscanPadding(isTv = true, horizontal = 14.dp, vertical = 6.dp)
+    } else {
+        Modifier
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom
+                )
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (!isLiveTvFullscreen) {
             if (liveTvViewMode == LiveTvViewMode.SHOWCASE_GRID) {
-                // --- MODE B: SHOWCASE GRID (GÖRSEL VİTRİN) ---
+                // --- MODE B: SHOWCASE GRID (GÖRSEL VİTRİN - 2 TOP ROWS + EXACT 3x2 GRID) ---
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color(0xFF070B19))
-                        .tvSafeOverscanPadding(isTv = true, horizontal = 18.dp, vertical = 8.dp)
+                        .then(browseContainerPaddingModifier)
                 ) {
-                    // Top bar: Title + horizontal category chips + View Switch & Settings icons
+                    // Row 1: Left "Canlı TV" | Right Clock + Wi-Fi + FALCON TV + View Switch Icon ONLY
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 10.dp),
+                            .padding(horizontal = 4.dp, vertical = if (isTv) 2.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Canlı TV",
                             color = Color.White,
-                            fontSize = 22.sp,
+                            fontSize = if (isTv) 22.sp else 18.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(end = 12.dp)
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            itemsIndexed(
-                                items = showcaseCategories,
-                                key = { _, cat -> "showcase_cat_$cat" }
-                            ) { _, cat ->
-                                val isSelected = cat == activeCategory
-                                val chipShape = RoundedCornerShape(18.dp)
-                                var isChipFocused by remember { mutableStateOf(false) }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        LiveTvTopRightActions(
+                            isTv = isTv,
+                            clockText = clockText,
+                            liveTvViewMode = liveTvViewMode,
+                            onToggleViewMode = {
+                                onLiveTvViewModeChange(LiveTvViewMode.GUIDE_3COL)
+                            }
+                        )
+                    }
+
+                    // Row 2: Full-width horizontally scrollable dynamic category chips
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (isTv) 4.dp else 2.dp, bottom = if (isTv) 4.dp else 2.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        itemsIndexed(
+                            items = dynamicCategories,
+                            key = { _, cat -> "showcase_cat_$cat" }
+                        ) { _, cat ->
+                            val isSelected = cat == activeCategory
+                            val chipShape = RoundedCornerShape(18.dp)
+                            var isChipFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .tvFocusHighlight(
+                                        shape = chipShape,
+                                        borderColor = ELECTRIC_BLUE,
+                                        borderWidth = 2.dp,
+                                        scaleOnFocus = 1.04f,
+                                        isTv = isTv
+                                    )
+                                    .onFocusChanged { isChipFocused = it.isFocused }
+                                    .clip(chipShape)
+                                    .background(
+                                        when {
+                                            isChipFocused -> ELECTRIC_BLUE_FILL
+                                            isSelected -> Color(0xCC007AFF)
+                                            else -> Color(0x1EFFFFFF)
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isSelected || isChipFocused) 1.5.dp else 1.dp,
+                                        color = if (isSelected || isChipFocused) ELECTRIC_BLUE else Color.White.copy(alpha = 0.14f),
+                                        shape = chipShape
+                                    )
+                                    .clickable { selectCategoryInternal(cat) }
+                                    .padding(
+                                        horizontal = if (isTv) 14.dp else 11.dp,
+                                        vertical = if (isTv) 6.dp else 5.dp
+                                    )
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (cat == FAVORITES_CATEGORY) {
+                                        Icon(
+                                            imageVector = Icons.Default.Star,
+                                            contentDescription = null,
+                                            tint = if (isSelected || isChipFocused) Color(0xFFFDE047) else Color(0xFFFBBF24),
+                                            modifier = Modifier
+                                                .size(if (isTv) 14.dp else 12.dp)
+                                                .padding(end = 4.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = categoryDisplayLabel(cat),
+                                        color = if (isSelected || isChipFocused) Color.White else Color(0xFFCBD5E1),
+                                        fontSize = if (isTv) 13.sp else 11.sp,
+                                        fontWeight = if (isSelected || isChipFocused) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Exact 3x2 Showcase Grid + bottom-right hint bar
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        val rowSpacing = if (isTv) 12.dp else 8.dp
+                        val colSpacing = if (isTv) 14.dp else 10.dp
+                        val gridVerticalPad = if (isTv) 8.dp else 6.dp
+                        val gridHorizontalPad = if (isTv) 10.dp else 6.dp
+                        val hintRowHeight = if (isTv) 22.dp else 18.dp
+                        val availableGridHeight = (maxHeight - hintRowHeight).coerceAtLeast(140.dp)
+                        val rawRowHeight = (availableGridHeight - rowSpacing - (gridVerticalPad * 2)) / 2f
+                        val cardHeight = if (maxHeight < 480.dp) {
+                            rawRowHeight.coerceAtLeast(136.dp)
+                        } else {
+                            rawRowHeight.coerceAtLeast(120.dp)
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (filteredChannels.isEmpty()) {
                                 Box(
                                     modifier = Modifier
-                                        .tvFocusHighlight(
-                                            shape = chipShape,
-                                            borderColor = Color(0xFF38BDF8),
-                                            borderWidth = 2.dp,
-                                            scaleOnFocus = 1.05f
-                                        )
-                                        .onFocusChanged { isChipFocused = it.isFocused }
-                                        .clip(chipShape)
-                                        .background(
-                                            when {
-                                                isChipFocused -> Color(0xFF007AFF)
-                                                isSelected -> Color(0x55007AFF)
-                                                else -> Color(0x1EFFFFFF)
-                                            }
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isSelected || isChipFocused) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.14f),
-                                            shape = chipShape
-                                        )
-                                        .clickable { selectCategoryInternal(cat) }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (cat == FAVORITES_CATEGORY) {
-                                            Icon(
-                                                imageVector = Icons.Default.Star,
-                                                contentDescription = null,
-                                                tint = if (isSelected || isChipFocused) Color(0xFFFACC15) else Color(0xFFFBBF24),
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .padding(end = 4.dp)
-                                            )
+                                    Text(
+                                        text = if (isFavoritesFilterActive) {
+                                            "Henüz favori canlı TV kanalı eklenmedi."
+                                        } else {
+                                            "Bu kategoride kanal bulunamadı."
+                                        },
+                                        color = Color.LightGray,
+                                        fontSize = if (isTv) 16.sp else 13.sp
+                                    )
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    state = showcaseGridState,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    contentPadding = PaddingValues(
+                                        horizontal = gridHorizontalPad,
+                                        vertical = gridVerticalPad
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(colSpacing),
+                                    verticalArrangement = Arrangement.spacedBy(rowSpacing)
+                                ) {
+                                    gridItemsIndexed(
+                                        items = filteredChannels,
+                                        key = { _, ch -> "showcase_${ch.id}" }
+                                    ) { _, channel ->
+                                        val stableKey = DiscoveryCatalogs.liveTvChannelStableKey(channel)
+                                        val cardRequester = remember(stableKey) { FocusRequester() }
+                                        val isEntryTarget = stableKey == entryTargetKey
+                                        val isFav = isChannelFavorite(channel, favoriteKeySet)
+                                        val resolvedEpg = resolveChannelEpg(channel, liveTvEpgMap, epgNowMs)
+
+                                        DisposableEffect(stableKey) {
+                                            channelFocusRequesters[stableKey] = cardRequester
+                                            onDispose {
+                                                if (channelFocusRequesters[stableKey] === cardRequester) {
+                                                    channelFocusRequesters.remove(stableKey)
+                                                }
+                                            }
                                         }
-                                        Text(
-                                            text = categoryDisplayLabel(cat),
-                                            color = if (isSelected || isChipFocused) Color.White else Color.LightGray,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (isSelected || isChipFocused) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = 1
+
+                                        val showLivePreview = !isLiveTvFullscreen &&
+                                            liveTvViewMode == LiveTvViewMode.SHOWCASE_GRID &&
+                                            activeShowcasePreviewKey == stableKey &&
+                                            focusedChannelKey == stableKey
+
+                                        LiveTvShowcaseCard(
+                                            isTv = isTv,
+                                            channel = channel,
+                                            cardHeight = cardHeight,
+                                            isFavorite = isFav,
+                                            epgInfo = resolvedEpg.info,
+                                            activeProgram = resolvedEpg.activeProgram,
+                                            nextProgram = resolvedEpg.nextProgram,
+                                            epgNowMs = epgNowMs,
+                                            showLivePreview = showLivePreview,
+                                            exoPlayer = exoPlayer,
+                                            cardFocusRequester = cardRequester,
+                                            entryFocusRequester = if (isEntryTarget) contentEntryFocusRequester else null,
+                                            onCardFocused = {
+                                                focusedChannelKey = stableKey
+                                                onItemFocused(cardRequester)
+                                            },
+                                            onCardUnfocused = {
+                                                if (focusedChannelKey == stableKey) {
+                                                    focusedChannelKey = null
+                                                }
+                                                if (activeShowcasePreviewKey == stableKey) {
+                                                    activeShowcasePreviewKey = null
+                                                }
+                                            },
+                                            onAttachPlayerView = { view ->
+                                                showcaseCardPlayerView = view
+                                                attachPlayerTo(view)
+                                                exoPlayer?.volume = 0f
+                                            },
+                                            onDetachPlayerView = { view ->
+                                                detachPlayerFrom(view)
+                                                if (showcaseCardPlayerView === view) {
+                                                    showcaseCardPlayerView = null
+                                                }
+                                            },
+                                            onShortClick = {
+                                                enterFullscreen(channel)
+                                            },
+                                            onLongPress = {
+                                                optionsTargetChannel = channel
+                                                isOptionsPanelOpen = true
+                                            }
                                         )
                                     }
                                 }
                             }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        LiveTvTopRightActions(
-                            liveTvViewMode = liveTvViewMode,
-                            onToggleViewMode = {
-                                onLiveTvViewModeChange(LiveTvViewMode.GUIDE_3COL)
-                            },
-                            onOpenSettings = { isSettingsPanelOpen = true }
-                        )
-                    }
 
-                    // 3x2 Showcase Grid of 16:9 Live TV Cards
-                    if (filteredChannels.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isFavoritesFilterActive) {
-                                    "Henüz favori canlı TV kanalı eklenmedi."
-                                } else {
-                                    "Bu kategoride kanal bulunamadı."
-                                },
-                                color = Color.LightGray,
-                                fontSize = 16.sp
-                            )
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            state = showcaseGridState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            gridItemsIndexed(
-                                items = filteredChannels,
-                                key = { _, ch -> "showcase_${ch.id}" }
-                            ) { _, channel ->
-                                val stableKey = DiscoveryCatalogs.liveTvChannelStableKey(channel)
-                                val cardRequester = remember(stableKey) { FocusRequester() }
-                                val isEntryTarget = stableKey == entryTargetKey
-                                val isFav = isChannelFavorite(channel, favoriteKeySet)
-                                val epgInfo = lookupChannelEpg(channel, liveTvEpgMap)
-                                val activeProgram = epgInfo?.activeAt(epgNowMs) ?: epgInfo?.currentProgram
-                                val nextProgram = epgInfo?.upcomingAfter(epgNowMs)
-                                    ?: epgInfo?.upcomingPrograms?.firstOrNull { it != activeProgram }
-                                    ?: epgInfo?.nextProgram?.takeIf { it != activeProgram }
-
-                                DisposableEffect(stableKey) {
-                                    channelFocusRequesters[stableKey] = cardRequester
-                                    onDispose {
-                                        if (channelFocusRequesters[stableKey] === cardRequester) {
-                                            channelFocusRequesters.remove(stableKey)
-                                        }
-                                    }
-                                }
-
-                                val showLivePreview = !isLiveTvFullscreen &&
-                                    liveTvViewMode == LiveTvViewMode.SHOWCASE_GRID &&
-                                    activeShowcasePreviewKey == stableKey &&
-                                    focusedChannelKey == stableKey
-
-                                LiveTvShowcaseCard(
-                                    channel = channel,
-                                    isFavorite = isFav,
-                                    activeProgram = activeProgram,
-                                    nextProgram = nextProgram,
-                                    epgNowMs = epgNowMs,
-                                    showLivePreview = showLivePreview,
-                                    exoPlayer = exoPlayer,
-                                    cardFocusRequester = cardRequester,
-                                    entryFocusRequester = if (isEntryTarget) contentEntryFocusRequester else null,
-                                    onCardFocused = {
-                                        focusedChannelKey = stableKey
-                                        onItemFocused(cardRequester)
+                            // Bottom-right hint bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(hintRowHeight)
+                                    .padding(horizontal = gridHorizontalPad),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isTv) {
+                                        "OK: İzle • OK (Basılı Tut): Seçenekler"
+                                    } else {
+                                        "Dokun: İzle • Basılı Tut: Seçenekler"
                                     },
-                                    onCardUnfocused = {
-                                        if (focusedChannelKey == stableKey) {
-                                            focusedChannelKey = null
-                                        }
-                                        if (activeShowcasePreviewKey == stableKey) {
-                                            activeShowcasePreviewKey = null
-                                        }
-                                    },
-                                    onAttachPlayerView = { view ->
-                                        showcaseCardPlayerView = view
-                                        attachPlayerTo(view)
-                                        exoPlayer?.volume = 0f
-                                    },
-                                    onDetachPlayerView = { view ->
-                                        detachPlayerFrom(view)
-                                        if (showcaseCardPlayerView === view) {
-                                            showcaseCardPlayerView = null
-                                        }
-                                    },
-                                    onShortClick = {
-                                        enterFullscreen(channel)
-                                    },
-                                    onLongPress = {
-                                        optionsTargetChannel = channel
-                                        isOptionsPanelOpen = true
-                                    }
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = if (isTv) 11.sp else 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -848,23 +1322,33 @@ fun LiveTvTvGuide(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color(0xFF070B19))
-                        .tvSafeOverscanPadding(isTv = true, horizontal = 14.dp, vertical = 6.dp)
+                        .then(browseContainerPaddingModifier)
                 ) {
                     // Left Column: Categories
                     Column(
                         modifier = Modifier
-                            .weight(0.2f)
+                            .weight(if (isTv) 0.21f else 0.23f)
                             .fillMaxHeight()
-                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                            .padding(
+                                horizontal = if (isTv) 10.dp else 6.dp,
+                                vertical = if (isTv) 10.dp else 6.dp
+                            )
                     ) {
-                        Text("Canlı TV", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Canlı TV",
+                            color = Color.White,
+                            fontSize = if (isTv) 22.sp else 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(if (isTv) 12.dp else 6.dp))
                         LazyColumn(
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 4.dp)
                         ) {
                             itemsIndexed(
-                                items = guideCategories,
+                                items = dynamicCategories,
                                 key = { _, cat -> "guide_cat_$cat" }
                             ) { _, cat ->
                                 val isSelected = cat == activeCategory
@@ -875,24 +1359,28 @@ fun LiveTvTvGuide(
                                         .fillMaxWidth()
                                         .tvFocusHighlight(
                                             shape = catShape,
-                                            borderColor = Color(0xFF38BDF8),
+                                            borderColor = ELECTRIC_BLUE,
                                             borderWidth = 2.dp,
-                                            scaleOnFocus = 1.03f
+                                            scaleOnFocus = 1.03f,
+                                            isTv = isTv
                                         )
                                         .onFocusChanged {
                                             isFocused = it.isFocused
-                                            if (it.isFocused) selectCategoryInternal(cat)
+                                            if (it.isFocused && isTv) selectCategoryInternal(cat)
                                         }
                                         .clip(catShape)
                                         .background(
                                             when {
-                                                isFocused -> Color(0xFF007AFF)
-                                                isSelected -> Color(0x33007AFF)
+                                                isFocused -> ELECTRIC_BLUE_FILL
+                                                isSelected -> Color(0x40007AFF)
                                                 else -> Color.Transparent
                                             }
                                         )
                                         .clickable { selectCategoryInternal(cat) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(
+                                            horizontal = if (isTv) 12.dp else 8.dp,
+                                            vertical = if (isTv) 10.dp else 7.dp
+                                        ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if (cat == FAVORITES_CATEGORY) {
@@ -901,14 +1389,14 @@ fun LiveTvTvGuide(
                                             contentDescription = null,
                                             tint = Color(0xFFFACC15),
                                             modifier = Modifier
-                                                .size(15.dp)
-                                                .padding(end = 6.dp)
+                                                .size(if (isTv) 15.dp else 13.dp)
+                                                .padding(end = 5.dp)
                                         )
                                     }
                                     Text(
                                         text = categoryDisplayLabel(cat),
-                                        color = if (isFocused || isSelected) Color.White else Color.Gray,
-                                        fontSize = 14.sp,
+                                        color = if (isFocused || isSelected) Color.White else Color(0xFF94A3B8),
+                                        fontSize = if (isTv) 14.sp else 12.sp,
                                         fontWeight = if (isFocused || isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -921,9 +1409,9 @@ fun LiveTvTvGuide(
                     // Middle Column: Channels
                     Column(
                         modifier = Modifier
-                            .weight(0.45f)
+                            .weight(if (isTv) 0.43f else 0.42f)
                             .fillMaxHeight()
-                            .padding(vertical = 12.dp)
+                            .padding(vertical = if (isTv) 10.dp else 6.dp)
                     ) {
                         if (filteredChannels.isEmpty()) {
                             Box(
@@ -937,14 +1425,19 @@ fun LiveTvTvGuide(
                                         "Bu kategoride kanal yok"
                                     },
                                     color = Color.LightGray,
-                                    fontSize = 15.sp
+                                    fontSize = if (isTv) 15.sp else 13.sp
                                 )
                             }
                         } else {
                             LazyColumn(
                                 state = channelListState,
-                                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 120.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                contentPadding = PaddingValues(
+                                    start = if (isTv) 10.dp else 6.dp,
+                                    end = if (isTv) 10.dp else 6.dp,
+                                    top = 4.dp,
+                                    bottom = if (isTv) 100.dp else 40.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp)
                             ) {
                                 itemsIndexed(
                                     items = filteredChannels,
@@ -956,8 +1449,8 @@ fun LiveTvTvGuide(
                                     val isFav = isChannelFavorite(channel, favoriteKeySet)
                                     var isFocused by remember { mutableStateOf(false) }
                                     var longPressHandled by remember { mutableStateOf(false) }
-                                    val epgInfo = lookupChannelEpg(channel, liveTvEpgMap)
-                                    val activeProg = epgInfo?.activeAt(epgNowMs) ?: epgInfo?.currentProgram
+                                    val resolvedEpg = resolveChannelEpg(channel, liveTvEpgMap, epgNowMs)
+                                    val isSelectedPreview = activePreviewChannel?.id == channel.id
                                     val rowShape = RoundedCornerShape(10.dp)
 
                                     DisposableEffect(stableKey) {
@@ -978,9 +1471,10 @@ fun LiveTvTvGuide(
                                             )
                                             .tvFocusHighlight(
                                                 shape = rowShape,
-                                                borderColor = Color(0xFF38BDF8),
+                                                borderColor = ELECTRIC_BLUE,
                                                 borderWidth = 2.dp,
-                                                scaleOnFocus = 1.02f
+                                                scaleOnFocus = 1.02f,
+                                                isTv = isTv
                                             )
                                             .onFocusChanged {
                                                 isFocused = it.isFocused
@@ -1021,26 +1515,38 @@ fun LiveTvTvGuide(
                                                 }
                                             }
                                             .clip(rowShape)
-                                            .background(if (isFocused) Color(0x44007AFF) else Color(0x1AFFFFFF))
-                                            .clickable { enterFullscreen(channel) }
-                                            .padding(10.dp),
+                                            .background(
+                                                when {
+                                                    isFocused -> Color(0x44007AFF)
+                                                    isSelectedPreview -> Color(0x28007AFF)
+                                                    else -> Color(0x1AFFFFFF)
+                                                }
+                                            )
+                                            .combinedClickable(
+                                                onClick = { enterFullscreen(channel) },
+                                                onLongClick = {
+                                                    optionsTargetChannel = channel
+                                                    isOptionsPanelOpen = true
+                                                }
+                                            )
+                                            .padding(if (isTv) 10.dp else 7.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AsyncImage(
-                                            model = channel.logoUrl,
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                                .size(46.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(Color.White.copy(alpha = 0.1f)),
-                                            contentScale = ContentScale.Fit
+                                        LiveTvChannelLogo(
+                                            channel = channel,
+                                            epgInfo = resolvedEpg.info,
+                                            modifier = Modifier.size(if (isTv) 44.dp else 34.dp),
+                                            shape = RoundedCornerShape(7.dp),
+                                            monogramFontSize = if (isTv) 12.sp else 10.sp,
+                                            logoPadding = if (isTv) 4.dp else 3.dp
                                         )
-                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Spacer(modifier = Modifier.width(if (isTv) 12.dp else 8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(
                                                     text = channel.name,
                                                     color = Color.White,
+                                                    fontSize = if (isTv) 15.sp else 13.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -1052,14 +1558,14 @@ fun LiveTvTvGuide(
                                                         imageVector = Icons.Default.Star,
                                                         contentDescription = "Favori",
                                                         tint = Color(0xFFFACC15),
-                                                        modifier = Modifier.size(14.dp)
+                                                        modifier = Modifier.size(if (isTv) 14.dp else 12.dp)
                                                     )
                                                 }
                                             }
                                             Text(
-                                                text = activeProg?.title ?: "Program bilgisi yok",
-                                                color = Color.LightGray,
-                                                fontSize = 12.sp,
+                                                text = resolvedEpg.activeProgram?.title ?: "Program bilgisi yok",
+                                                color = Color(0xFFCBD5E1),
+                                                fontSize = if (isTv) 12.sp else 10.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -1070,38 +1576,47 @@ fun LiveTvTvGuide(
                         }
                     }
 
-                    // Right Column: Live Preview & Top-Right Bar
+                    // Right Column: Header + Live Preview + Active & Upcoming EPG (3-4 programs)
                     Column(
                         modifier = Modifier
-                            .weight(0.35f)
+                            .weight(if (isTv) 0.36f else 0.35f)
                             .fillMaxHeight()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(
+                                horizontal = if (isTv) 12.dp else 6.dp,
+                                vertical = if (isTv) 10.dp else 6.dp
+                            )
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Spacer(modifier = Modifier.weight(1f))
                             LiveTvTopRightActions(
+                                isTv = isTv,
+                                clockText = clockText,
                                 liveTvViewMode = liveTvViewMode,
                                 onToggleViewMode = {
                                     onLiveTvViewModeChange(LiveTvViewMode.SHOWCASE_GRID)
                                 },
-                                onOpenSettings = { isSettingsPanelOpen = true }
+                                compact = true
                             )
                         }
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(if (isTv) 10.dp else 6.dp))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color.Black)
+                                .clickable(enabled = activePreviewChannel != null) {
+                                    activePreviewChannel?.let { enterFullscreen(it) }
+                                }
                         ) {
                             AndroidView(
                                 factory = { ctx ->
-                                    PlayerView(ctx).apply {
-                                        useController = false
+                                    createLiveTvPlayerView(ctx, preferTextureView = true).apply {
                                         guidePreviewPlayerView = this
                                         if (!isLiveTvFullscreen && liveTvViewMode == LiveTvViewMode.GUIDE_3COL) {
                                             attachPlayerTo(this)
@@ -1135,54 +1650,99 @@ fun LiveTvTvGuide(
                                 Text("● CANLI", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        previewChannel?.let { ch ->
-                            val epg = lookupChannelEpg(ch, liveTvEpgMap)
-                            val activeProg = epg?.activeAt(epgNowMs) ?: epg?.currentProgram
-                            val nextProg = epg?.upcomingAfter(epgNowMs)
-                                ?: epg?.upcomingPrograms?.firstOrNull { it != activeProg }
-                                ?: epg?.nextProgram?.takeIf { it != activeProg }
-                            Text(ch.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = activeProg?.title ?: "Program bilgisi yok",
-                                color = Color.LightGray,
-                                fontSize = 14.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (activeProg != null) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(if (isTv) 10.dp else 6.dp))
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            activePreviewChannel?.let { ch ->
+                                val resolvedEpg = resolveChannelEpg(ch, liveTvEpgMap, epgNowMs)
+                                val activeProg = resolvedEpg.activeProgram
+                                val upcomingList = resolvedEpg.upcomingPrograms.take(4)
+
                                 Text(
-                                    text = activeProg.timeRangeLabel(),
-                                    color = Color(0xFF38BDF8),
-                                    fontSize = 12.sp
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color.White.copy(alpha = 0.2f))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(activeProg.progressAt(epgNowMs))
-                                            .fillMaxHeight()
-                                            .background(Color(0xFF38BDF8))
-                                    )
-                                }
-                            }
-                            if (nextProg != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "Sonraki: ${formatClockTime(nextProg.startTime)} ${nextProg.title}",
-                                    color = Color.Gray,
-                                    fontSize = 12.sp,
+                                    text = ch.name,
+                                    color = Color.White,
+                                    fontSize = if (isTv) 18.sp else 14.sp,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = activeProg?.title ?: "Program bilgisi yok",
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = if (isTv) 13.sp else 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (activeProg != null) {
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = activeProg.timeRangeLabel(),
+                                            color = ELECTRIC_BLUE,
+                                            fontSize = if (isTv) 11.sp else 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(3.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(Color.White.copy(alpha = 0.2f))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(activeProg.progressAt(epgNowMs))
+                                                    .fillMaxHeight()
+                                                    .background(ELECTRIC_BLUE)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (upcomingList.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(if (isTv) 10.dp else 6.dp))
+                                    Text(
+                                        text = "Sıradaki Programlar",
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = if (isTv) 11.sp else 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    upcomingList.forEach { prog ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = formatClockTime(prog.startTime),
+                                                color = ELECTRIC_BLUE,
+                                                fontSize = if (isTv) 11.sp else 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.width(if (isTv) 42.dp else 36.dp)
+                                            )
+                                            Text(
+                                                text = prog.title,
+                                                color = Color(0xFFCBD5E1),
+                                                fontSize = if (isTv) 12.sp else 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1190,212 +1750,508 @@ fun LiveTvTvGuide(
             }
         } else {
             // --- FULLSCREEN MODE ---
+            val fullscreenOverlayInsetsModifier = if (isTv) {
+                Modifier.padding(28.dp)
+            } else {
+                Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(14.dp)
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .focusRequester(fullscreenFocusRequester)
-                    .focusable()
                     .onPreviewKeyEvent { ev ->
-                        if (!isOverlayPanelOpen && !isOptionsPanelOpen && !isSettingsPanelOpen && ev.type == KeyEventType.KeyUp) {
-                            when (ev.nativeKeyEvent.keyCode) {
-                                KeyEvent.KEYCODE_DPAD_LEFT,
-                                KeyEvent.KEYCODE_DPAD_CENTER,
-                                KeyEvent.KEYCODE_ENTER,
-                                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                                    isOverlayPanelOpen = true
-                                    true
+                        val keyCode = ev.nativeKeyEvent.keyCode
+                        // Remote CH+/CH- (and PAGE_UP/PAGE_DOWN) direct channel zapping in fullscreen
+                        if (isChannelUpKeyCode(keyCode) || isChannelDownKeyCode(keyCode)) {
+                            if (ev.type == KeyEventType.KeyDown) {
+                                val now = ev.nativeKeyEvent.eventTime
+                                val isInitial = ev.nativeKeyEvent.repeatCount == 0
+                                if (isInitial || (now - lastChannelStepEventMs) >= CHANNEL_REPEAT_THROTTLE_MS) {
+                                    lastChannelStepEventMs = now
+                                    if (isOptionsPanelOpen) isOptionsPanelOpen = false
+                                    stepFullscreenChannel(if (isChannelUpKeyCode(keyCode)) +1 else -1)
                                 }
-                                KeyEvent.KEYCODE_DPAD_UP -> {
-                                    val idx = filteredChannels.indexOfFirst { it.id == previewChannel?.id }
-                                    if (idx > 0) {
-                                        val nextCh = filteredChannels[idx - 1]
-                                        previewChannel = nextCh
-                                        lastWatchedChannelKey = DiscoveryCatalogs.liveTvChannelStableKey(nextCh)
-                                    }
-                                    true
-                                }
-                                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    val idx = filteredChannels.indexOfFirst { it.id == previewChannel?.id }
-                                    if (idx in 0 until filteredChannels.lastIndex) {
-                                        val nextCh = filteredChannels[idx + 1]
-                                        previewChannel = nextCh
-                                        lastWatchedChannelKey = DiscoveryCatalogs.liveTvChannelStableKey(nextCh)
-                                    }
-                                    true
-                                }
-                                else -> false
                             }
-                        } else {
-                            false
+                            return@onPreviewKeyEvent true
                         }
+                        false
                     }
             ) {
-                // Fullscreen PlayerView (animation-free attach/detach of shared ExoPlayer)
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            fullscreenPlayerView = this
-                            if (isLiveTvFullscreen) {
-                                attachPlayerTo(this)
-                                exoPlayer?.volume = 1f
-                            }
-                        }
-                    },
-                    update = { view ->
-                        fullscreenPlayerView = view
-                        if (isLiveTvFullscreen) {
-                            attachPlayerTo(view)
-                            exoPlayer?.volume = 1f
-                        } else {
-                            detachPlayerFrom(view)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-                DisposableEffect(Unit) {
-                    onDispose {
-                        detachPlayerFrom(fullscreenPlayerView)
-                        fullscreenPlayerView = null
-                    }
-                }
-
-                // Top Right: Channel Logo & Clock
-                Row(
+                // Background Fullscreen Video & Key Listener (disabled from stealing focus while Side Panel or Options is open)
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(32.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    var timeString by remember {
-                        mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()))
-                    }
-                    LaunchedEffect(Unit) {
-                        while (true) {
-                            delay(1000L)
-                            timeString = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                        .fillMaxSize()
+                        .focusProperties {
+                            canFocus = !isSidePanelOpen && !isOptionsPanelOpen
                         }
-                    }
-                    previewChannel?.let { ch ->
-                        AsyncImage(
-                            model = ch.logoUrl,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.5f)),
-                            contentScale = ContentScale.Fit
-                        )
-                        Spacer(modifier = Modifier.width(16.dp))
-                    }
-                    Text(timeString, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                }
-
-                // Simulated Frosted-Glass Side Panel (no Modifier.blur / RenderEffect for Fire OS 8 / API 30)
-                AnimatedVisibility(
-                    visible = isOverlayPanelOpen,
-                    modifier = Modifier.align(Alignment.CenterStart)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(0.35f)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xE6070B19), Color(0xB3070B19), Color(0x73070B19))
-                                )
-                            )
-                            .border(1.dp, Color.White.copy(alpha = 0.12f))
-                            .onPreviewKeyEvent { ev ->
-                                // Pressing Right anywhere inside Side Panel closes ONLY the Side Panel
-                                if (ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                                    if (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) {
-                                        isOverlayPanelOpen = false
-                                        scope.launch {
-                                            delay(40L)
-                                            fullscreenFocusRequester.safeRequestFocus()
-                                        }
-                                        return@onPreviewKeyEvent true
+                        .focusRequester(fullscreenFocusRequester)
+                        .focusable(enabled = !isSidePanelOpen && !isOptionsPanelOpen)
+                        .onPreviewKeyEvent { ev ->
+                            if (isSidePanelOpen || isOptionsPanelOpen) return@onPreviewKeyEvent false
+                            val keyCode = ev.nativeKeyEvent.keyCode
+                            if (ev.type == KeyEventType.KeyUp) {
+                                when (keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT,
+                                    KeyEvent.KEYCODE_DPAD_CENTER,
+                                    KeyEvent.KEYCODE_ENTER,
+                                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                        isSidePanelOpen = true
+                                        true
                                     }
+                                    KeyEvent.KEYCODE_DPAD_UP -> {
+                                        stepFullscreenChannel(-1)
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        stepFullscreenChannel(+1)
+                                        true
+                                    }
+                                    else -> false
                                 }
+                            } else {
                                 false
                             }
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp)
-                        ) {
-                            Text("FALCON TV", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Canlı Yayın", color = Color(0xFF38BDF8), fontSize = 13.sp)
-                            Spacer(modifier = Modifier.height(18.dp))
+                        }
+                        .then(
+                            if (!isTv) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (isSidePanelOpen) {
+                                        isSidePanelOpen = false
+                                    } else if (isInfoBarVisible) {
+                                        isInfoBarVisible = false
+                                    } else {
+                                        infoBarTriggerNonce += 1
+                                        isInfoBarVisible = true
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            createLiveTvPlayerView(ctx, preferTextureView = !isTv).apply {
+                                fullscreenPlayerView = this
+                                keepScreenOn = shouldKeepScreenOn
+                                if (isLiveTvFullscreen) {
+                                    attachPlayerTo(this)
+                                    exoPlayer?.volume = 1f
+                                }
+                            }
+                        },
+                        update = { view ->
+                            fullscreenPlayerView = view
+                            view.keepScreenOn = shouldKeepScreenOn
+                            if (isLiveTvFullscreen) {
+                                attachPlayerTo(view)
+                                exoPlayer?.volume = 1f
+                            } else {
+                                detachPlayerFrom(view)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            fullscreenPlayerView?.keepScreenOn = false
+                            detachPlayerFrom(fullscreenPlayerView)
+                            fullscreenPlayerView = null
+                        }
+                    }
+                }
 
-                            // Compact categories
-                            Text("Kategoriler", color = Color.Gray, fontSize = 12.sp)
-                            LazyColumn(
-                                modifier = Modifier.weight(0.3f),
-                                contentPadding = PaddingValues(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                // Touch-only Top-Left Back & Channel List buttons when Info Bar is visible (mobile landscape)
+                if (!isTv) {
+                    AnimatedVisibility(
+                        visible = isInfoBarVisible && !isSidePanelOpen,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .then(fullscreenOverlayInsetsModifier)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xCC070B19),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { exitFullscreenToActiveMode() }
                             ) {
-                                itemsIndexed(
-                                    items = guideCategories,
-                                    key = { _, cat -> "overlay_cat_$cat" }
-                                ) { _, cat ->
-                                    val isSelected = cat == activeCategory
-                                    var isFocused by remember { mutableStateOf(false) }
-                                    Text(
-                                        text = categoryDisplayLabel(cat),
-                                        color = if (isFocused || isSelected) Color.White else Color.Gray,
-                                        fontSize = 14.sp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .onFocusChanged {
-                                                isFocused = it.isFocused
-                                                if (it.isFocused) selectCategoryInternal(cat)
-                                            }
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(
-                                                when {
-                                                    isFocused -> Color(0xFF007AFF)
-                                                    isSelected -> Color(0x33007AFF)
-                                                    else -> Color.Transparent
-                                                }
-                                            )
-                                            .clickable { selectCategoryInternal(cat) }
-                                            .padding(8.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Geri",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Geri", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xCC007AFF),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { isSidePanelOpen = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ViewList,
+                                        contentDescription = "Kanal Listesi",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Kanal Listesi", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Top-Right Clock + Logo Badge (ONLY visible with Info Bar or Side Panel; NO empty dark square)
+                AnimatedVisibility(
+                    visible = isInfoBarVisible || isSidePanelOpen,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .then(fullscreenOverlayInsetsModifier)
+                ) {
+                    val topRightChannel = activePreviewChannel
+                    val topRightEpg = topRightChannel?.let { lookupChannelEpg(it, liveTvEpgMap) }
+                    val topRightLogoUrl = remember(topRightChannel?.logoUrl, topRightEpg?.channelIconUrl) {
+                        topRightChannel?.let { resolveChannelLogoUrl(it, topRightEpg) }
+                    }
+                    var topRightLogoLoaded by remember(topRightLogoUrl) { mutableStateOf(false) }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xBF070B19))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (topRightChannel != null && topRightLogoUrl != null) {
+                            val req = remember(context, topRightLogoUrl, topRightChannel.referer) {
+                                buildLogoImageRequest(
+                                    context = context,
+                                    url = topRightLogoUrl,
+                                    referer = topRightChannel.referer,
+                                    explicitSizePx = 96
+                                )
+                            }
+                            Box(
+                                modifier = if (topRightLogoLoaded) {
+                                    Modifier
+                                        .size(if (isTv) 34.dp else 26.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color.White.copy(alpha = 0.92f))
+                                        .padding(3.dp)
+                                } else {
+                                    Modifier
+                                        .size(1.dp)
+                                        .alpha(0f)
+                                },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = req,
+                                    contentDescription = topRightChannel.name,
+                                    contentScale = ContentScale.Fit,
+                                    onSuccess = { topRightLogoLoaded = true },
+                                    onError = { err ->
+                                        topRightLogoLoaded = false
+                                        Log.w(
+                                            LIVE_TV_LOGO_LOG_TAG,
+                                            "Sağ üst logo yüklenemedi [${topRightChannel.name}] url=$topRightLogoUrl neden=${err.result.throwable.localizedMessage ?: err.result.throwable.javaClass.simpleName}"
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            if (topRightLogoLoaded) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
+                        } else if (topRightChannel != null) {
+                            Text(
+                                text = topRightChannel.name,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = if (isTv) 13.sp else 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 140.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Text(
+                            text = clockText,
+                            color = Color.White,
+                            fontSize = if (isTv) 20.sp else 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // Simulated Frosted-Glass Transparent Side Panel (no Modifier.blur / RenderEffect)
+                AnimatedVisibility(
+                    visible = isSidePanelOpen,
+                    modifier = Modifier.align(Alignment.CenterStart)
+                ) {
+                    val sidePanelWidthFraction = if (isTv) 0.36f else 0.48f
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(sidePanelWidthFraction)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xEB070B19), Color(0xCC070B19), Color(0x99070B19))
+                                )
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.14f))
+                            .then(
+                                if (!isTv) {
+                                    Modifier.windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(
+                                            WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.Bottom
+                                        )
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = if (isTv) 20.dp else 12.dp, vertical = if (isTv) 20.dp else 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "FALCON TV",
+                                    color = Color.White,
+                                    fontSize = if (isTv) 22.sp else 16.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Canlı Yayın • ${categoryDisplayLabel(activeCategory)}",
+                                    color = ELECTRIC_BLUE,
+                                    fontSize = if (isTv) 12.sp else 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!isTv) {
+                                IconButton(
+                                    onClick = { isSidePanelOpen = false },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Paneli Kapat",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(14.dp))
+                        }
 
-                            // Compact channels
-                            Text("Kanallar", color = Color.Gray, fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(if (isTv) 12.dp else 8.dp))
+
+                        // Dynamic Category Chips Row (Left/Right switches categories without closing panel)
+                        LazyRow(
+                            state = overlayCategoryRowState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown &&
+                                        ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN &&
+                                        filteredChannels.isNotEmpty()
+                                    ) {
+                                        val firstVisibleIdx = overlayChannelListState.firstVisibleItemIndex
+                                            .coerceIn(0, filteredChannels.lastIndex)
+                                        val key = DiscoveryCatalogs.liveTvChannelStableKey(filteredChannels[firstVisibleIdx])
+                                        if (overlayChannelFocusRequesters[key]?.safeRequestFocus() == true) {
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+                                    false
+                                },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(
+                                items = dynamicCategories,
+                                key = { _, cat -> "overlay_cat_$cat" }
+                            ) { _, cat ->
+                                val isSelected = cat == activeCategory
+                                var isFocused by remember { mutableStateOf(false) }
+                                val chipReq = remember(cat) { FocusRequester() }
+                                val chipShape = RoundedCornerShape(14.dp)
+
+                                DisposableEffect(cat) {
+                                    overlayCategoryFocusRequesters[cat] = chipReq
+                                    onDispose {
+                                        if (overlayCategoryFocusRequesters[cat] === chipReq) {
+                                            overlayCategoryFocusRequesters.remove(cat)
+                                        }
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .focusRequester(chipReq)
+                                        .tvFocusHighlight(
+                                            shape = chipShape,
+                                            borderColor = ELECTRIC_BLUE,
+                                            borderWidth = 2.dp,
+                                            scaleOnFocus = 1.04f,
+                                            isTv = isTv
+                                        )
+                                        .onFocusChanged {
+                                            isFocused = it.isFocused
+                                            if (it.isFocused && isTv) {
+                                                selectCategoryInternal(cat)
+                                            }
+                                        }
+                                        .clip(chipShape)
+                                        .background(
+                                            when {
+                                                isFocused -> ELECTRIC_BLUE_FILL
+                                                isSelected -> Color(0x88007AFF)
+                                                else -> Color(0x22FFFFFF)
+                                            }
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isFocused || isSelected) ELECTRIC_BLUE else Color.White.copy(alpha = 0.14f),
+                                            shape = chipShape
+                                        )
+                                        .clickable { selectCategoryInternal(cat) }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (cat == FAVORITES_CATEGORY) {
+                                            Icon(
+                                                imageVector = Icons.Default.Star,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFACC15),
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .padding(end = 3.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = categoryDisplayLabel(cat),
+                                            color = if (isFocused || isSelected) Color.White else Color(0xFFCBD5E1),
+                                            fontSize = if (isTv) 12.sp else 11.sp,
+                                            fontWeight = if (isFocused || isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(if (isTv) 10.dp else 6.dp))
+
+                        // Channel List (Up/Down moves channels, Right closes ONLY panel, OK selects or closes if same)
+                        if (filteredChannels.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isFavoritesFilterActive) {
+                                        "Favori kanal bulunamadı"
+                                    } else {
+                                        "Bu kategoride kanal yok"
+                                    },
+                                    color = Color.LightGray,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        } else {
                             LazyColumn(
-                                modifier = Modifier.weight(0.7f),
-                                contentPadding = PaddingValues(top = 4.dp, bottom = 60.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                state = overlayChannelListState,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .onPreviewKeyEvent { ev ->
+                                        // Pressing Right while in channel list closes ONLY the Side Panel
+                                        if (ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                            if (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) {
+                                                isSidePanelOpen = false
+                                                scope.launch {
+                                                    delay(40L)
+                                                    fullscreenFocusRequester.safeRequestFocus()
+                                                }
+                                                return@onPreviewKeyEvent true
+                                            }
+                                        }
+                                        false
+                                    },
+                                contentPadding = PaddingValues(top = 4.dp, bottom = 36.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 itemsIndexed(
                                     items = filteredChannels,
                                     key = { _, ch -> "overlay_ch_${ch.id}" }
                                 ) { index, channel ->
+                                    val stableKey = DiscoveryCatalogs.liveTvChannelStableKey(channel)
+                                    val rowReq = remember(stableKey) { FocusRequester() }
                                     var isFocused by remember { mutableStateOf(false) }
                                     var longPressHandled by remember { mutableStateOf(false) }
-                                    val epgInfo = lookupChannelEpg(channel, liveTvEpgMap)
-                                    val activeProg = epgInfo?.activeAt(epgNowMs) ?: epgInfo?.currentProgram
-                                    val isPlaying = channel.id == previewChannel?.id
-                                    val shouldBindOverlayFocus = isPlaying || (previewChannel == null && index == 0)
+                                    val resolvedEpg = resolveChannelEpg(channel, liveTvEpgMap, epgNowMs)
+                                    val isPlaying = channel.id == activePreviewChannel?.id
+                                    val isFav = isChannelFavorite(channel, favoriteKeySet)
+                                    val rowShape = RoundedCornerShape(8.dp)
+
+                                    DisposableEffect(stableKey) {
+                                        overlayChannelFocusRequesters[stableKey] = rowReq
+                                        onDispose {
+                                            if (overlayChannelFocusRequesters[stableKey] === rowReq) {
+                                                overlayChannelFocusRequesters.remove(stableKey)
+                                            }
+                                        }
+                                    }
 
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .then(
-                                                if (shouldBindOverlayFocus) Modifier.focusRequester(overlayFocusRequester) else Modifier
-                                            )
+                                            .focusRequester(rowReq)
                                             .onFocusChanged { isFocused = it.isFocused }
                                             .onPreviewKeyEvent { ev ->
-                                                if (!isConfirmKeyCode(ev.nativeKeyEvent.keyCode)) return@onPreviewKeyEvent false
+                                                val keyCode = ev.nativeKeyEvent.keyCode
+                                                if (index == 0 &&
+                                                    ev.type == KeyEventType.KeyDown &&
+                                                    keyCode == KeyEvent.KEYCODE_DPAD_UP
+                                                ) {
+                                                    val catReq = overlayCategoryFocusRequesters[activeCategory]
+                                                        ?: dynamicCategories.firstOrNull()?.let { overlayCategoryFocusRequesters[it] }
+                                                    if (catReq?.safeRequestFocus() == true) {
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
+                                                if (!isConfirmKeyCode(keyCode)) return@onPreviewKeyEvent false
                                                 when (ev.type) {
                                                     KeyEventType.KeyDown -> {
                                                         val heldMs = ev.nativeKeyEvent.eventTime - ev.nativeKeyEvent.downTime
@@ -1418,11 +2274,16 @@ fun LiveTvTvGuide(
                                                             longPressHandled = false
                                                             true
                                                         } else {
-                                                            if (channel.id != previewChannel?.id) {
-                                                                previewChannel = channel
-                                                                lastWatchedChannelKey = DiscoveryCatalogs.liveTvChannelStableKey(channel)
+                                                            if (channel.id != activePreviewChannel?.id) {
+                                                                switchFullscreenChannel(channel)
                                                             } else {
-                                                                isOverlayPanelOpen = false
+                                                                isSidePanelOpen = false
+                                                                if (isTv) {
+                                                                    scope.launch {
+                                                                        delay(40L)
+                                                                        fullscreenFocusRequester.safeRequestFocus()
+                                                                    }
+                                                                }
                                                             }
                                                             true
                                                         }
@@ -1430,53 +2291,79 @@ fun LiveTvTvGuide(
                                                     else -> false
                                                 }
                                             }
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .clip(rowShape)
                                             .background(
                                                 when {
-                                                    isFocused -> Color(0x44007AFF)
-                                                    isPlaying -> Color(0x1EFFFFFF)
-                                                    else -> Color.Transparent
+                                                    isFocused -> Color(0x55007AFF)
+                                                    isPlaying -> Color(0x2A38BDF8)
+                                                    else -> Color(0x14FFFFFF)
                                                 }
                                             )
                                             .border(
-                                                width = if (isFocused) 2.dp else 0.dp,
-                                                color = if (isFocused) Color(0xFF38BDF8) else Color.Transparent,
-                                                shape = RoundedCornerShape(6.dp)
+                                                width = if (isFocused) 2.dp else if (isPlaying) 1.dp else 0.dp,
+                                                color = when {
+                                                    isFocused -> ELECTRIC_BLUE
+                                                    isPlaying -> ELECTRIC_BLUE.copy(alpha = 0.55f)
+                                                    else -> Color.Transparent
+                                                },
+                                                shape = rowShape
                                             )
-                                            .clickable {
-                                                if (channel.id != previewChannel?.id) {
-                                                    previewChannel = channel
-                                                    lastWatchedChannelKey = DiscoveryCatalogs.liveTvChannelStableKey(channel)
-                                                } else {
-                                                    isOverlayPanelOpen = false
+                                            .combinedClickable(
+                                                onClick = {
+                                                    if (channel.id != activePreviewChannel?.id) {
+                                                        switchFullscreenChannel(channel)
+                                                    } else {
+                                                        isSidePanelOpen = false
+                                                        if (isTv) {
+                                                            scope.launch {
+                                                                delay(40L)
+                                                                fullscreenFocusRequester.safeRequestFocus()
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    optionsTargetChannel = channel
+                                                    isOptionsPanelOpen = true
                                                 }
-                                            }
-                                            .padding(6.dp),
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = if (isTv) 7.dp else 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AsyncImage(
-                                            model = channel.logoUrl,
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(Color.White.copy(alpha = 0.1f)),
-                                            contentScale = ContentScale.Fit
+                                        LiveTvChannelLogo(
+                                            channel = channel,
+                                            epgInfo = resolvedEpg.info,
+                                            modifier = Modifier.size(if (isTv) 34.dp else 28.dp),
+                                            shape = RoundedCornerShape(6.dp),
+                                            monogramFontSize = if (isTv) 10.sp else 9.sp,
+                                            logoPadding = 3.dp
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = channel.name,
+                                                    color = Color.White,
+                                                    fontSize = if (isTv) 13.sp else 12.sp,
+                                                    fontWeight = if (isPlaying || isFocused) FontWeight.Bold else FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isFav) {
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Icon(
+                                                        imageVector = Icons.Default.Star,
+                                                        contentDescription = "Favori",
+                                                        tint = Color(0xFFFACC15),
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                }
+                                            }
                                             Text(
-                                                text = channel.name,
-                                                color = Color.White,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = activeProg?.title ?: "Program bilgisi yok",
-                                                color = Color.LightGray,
-                                                fontSize = 10.sp,
+                                                text = resolvedEpg.activeProgram?.title ?: "Program bilgisi yok",
+                                                color = Color(0xFFCBD5E1),
+                                                fontSize = if (isTv) 11.sp else 10.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -1486,194 +2373,203 @@ fun LiveTvTvGuide(
                             }
                         }
                     }
-                    LaunchedEffect(isOverlayPanelOpen) {
-                        if (isOverlayPanelOpen) {
-                            delay(80L)
-                            overlayFocusRequester.safeRequestFocus()
-                        }
-                    }
                 }
 
-                // Bottom Right: 3-second Info Bar
+                // Bottom-Right 3-second Info Bar (uses shared LiveTvChannelLogo + identical EPG lookup + dynamic hint)
                 AnimatedVisibility(
-                    visible = infoBarVisible || isOverlayPanelOpen,
+                    visible = isInfoBarVisible || isSidePanelOpen,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(32.dp)
+                        .then(fullscreenOverlayInsetsModifier)
                 ) {
-                    previewChannel?.let { ch ->
-                        val epg = lookupChannelEpg(ch, liveTvEpgMap)
-                        val activeProg = epg?.activeAt(epgNowMs) ?: epg?.currentProgram
-                        val nextProg = epg?.upcomingAfter(epgNowMs)
-                            ?: epg?.upcomingPrograms?.firstOrNull { it != activeProg }
-                            ?: epg?.nextProgram?.takeIf { it != activeProg }
+                    activePreviewChannel?.let { ch ->
+                        val resolvedEpg = resolveChannelEpg(ch, liveTvEpgMap, epgNowMs)
+                        val activeProg = resolvedEpg.activeProgram
+                        val nextProg = resolvedEpg.nextProgram
                         Column(
                             modifier = Modifier
-                                .width(400.dp)
+                                .widthIn(min = 260.dp, max = if (isTv) 420.dp else 320.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xD9070B19))
-                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                                .padding(16.dp)
+                                .background(Color(0xDE070B19))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                .padding(if (isTv) 15.dp else 10.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .background(Color(0xFFE11D48), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text("● CANLI", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(ch.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = activeProg?.title ?: "Program bilgisi yok",
-                                color = Color.LightGray,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = activeProg?.timeRangeLabel() ?: "",
-                                color = Color(0xFF38BDF8),
-                                fontSize = 12.sp
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .background(Color.DarkGray)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(activeProg?.progressAt(epgNowMs) ?: 0f)
-                                        .fillMaxHeight()
-                                        .background(Color(0xFF38BDF8))
+                                LiveTvChannelLogo(
+                                    channel = ch,
+                                    epgInfo = resolvedEpg.info,
+                                    modifier = Modifier.size(if (isTv) 38.dp else 30.dp),
+                                    shape = RoundedCornerShape(7.dp),
+                                    monogramFontSize = if (isTv) 11.sp else 9.sp,
+                                    logoPadding = 3.dp
                                 )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .background(Color(0xFFE11D48), RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("● CANLI", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Spacer(modifier = Modifier.width(7.dp))
+                                        Text(
+                                            text = ch.name,
+                                            color = Color.White,
+                                            fontSize = if (isTv) 17.sp else 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = activeProg?.title ?: "Program bilgisi yok",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = if (isTv) 13.sp else 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            nextProg?.let { next ->
+
+                            if (activeProg != null) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = activeProg.timeRangeLabel(),
+                                        color = ELECTRIC_BLUE,
+                                        fontSize = if (isTv) 11.sp else 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(3.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color.White.copy(alpha = 0.22f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(activeProg.progressAt(epgNowMs))
+                                                .fillMaxHeight()
+                                                .background(ELECTRIC_BLUE)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (nextProg != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Sonraki: ${formatClockTime(next.startTime)} ${next.title}",
-                                    color = Color.Gray,
-                                    fontSize = 12.sp,
+                                    text = "Sonraki: ${formatClockTime(nextProg.startTime)} ${nextProg.title}",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = if (isTv) 11.sp else 10.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Sol/OK: Kanal Listesi • Yukarı/Aşağı: Kanal Değiştir • Geri: Çıkış",
-                                color = Color.Gray,
-                                fontSize = 10.sp
+                                text = when {
+                                    isSidePanelOpen && isTv ->
+                                        "Yukarı/Aşağı: Kanal • Sol/Sağ (Kategori): Klasör • OK: İzle • Sağ/Geri: Paneli Kapat"
+                                    isSidePanelOpen ->
+                                        "Kanala dokun: İzle • Basılı tut: Seçenekler • Kapat: Paneli Kapat"
+                                    isTv ->
+                                        "Sol/OK: Kanal Listesi • CH+/- veya Yukarı/Aşağı: Kanal Değiştir • Geri: Çıkış"
+                                    else ->
+                                        "Dokun: Kontroller • Kanal Listesi veya Geri butonlarını kullanın"
+                                },
+                                color = Color(0xFF94A3B8),
+                                fontSize = if (isTv) 10.sp else 9.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
-            LaunchedEffect(isLiveTvFullscreen, isOverlayPanelOpen, isOptionsPanelOpen, isSettingsPanelOpen) {
-                if (isLiveTvFullscreen && !isOverlayPanelOpen && !isOptionsPanelOpen && !isSettingsPanelOpen) {
+
+            LaunchedEffect(isLiveTvFullscreen, isSidePanelOpen, isOptionsPanelOpen, isTv) {
+                if (isTv && isLiveTvFullscreen && !isSidePanelOpen && !isOptionsPanelOpen) {
                     delay(60L)
                     fullscreenFocusRequester.safeRequestFocus()
                 }
             }
         }
 
-        // Right-side Live TV Settings Panel
-        AnimatedVisibility(
-            visible = isSettingsPanelOpen,
-            modifier = Modifier.align(Alignment.CenterEnd)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(300.dp)
-                    .background(Color(0xF2111827))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f))
-                    .padding(18.dp)
-            ) {
-                Text("Canlı TV Ayarları", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(16.dp))
-                val btnModifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 5.dp)
-                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
-                Button(
-                    onClick = { onOpenM3uManager(); isSettingsPanelOpen = false },
-                    modifier = btnModifier.focusRequester(settingsFirstFocusRequester)
-                ) { Text("M3U Listeleri") }
-                Button(
-                    onClick = { onOpenEpgManager(); isSettingsPanelOpen = false },
-                    modifier = btnModifier
-                ) { Text("EPG Listeleri") }
-                Button(
-                    onClick = {
-                        val nextMode = if (liveTvViewMode == LiveTvViewMode.GUIDE_3COL) {
-                            LiveTvViewMode.SHOWCASE_GRID
-                        } else {
-                            LiveTvViewMode.GUIDE_3COL
-                        }
-                        onLiveTvViewModeChange(nextMode)
-                        isSettingsPanelOpen = false
-                    },
-                    modifier = btnModifier
-                ) {
-                    Text(
-                        if (liveTvViewMode == LiveTvViewMode.GUIDE_3COL) {
-                            "Görsel Vitrine Geç"
-                        } else {
-                            "3 Sütunlu Rehbere Geç"
-                        }
-                    )
-                }
-                Button(
-                    onClick = { onRestoreHiddenDefaultChannels(); isSettingsPanelOpen = false },
-                    modifier = btnModifier
-                ) { Text("Gizlenenleri Geri Yükle") }
-                Button(
-                    onClick = { onRefreshRemoteM3u(); isSettingsPanelOpen = false },
-                    modifier = btnModifier
-                ) { Text("Yenile") }
-                Spacer(modifier = Modifier.weight(1f))
-                OutlinedButton(
-                    onClick = { isSettingsPanelOpen = false },
-                    modifier = btnModifier
-                ) { Text("Kapat") }
-            }
-            LaunchedEffect(isSettingsPanelOpen) {
-                if (isSettingsPanelOpen) {
-                    delay(60L)
-                    settingsFirstFocusRequester.safeRequestFocus()
-                }
-            }
-        }
-
-        // Right-side Channel Options Panel (Long-press OK)
+        // Right-side Channel Options Panel (Long-press OK on TV / Long-press touch on mobile landscape)
         AnimatedVisibility(
             visible = isOptionsPanelOpen,
             modifier = Modifier.align(Alignment.CenterEnd)
         ) {
-            val targetChannel = optionsTargetChannel ?: previewChannel
+            val targetChannel = optionsTargetChannel ?: activePreviewChannel
             Column(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(300.dp)
+                    .width(if (isTv) 300.dp else 260.dp)
                     .background(Color(0xF2111827))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f))
-                    .padding(18.dp)
+                    .border(1.dp, Color.White.copy(alpha = 0.14f))
+                    .then(
+                        if (!isTv) {
+                            Modifier.windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(
+                                    WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom
+                                )
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(16.dp)
             ) {
-                Text("Kanal Seçenekleri", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Kanal Seçenekleri",
+                        color = Color.White,
+                        fontSize = if (isTv) 20.sp else 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!isTv) {
+                        IconButton(
+                            onClick = { isOptionsPanelOpen = false },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Kapat",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
                 targetChannel?.let { ch ->
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(ch.name, color = Color(0xFF38BDF8), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = ch.name,
+                        color = ELECTRIC_BLUE,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
                     val isFav = isChannelFavorite(ch, favoriteKeySet)
                     val btnModifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 5.dp)
-                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp), isTv = isTv)
                     Button(
                         onClick = {
                             onToggleFavorite(ch.toContentItem())
@@ -1701,8 +2597,8 @@ fun LiveTvTvGuide(
                     ) { Text("Kapat") }
                 }
             }
-            LaunchedEffect(isOptionsPanelOpen) {
-                if (isOptionsPanelOpen) {
+            LaunchedEffect(isOptionsPanelOpen, isTv) {
+                if (isOptionsPanelOpen && isTv) {
                     delay(60L)
                     optionsFirstFocusRequester.safeRequestFocus()
                 }
@@ -1713,36 +2609,48 @@ fun LiveTvTvGuide(
 
 @Composable
 private fun LiveTvTopRightActions(
+    isTv: Boolean,
+    clockText: String,
     liveTvViewMode: LiveTvViewMode,
     onToggleViewMode: () -> Unit,
-    onOpenSettings: () -> Unit
+    compact: Boolean = false
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
     ) {
+        Text(
+            text = clockText,
+            color = Color(0xFFE2E8F0),
+            fontSize = if (compact || !isTv) 12.sp else 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
         Icon(
             imageVector = Icons.Default.Wifi,
-            contentDescription = "WiFi",
+            contentDescription = "Wi-Fi",
             tint = Color.White.copy(alpha = 0.85f),
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(if (compact || !isTv) 15.dp else 17.dp)
         )
         Text(
             text = "FALCON TV",
             color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = if (compact || !isTv) 12.sp else 13.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
         )
-        Spacer(modifier = Modifier.width(6.dp))
         IconButton(
             onClick = onToggleViewMode,
             modifier = Modifier
-                .size(38.dp)
+                .size(if (compact || !isTv) 32.dp else 36.dp)
                 .tvFocusHighlight(
                     shape = CircleShape,
-                    borderColor = Color(0xFF38BDF8),
+                    borderColor = ELECTRIC_BLUE,
                     borderWidth = 2.dp,
-                    scaleOnFocus = 1.08f
+                    scaleOnFocus = 1.08f,
+                    isTv = isTv
                 )
         ) {
             Icon(
@@ -1756,33 +2664,21 @@ private fun LiveTvTopRightActions(
                 } else {
                     "3 Sütunlu Rehber Görünümüne Geç"
                 },
-                tint = Color.White
-            )
-        }
-        IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier
-                .size(38.dp)
-                .tvFocusHighlight(
-                    shape = CircleShape,
-                    borderColor = Color(0xFF38BDF8),
-                    borderWidth = 2.dp,
-                    scaleOnFocus = 1.08f
-                )
-        ) {
-            Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Canlı TV Ayarları",
-                tint = Color.White
+                tint = Color.White,
+                modifier = Modifier.size(if (compact || !isTv) 18.dp else 20.dp)
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LiveTvShowcaseCard(
+    isTv: Boolean,
     channel: LiveTvChannel,
+    cardHeight: Dp,
     isFavorite: Boolean,
+    epgInfo: ChannelEpgInfo?,
     activeProgram: EpgProgram?,
     nextProgram: EpgProgram?,
     epgNowMs: Long,
@@ -1797,26 +2693,35 @@ private fun LiveTvShowcaseCard(
     onShortClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
-    val cardShape = RoundedCornerShape(14.dp)
+    val context = LocalContext.current
+    val cardShape = RoundedCornerShape(12.dp)
     var isFocused by remember { mutableStateOf(false) }
     var longPressHandled by remember { mutableStateOf(false) }
-    val programIconUrl = activeProgram?.iconUrl?.takeIf { it.isNotBlank() }
-    var iconLoadFailed by remember(programIconUrl) { mutableStateOf(false) }
-    val accentColor = remember(channel.accentHex) { Color(channel.accentHex) }
+    val programIconUrl = remember(activeProgram?.iconUrl) {
+        M3uPlaylistParser.normalizeLogoUrl(activeProgram?.iconUrl).ifBlank { null }
+    }
+    var programIconFailed by remember(programIconUrl) { mutableStateOf(false) }
+    val accentColor = remember(channel.accentHex, channel.name) { resolveMonogramBaseColor(channel) }
+
+    val pillLogoUrl = remember(channel.logoUrl, epgInfo?.channelIconUrl) {
+        resolveChannelLogoUrl(channel, epgInfo)
+    }
+    var pillLogoLoaded by remember(pillLogoUrl) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 9f)
+            .height(cardHeight)
             .focusRequester(cardFocusRequester)
             .then(
                 if (entryFocusRequester != null) Modifier.focusRequester(entryFocusRequester) else Modifier
             )
             .tvFocusHighlight(
                 shape = cardShape,
-                borderColor = Color(0xFF38BDF8),
-                borderWidth = 2.5.dp,
-                scaleOnFocus = 1.04f
+                borderColor = ELECTRIC_BLUE,
+                borderWidth = 3.dp,
+                scaleOnFocus = 1.025f,
+                isTv = isTv
             )
             .onFocusChanged { focusState ->
                 val focusedNow = focusState.isFocused
@@ -1859,62 +2764,64 @@ private fun LiveTvShowcaseCard(
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        accentColor.copy(alpha = 0.42f),
+                        accentColor.copy(alpha = 0.44f),
                         Color(0xFF0E1629),
                         Color(0xFF070B19)
                     )
                 )
             )
             .border(
-                width = 1.dp,
-                color = if (isFocused) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.12f),
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) ELECTRIC_BLUE else Color.White.copy(alpha = 0.14f),
                 shape = cardShape
             )
-            .clickable { onShortClick() }
+            .combinedClickable(
+                onClick = onShortClick,
+                onLongClick = onLongPress
+            )
     ) {
-        // 1. Passive visual layer: centered channel logo fallback or currentProgram.iconUrl
-        if (programIconUrl != null && !iconLoadFailed) {
+        // 1. Passive visual layer: currentProgram.iconUrl OR dark channel gradient + centered LiveTvChannelLogo
+        if (programIconUrl != null && !programIconFailed) {
+            val coverRequest = remember(context, programIconUrl, channel.referer) {
+                buildLogoImageRequest(context, programIconUrl, channel.referer)
+            }
             AsyncImage(
-                model = programIconUrl,
+                model = coverRequest,
                 contentDescription = activeProgram?.title ?: channel.name,
                 contentScale = ContentScale.Crop,
-                onError = { iconLoadFailed = true },
+                onError = { err ->
+                    programIconFailed = true
+                    Log.w(
+                        LIVE_TV_LOGO_LOG_TAG,
+                        "Program kapağı yüklenemedi [${channel.name}] url=$programIconUrl neden=${err.result.throwable.localizedMessage ?: err.result.throwable.javaClass.simpleName}"
+                    )
+                },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 26.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (channel.logoUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = channel.logoUrl,
-                        contentDescription = channel.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black.copy(alpha = 0.25f))
-                            .padding(6.dp)
-                    )
-                } else {
-                    Text(
-                        text = channel.name.take(3).uppercase(Locale.getDefault()),
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
+                LiveTvChannelLogo(
+                    channel = channel,
+                    epgInfo = epgInfo,
+                    modifier = Modifier.size(if (isTv) 62.dp else 46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    monogramFontSize = if (isTv) 20.sp else 15.sp,
+                    logoPadding = 6.dp
+                )
             }
         }
 
-        // 2. Single-card debounced silent ExoPlayer preview (only on the focused card after 600ms)
+        // 2. Single-card debounced silent ExoPlayer preview (TextureView for clean rounded corners)
         if (showLivePreview && exoPlayer != null) {
             var localPlayerView by remember { mutableStateOf<PlayerView?>(null) }
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
+                    createLiveTvPlayerView(ctx, preferTextureView = true).apply {
                         localPlayerView = this
                         onAttachPlayerView(this)
                     }
@@ -1933,23 +2840,23 @@ private fun LiveTvShowcaseCard(
             }
         }
 
-        // 3. Bottom dark readability scrim (no blur/RenderEffect)
+        // 3. Dark readability scrim (no blur/RenderEffect)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0x66070B19),
-                            0.35f to Color.Transparent,
-                            0.62f to Color(0xAA070B19),
-                            1.0f to Color(0xEB070B19)
+                            0.0f to Color(0x55070B19),
+                            0.32f to Color.Transparent,
+                            0.56f to Color(0xA6070B19),
+                            1.0f to Color(0xF0070B19)
                         )
                     )
                 )
         )
 
-        // 4. Top-Left: ● CANLI badge (+ favorite star if favorited)
+        // 4. Top-Left: compact red ● CANLI badge (+ favorite star if favorited)
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1972,7 +2879,7 @@ private fun LiveTvShowcaseCard(
             if (isFavorite) {
                 Box(
                     modifier = Modifier
-                        .background(Color(0xAA070B19), CircleShape)
+                        .background(Color(0xB3070B19), CircleShape)
                         .padding(3.dp)
                 ) {
                     Icon(
@@ -1985,26 +2892,52 @@ private fun LiveTvShowcaseCard(
             }
         }
 
-        // 5. Top-Right: Channel logo + name pill
+        // 5. Top-Right: translucent dark pill with channel logo (only when loaded) + name (no empty square)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(8.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xB3070B19))
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                .background(Color(0xBF070B19))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (channel.logoUrl.isNotBlank()) {
-                AsyncImage(
-                    model = channel.logoUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                )
+            if (pillLogoUrl != null) {
+                val pillReq = remember(context, pillLogoUrl, channel.referer) {
+                    buildLogoImageRequest(
+                        context = context,
+                        url = pillLogoUrl,
+                        referer = channel.referer,
+                        explicitSizePx = 48
+                    )
+                }
+                Box(
+                    modifier = if (pillLogoLoaded) {
+                        Modifier
+                            .size(16.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.92f))
+                            .padding(1.dp)
+                    } else {
+                        Modifier
+                            .size(1.dp)
+                            .alpha(0f)
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = pillReq,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        onSuccess = { pillLogoLoaded = true },
+                        onError = { pillLogoLoaded = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (pillLogoLoaded) {
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
             }
             Text(
                 text = channel.name,
@@ -2017,60 +2950,62 @@ private fun LiveTvShowcaseCard(
             )
         }
 
-        // 6. Bottom: Channel, Program, Time, EPG bar (+ extra "Sonraki:" row on focused card)
+        // 6. Bottom overlay info bar:
+        //    (1) small channel name
+        //    (2) bold program title (maxLines=1, ellipsis)
+        //    (3) time range + thin electric blue EPG progress bar SIDE-BY-SIDE on the SAME row
+        //    (4) ONLY on focused card: bottom "Sonraki: HH:mm ..." line
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = if (isTv) 8.dp else 6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = channel.name,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (activeProgram != null) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = activeProgram.timeRangeLabel(),
-                        color = Color(0xFF38BDF8),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
-            }
+            Text(
+                text = channel.name,
+                color = Color(0xFFCBD5E1),
+                fontSize = if (isTv) 11.sp else 10.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 text = activeProgram?.title ?: "Canlı Yayın",
-                color = Color.White.copy(alpha = 0.88f),
-                fontSize = 11.sp,
+                color = Color.White,
+                fontSize = if (isTv) 13.sp else 12.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (activeProgram != null) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.22f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(
+                        text = activeProgram.timeRangeLabel(),
+                        color = ELECTRIC_BLUE,
+                        fontSize = if (isTv) 10.sp else 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(activeProgram.progressAt(epgNowMs))
-                            .fillMaxHeight()
-                            .background(Color(0xFF38BDF8))
-                    )
+                            .weight(1f)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.24f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(activeProgram.progressAt(epgNowMs))
+                                .fillMaxHeight()
+                                .background(ELECTRIC_BLUE)
+                        )
+                    }
                 }
             }
             if (isFocused && nextProgram != null) {

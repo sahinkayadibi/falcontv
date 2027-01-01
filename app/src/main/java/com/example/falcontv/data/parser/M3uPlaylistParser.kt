@@ -31,6 +31,23 @@ object M3uPlaylistParser {
 
     const val DEFAULT_MAX_CHANNELS = 25_000
 
+    fun normalizeLogoUrl(rawUrl: String?): String {
+        val cleaned = rawUrl
+            ?.trim()
+            ?.trim('"', '\'')
+            ?.replace("\n", "")
+            ?.replace("\r", "")
+            ?.trim()
+            .orEmpty()
+        if (cleaned.isBlank()) return ""
+        return when {
+            cleaned.startsWith("//") -> "https:$cleaned"
+            cleaned.startsWith("http://", ignoreCase = true) ||
+                cleaned.startsWith("https://", ignoreCase = true) -> cleaned
+            else -> ""
+        }
+    }
+
     fun normalizeM3uSourceUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return ""
@@ -188,10 +205,13 @@ object M3uPlaylistParser {
                                 .ifEmpty { match.groupValues[4] }
                                 .trim()
                             when (key) {
-                                "tvg-id" -> if (value.isNotBlank()) pendingTvgId = value
-                                "tvg-logo", "logo" -> if (value.isNotBlank()) pendingLogo = value
-                                "group-title", "group" -> if (value.isNotBlank()) pendingGroup = value
-                                "tvg-name" -> if (value.isNotBlank()) attrTvgName = value
+                                "tvg-id", "tvg_id", "channel-id" -> if (value.isNotBlank()) pendingTvgId = value
+                                "tvg-logo", "tvg_logo", "logo", "channel-logo", "logo-url" -> {
+                                    val normalizedLogo = normalizeLogoUrl(value)
+                                    if (normalizedLogo.isNotBlank()) pendingLogo = normalizedLogo
+                                }
+                                "group-title", "group_title", "group" -> if (value.isNotBlank()) pendingGroup = value
+                                "tvg-name", "tvg_name" -> if (value.isNotBlank()) attrTvgName = value
                                 "http-user-agent", "user-agent" -> if (value.isNotBlank()) pendingUserAgent = value
                                 "http-referrer", "http-referer", "referer", "referrer" -> if (value.isNotBlank()) pendingReferer = value
                             }

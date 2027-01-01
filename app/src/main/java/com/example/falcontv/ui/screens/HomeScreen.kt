@@ -252,6 +252,7 @@ fun HomeScreen(
     val isProviderManagerVisible by viewModel.isProviderManagerVisible.collectAsState()
     val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
+    val showEpgManagerSheet by viewModel.showEpgManagerSheet.collectAsState()
     val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
     val unseenNewEpisodes by viewModel.unseenNewEpisodes.collectAsState()
@@ -546,8 +547,16 @@ fun HomeScreen(
     val isTv = remember(context) { isTelevisionDevice(context) }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     var isLiveTvFullscreen by rememberSaveable { mutableStateOf(false) }
-    val isTvLiveFullscreen = isTv && activeBottomTab == BottomNavTab.LIVE_TV && !isMyListView && isLiveTvFullscreen
-    val useSideRail = (isTv || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) && !isTvLiveFullscreen
+    var showLiveTvFolderManagerFromSettings by remember { mutableStateOf(false) }
+    val useWideLiveTvLayout = isTv || (
+        configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE &&
+            configuration.screenWidthDp >= 600
+    )
+    val isWideLiveTvFullscreen = useWideLiveTvLayout &&
+        activeBottomTab == BottomNavTab.LIVE_TV &&
+        !isMyListView &&
+        isLiveTvFullscreen
+    val useSideRail = (isTv || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) && !isWideLiveTvFullscreen
     LaunchedEffect(activeBottomTab, isMyListView) {
         if (activeBottomTab != BottomNavTab.LIVE_TV || isMyListView) {
             isLiveTvFullscreen = false
@@ -687,6 +696,8 @@ fun HomeScreen(
         isProviderManagerVisible ||
         isSourceDialogVisible ||
         showM3uManagerSheet ||
+        showEpgManagerSheet ||
+        showLiveTvFolderManagerFromSettings ||
         isUpdateDialogVisible
     val isAnyOverlayOrDetailOpen = isAnySubSheetOpen || selectedContentDetail != null
     var wasOverlayOrDetailOpen by remember { mutableStateOf(false) }
@@ -844,7 +855,7 @@ fun HomeScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
-            if (isTv && activeBottomTab == BottomNavTab.LIVE_TV) return@Scaffold
+            if (useWideLiveTvLayout && activeBottomTab == BottomNavTab.LIVE_TV && !isMyListView) return@Scaffold
             val searchPlaceholder = when {
                 isMyListView -> strings.searchInListPlaceholder
                 activeBottomTab == BottomNavTab.DISCOVER -> when (discoverFilterTab) {
@@ -947,7 +958,7 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            if (!useSideRail && !isTvLiveFullscreen) {
+            if (!useSideRail && !isWideLiveTvFullscreen) {
                 FalconBottomBar(
                     activeBottomTab = activeBottomTab,
                     onTabSelected = { tab ->
@@ -1589,6 +1600,11 @@ fun HomeScreen(
                             onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.SETTINGS) {
+                        val settingsLiveTvFoldersCount = remember(liveTvCategories) {
+                            liveTvCategories.count {
+                                it != "Tümü" && it != DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY
+                            }
+                        }
                         SettingsTabContent(
                             userAccount = userAccount,
                             profilesState = profilesState,
@@ -1599,6 +1615,10 @@ fun HomeScreen(
                             appUpdateState = appUpdateState,
                             activeProvider = activeProvider,
                             userM3uPlaylistsCount = userM3uPlaylists.size,
+                            epgSourcesCount = epgSources.size,
+                            liveTvFoldersCount = settingsLiveTvFoldersCount,
+                            hiddenLiveTvItemsCount = hiddenDefaultLiveChannelsCount + excludedM3uCount,
+                            isRefreshingLiveTv = isLoadingM3uPlaylist || isLoadingEpg,
                             savedCount = visibleSavedItems.size,
                             favoritesCount = visibleFavoriteItems.size,
                             downloadsCount = downloadedItems.size,
@@ -1619,6 +1639,28 @@ fun HomeScreen(
                             onOpenProviderManager = onOpenProviderManager,
                             onOpenSourceDialog = onOpenSourceDialog,
                             onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
+                            onOpenEpgManager = { viewModel.setShowEpgManagerSheet(true) },
+                            onOpenLiveTvFolders = { showLiveTvFolderManagerFromSettings = true },
+                            onRestoreHiddenLiveTv = {
+                                viewModel.restoreHiddenDefaultLiveChannels()
+                                if (excludedM3uCount > 0) {
+                                    viewModel.restoreDeletedM3uItems()
+                                }
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Gizlenen Canlı TV kanalları geri yüklendi",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onRefreshLiveTv = {
+                                viewModel.refreshAllRemoteM3uPlaylists()
+                                viewModel.refreshAllEpgSources()
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Canlı TV listeleri ve EPG yenileniyor...",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             onSyncRemoteConfig = {
                                 viewModel.syncRemoteConfigManually { updated ->
                                     val msg = if (updated) "Kaynaklar güncellendi" else "Zaten güncel veya bağlantı hatası"
@@ -2386,6 +2428,42 @@ fun HomeScreen(
                                 Text("Tamam")
                             }
                         }
+                    )
+                }
+
+                if (showLiveTvFolderManagerFromSettings) {
+                    val settingsFolders = remember(liveTvChannels, liveTvCategories) {
+                        val totalCounts = HashMap<String, Int>()
+                        val m3uCounts = HashMap<String, Int>()
+                        for (ch in liveTvChannels) {
+                            val norm = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category)
+                            if (norm.isBlank()) continue
+                            totalCounts[norm] = (totalCounts[norm] ?: 0) + 1
+                            if (ch.playlistId.isNotBlank()) {
+                                m3uCounts[norm] = (m3uCounts[norm] ?: 0) + 1
+                            }
+                        }
+                        liveTvCategories
+                            .filter { it != "Tümü" && it != DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY }
+                            .map { name ->
+                                val norm = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(name)
+                                LiveTvFolderUi(
+                                    name = name,
+                                    totalCount = totalCounts[norm] ?: 0,
+                                    m3uCount = m3uCounts[norm] ?: 0
+                                )
+                            }
+                    }
+                    M3uFolderManagerSheet(
+                        folders = settingsFolders,
+                        excludedM3uCount = excludedM3uCount,
+                        hiddenDefaultChannelsCount = hiddenDefaultLiveChannelsCount,
+                        onMoveFolder = { fromCat, toCat -> viewModel.moveLiveTvCategory(fromCat, toCat) },
+                        onCommitFolderOrder = { viewModel.commitLiveTvCategoryOrder() },
+                        onDeleteFolder = { folderName -> viewModel.deleteM3uCategory(folderName) },
+                        onRestoreAll = { viewModel.restoreDeletedM3uItems() },
+                        onRestoreHiddenDefaultChannels = { viewModel.restoreHiddenDefaultLiveChannels() },
+                        onDismiss = { showLiveTvFolderManagerFromSettings = false }
                     )
                 }
             }

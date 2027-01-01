@@ -958,6 +958,18 @@ fun FalconTvApp(
                 onLanguageChange = { viewModel.setAppLanguage(it) },
                 onOrientationModeChange = { viewModel.setAppOrientationMode(it) },
                 onLiveTvViewModeChange = { viewModel.updateAppSettings { s -> s.copy(liveTvViewMode = it) } },
+                onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
+                onOpenEpgManager = { viewModel.setShowEpgManagerSheet(true) },
+                onRestoreHiddenLiveTv = {
+                    viewModel.restoreHiddenDefaultLiveChannels()
+                    viewModel.restoreDeletedM3uItems()
+                    Toast.makeText(context, "Gizlenen Canlı TV kanalları geri yüklendi", Toast.LENGTH_SHORT).show()
+                },
+                onRefreshLiveTv = {
+                    viewModel.refreshAllRemoteM3uPlaylists()
+                    viewModel.refreshAllEpgSources()
+                    Toast.makeText(context, "Canlı TV listeleri ve EPG yenileniyor...", Toast.LENGTH_SHORT).show()
+                },
                 onShowSplashAnimationChange = { viewModel.setShowSplashAnimation(it) },
                 onPlayIntroSoundChange = { viewModel.setPlayIntroSound(it) },
                 savedOmdbApiKey = omdbApiKey,

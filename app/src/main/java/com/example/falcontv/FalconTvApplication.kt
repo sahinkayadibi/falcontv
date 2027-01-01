@@ -10,6 +10,9 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.falcontv.data.scraper.ResilientDns
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * Cihazın RAM kapasitesini (özellikle 1 GB - 2 GB RAM'li Android TV Box ve Amazon Fire TV Stick
@@ -51,6 +54,32 @@ class FalconTvApplication : Application(), ImageLoaderFactory {
         val memoryPercent = if (lowRam) 0.12 else 0.20
 
         return ImageLoader.Builder(this)
+            .okHttpClient {
+                OkHttpClient.Builder()
+                    .dns(ResilientDns)
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .addInterceptor { chain ->
+                        val original = chain.request()
+                        val builder = original.newBuilder()
+                        if (original.header("User-Agent").isNullOrBlank()) {
+                            builder.header(
+                                "User-Agent",
+                                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+                            )
+                        }
+                        if (original.header("Accept").isNullOrBlank()) {
+                            builder.header(
+                                "Accept",
+                                "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"
+                            )
+                        }
+                        chain.proceed(builder.build())
+                    }
+                    .build()
+            }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(memoryPercent)
