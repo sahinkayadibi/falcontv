@@ -291,6 +291,8 @@ import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
 import com.example.falcontv.ui.screens.tvDpadTextFieldNavigation
 import com.example.falcontv.ui.screens.tvFocusHighlight
+import com.example.falcontv.ui.screens.LiveTvChannelLogo
+import com.example.falcontv.ui.screens.resolveChannelLogoUrl
 import com.example.falcontv.ui.screens.tvSafeOverscanPadding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -5469,13 +5471,18 @@ fun VideoPlayerScreen(
                         if (currentEpg != null) {
                             val epgProgress = currentEpg.progressAt(epgNowMs)
                             val themeAccent = MaterialTheme.colorScheme.primary
+                            val epgStartPadding = if (showLiveChannelDrawer && (isLandscape || isTv)) {
+                                liveDrawerWidth + 16.dp
+                            } else {
+                                0.dp
+                            }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xAA0B1020),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
+                                    .padding(start = epgStartPadding, bottom = 8.dp)
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -5615,36 +5622,6 @@ fun VideoPlayerScreen(
                                             maxLines = 1
                                         )
                                     }
-                                }
-                            }
-                            if (hasAdjacentLiveChannels) {
-                                Box(
-                                    modifier = Modifier
-                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            controlsInteractionNonce++
-                                            latestOnPlayPreviousLiveChannel()
-                                        }
-                                        .padding(8.dp)
-                                ) {
-                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Önceki Kanal", tint = Color.White)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.1f)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            controlsInteractionNonce++
-                                            latestOnPlayNextLiveChannel()
-                                        }
-                                        .padding(8.dp)
-                                ) {
-                                    Icon(Icons.Default.SkipNext, contentDescription = "Sonraki Kanal", tint = Color.White)
                                 }
                             }
                         }
@@ -6507,12 +6484,13 @@ fun VideoPlayerScreen(
                 pausedContentInfo?.logoUrl,
                 isLiveTv,
                 liveTvChannels,
-                activeLiveChannelIndex
+                activeLiveChannelIndex,
+                activeLiveChannelEpg
             ) {
                 contentLogoUrl?.takeIf { it.isNotBlank() }
                     ?: pausedContentInfo?.logoUrl?.takeIf { it.isNotBlank() }
                     ?: if (isLiveTv && activeLiveChannelIndex in liveTvChannels.indices) {
-                        liveTvChannels[activeLiveChannelIndex].logoUrl.takeIf { it.isNotBlank() }
+                        resolveChannelLogoUrl(liveTvChannels[activeLiveChannelIndex], activeLiveChannelEpg)
                     } else {
                         null
                     }
@@ -9161,67 +9139,6 @@ private fun LiveTvPlayerChannelDrawer(
                     )
                 }
 
-                if (hasAdjacentChannels) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.12f),
-                            modifier = Modifier
-                                .size(28.dp)
-                                .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
-                                .clip(CircleShape)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    enabled = !isSwitching,
-                                    onClick = onPreviousChannel
-                                )
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.SkipPrevious,
-                                    contentDescription = "Önceki Kanal",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.12f),
-                            modifier = Modifier
-                                .size(28.dp)
-                                .tvFocusHighlight(shape = CircleShape, scaleFactor = 1.08f)
-                                .clip(CircleShape)
-                                .onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
-                                        onMoveFocusToControls()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    enabled = !isSwitching,
-                                    onClick = onNextChannel
-                                )
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.SkipNext,
-                                    contentDescription = "Sonraki Kanal",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
@@ -9239,10 +9156,12 @@ private fun LiveTvPlayerChannelDrawer(
                     val isCurrent = index == activeChannelIndex
                     val isFav = DiscoveryCatalogs.liveTvFavoriteKey(channel.streamUrl) in favoriteKeySet
                     val attachActiveRequester = isCurrent || (activeChannelIndex < 0 && index == 0)
-                    val channelProgram = epgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]?.activeAt(epgNowMs)
+                    val channelEpgInfo = epgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]
+                    val channelProgram = channelEpgInfo?.activeAt(epgNowMs)
                     LiveTvPlayerChannelRow(
                         index = index,
                         channel = channel,
+                        epgInfo = channelEpgInfo,
                         currentProgramTitle = channelProgram?.title,
                         isCurrent = isCurrent,
                         isFavorite = isFav,
@@ -9260,6 +9179,7 @@ private fun LiveTvPlayerChannelDrawer(
 private fun LiveTvPlayerChannelRow(
     index: Int,
     channel: LiveTvChannel,
+    epgInfo: ChannelEpgInfo? = null,
     currentProgramTitle: String? = null,
     isCurrent: Boolean,
     isFavorite: Boolean,
@@ -9267,8 +9187,6 @@ private fun LiveTvPlayerChannelRow(
     onClick: () -> Unit,
     onMoveFocusRight: () -> Unit
 ) {
-    var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
-    val accent = Color(channel.accentHex)
     val rowShape = RoundedCornerShape(10.dp)
     val bgColor = when {
         isCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
@@ -9323,45 +9241,14 @@ private fun LiveTvPlayerChannelRow(
 
             Spacer(modifier = Modifier.width(5.dp))
 
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(accent.copy(alpha = 0.88f), accent.copy(alpha = 0.55f))
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!logoLoaded) {
-                    Icon(
-                        imageVector = Icons.Default.Tv,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-                if (channel.logoUrl.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(if (logoLoaded) Color.White.copy(alpha = 0.93f) else Color.Transparent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AsyncImage(
-                            model = channel.logoUrl,
-                            contentDescription = channel.name,
-                            contentScale = ContentScale.Fit,
-                            onSuccess = { logoLoaded = true },
-                            onError = { logoLoaded = false },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(3.dp)
-                        )
-                    }
-                }
-            }
+            LiveTvChannelLogo(
+                channel = channel,
+                epgInfo = epgInfo,
+                modifier = Modifier.size(30.dp),
+                shape = RoundedCornerShape(7.dp),
+                monogramFontSize = 10.sp,
+                logoPadding = 3.dp
+            )
 
             Spacer(modifier = Modifier.width(8.dp))
 
@@ -9530,11 +9417,10 @@ private fun LiveTvQuickChannelStrip(
                 ) { index, channel ->
                     val isCurrent = index == activeChannelIndex
                     val isHighlighted = index == highlightedIndex
-                    var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
-                    val accent = Color(channel.accentHex)
                     val rowShape = RoundedCornerShape(12.dp)
 
-                    val channelEpgProgram = epgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]?.activeAt(epgNowMs)
+                    val channelEpgInfo = epgMap[DiscoveryCatalogs.liveTvChannelStableKey(channel)]
+                    val channelEpgProgram = channelEpgInfo?.activeAt(epgNowMs)
                     val programLine = when {
                         channelEpgProgram != null -> "${channelEpgProgram.title} (${channelEpgProgram.timeRangeLabel()})"
                         isCurrent && activeProgramInfo.isNotBlank() -> activeProgramInfo
@@ -9583,45 +9469,14 @@ private fun LiveTvQuickChannelStrip(
 
                             Spacer(modifier = Modifier.width(6.dp))
 
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            colors = listOf(accent.copy(alpha = 0.90f), accent.copy(alpha = 0.55f))
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (!logoLoaded) {
-                                    Icon(
-                                        imageVector = Icons.Default.Tv,
-                                        contentDescription = null,
-                                        tint = Color.White.copy(alpha = 0.92f),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                if (channel.logoUrl.isNotBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(if (logoLoaded) Color.White.copy(alpha = 0.94f) else Color.Transparent),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        AsyncImage(
-                                            model = channel.logoUrl,
-                                            contentDescription = channel.name,
-                                            contentScale = ContentScale.Fit,
-                                            onSuccess = { logoLoaded = true },
-                                            onError = { logoLoaded = false },
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(3.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            LiveTvChannelLogo(
+                                channel = channel,
+                                epgInfo = channelEpgInfo,
+                                modifier = Modifier.size(34.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                monogramFontSize = 12.sp,
+                                logoPadding = 3.dp
+                            )
 
                             Spacer(modifier = Modifier.width(10.dp))
 

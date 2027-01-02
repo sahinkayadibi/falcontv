@@ -710,7 +710,7 @@ fun SettingsTabContent(
                 id = "livetv_restore_hidden",
                 icon = Icons.Default.Restore,
                 title = "Gizlenenleri Geri Yükle",
-                subtitle = "Gizlenen varsayılan kanalları ve silinen M3U öğelerini geri getir",
+                subtitle = "Gizlenen kanalları klasör veya tekil olarak seçip geri yükleyin",
                 badgeText = if (hiddenLiveTvItemsCount > 0) "$hiddenLiveTvItemsCount gizli" else null,
                 onClick = onRestoreHiddenLiveTv
             ),

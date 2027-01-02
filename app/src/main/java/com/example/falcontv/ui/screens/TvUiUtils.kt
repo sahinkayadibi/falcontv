@@ -1264,7 +1264,7 @@ fun rememberFadedPosterBitmap(
         }
         withContext(Dispatchers.Default) {
             try {
-                val loader = ImageLoader(context)
+                val loader = coil.Coil.imageLoader(context)
                 val request = ImageRequest.Builder(context)
                     .data(imageUrl)
                     .size(160, 160)

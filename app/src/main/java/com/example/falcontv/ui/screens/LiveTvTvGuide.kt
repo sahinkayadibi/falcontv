@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,7 +57,13 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -71,6 +78,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.falcontv.R
 import com.example.falcontv.data.model.ContentItem
@@ -83,6 +91,7 @@ import com.example.falcontv.data.parser.EpgProgram
 import com.example.falcontv.data.parser.LiveTvEpgManager
 import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.scraper.ProviderContentMatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -179,7 +188,7 @@ private fun resolveChannelEpg(
     )
 }
 
-private fun resolveChannelLogoUrl(
+internal fun resolveChannelLogoUrl(
     channel: LiveTvChannel,
     epgInfo: ChannelEpgInfo?
 ): String? {
@@ -196,8 +205,17 @@ private fun buildLogoImageRequest(
     referer: String? = null,
     explicitSizePx: Int? = null
 ): ImageRequest {
+    val stableCacheKey = if (explicitSizePx != null && explicitSizePx > 0) {
+        "ltv_logo_${explicitSizePx}_$url"
+    } else {
+        "ltv_logo_$url"
+    }
     return ImageRequest.Builder(context)
         .data(url)
+        .memoryCacheKey(stableCacheKey)
+        .diskCacheKey(url)
+        .memoryCachePolicy(CachePolicy.ENABLED)
+        .diskCachePolicy(CachePolicy.ENABLED)
         .addHeader("User-Agent", LIVE_TV_LOGO_USER_AGENT)
         .addHeader("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
         .apply {
@@ -266,11 +284,9 @@ fun LiveTvChannelLogo(
         resolveChannelLogoUrl(channel, epgInfo)
     }
     var logoLoaded by remember(resolvedUrl) { mutableStateOf(false) }
-    var logoFailed by remember(resolvedUrl) { mutableStateOf(false) }
 
     LaunchedEffect(resolvedUrl) {
         logoLoaded = false
-        logoFailed = false
         onLoadedChanged?.invoke(false)
     }
 
@@ -285,10 +301,11 @@ fun LiveTvChannelLogo(
             .clip(shape)
             .background(
                 if (logoLoaded) {
+                    // Koyu/nötr kontrastlı kapsül: TRT1 gibi açık/beyaz ve koyu logoların ikisi de okunaklı kalır
                     Brush.linearGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.92f),
-                            Color(0xFFE2E8F0).copy(alpha = 0.90f)
+                            Color(0xFF283548),
+                            Color(0xFF1E293B)
                         )
                     )
                 } else {
@@ -303,12 +320,12 @@ fun LiveTvChannelLogo(
             )
             .border(
                 width = 1.dp,
-                color = if (logoLoaded) Color.White.copy(alpha = 0.28f) else baseColor.copy(alpha = 0.42f),
+                color = if (logoLoaded) Color.White.copy(alpha = 0.20f) else baseColor.copy(alpha = 0.42f),
                 shape = shape
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (!logoLoaded || logoFailed || request == null) {
+        if (!logoLoaded || request == null) {
             Text(
                 text = monogram,
                 color = Color.White,
@@ -319,24 +336,26 @@ fun LiveTvChannelLogo(
                 softWrap = false
             )
         }
-        if (request != null && !logoFailed) {
+        if (request != null) {
             AsyncImage(
                 model = request,
                 contentDescription = channel.name,
                 contentScale = ContentScale.Fit,
                 onSuccess = {
                     logoLoaded = true
-                    logoFailed = false
                     onLoadedChanged?.invoke(true)
                 },
                 onError = { err ->
-                    logoLoaded = false
-                    logoFailed = true
-                    onLoadedChanged?.invoke(false)
-                    Log.w(
-                        LIVE_TV_LOGO_LOG_TAG,
-                        "Logo yüklenemedi [${channel.name}] url=$resolvedUrl neden=${err.result.throwable.localizedMessage ?: err.result.throwable.javaClass.simpleName}"
-                    )
+                    // Geçici ağ/iptal hatalarında kalıcı monogram kilidi koyma; tekrar kompozisyonda yüklenebilsin
+                    val cause = err.result.throwable
+                    if (cause !is CancellationException) {
+                        logoLoaded = false
+                        onLoadedChanged?.invoke(false)
+                        Log.w(
+                            LIVE_TV_LOGO_LOG_TAG,
+                            "Logo yüklenemedi [${channel.name}] url=$resolvedUrl neden=${cause.localizedMessage ?: cause.javaClass.simpleName}"
+                        )
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -360,9 +379,15 @@ private fun createLiveTvPlayerView(context: Context, preferTextureView: Boolean)
     }
 }
 
-private fun categoryDisplayLabel(category: String): String = when {
-    category.equals("Sinema", ignoreCase = true) -> "Sinema/Dizi"
-    else -> category
+internal fun categoryDisplayLabel(category: String): String {
+    val display = category
+        .replace(Regex("(?i)\\s+KANALLAR[Iİıi]$"), "")
+        .replace(Regex("(?i)\\s+KANAL[Iİıi]$"), "")
+        .trim()
+    return when {
+        display.equals("Sinema", ignoreCase = true) -> "Sinema/Dizi"
+        else -> display.ifBlank { category }
+    }
 }
 
 private fun formatClockTime(timeMs: Long): String {
@@ -401,6 +426,8 @@ fun LiveTvTvGuide(
     onPlayChannel: (LiveTvChannel) -> Unit,
     onToggleFavorite: (ContentItem) -> Unit,
     onMoveChannel: (fromChannelId: String, toChannelId: String) -> Unit,
+    onMoveChannelsBatch: (channelIds: List<String>, direction: String) -> Unit,
+    onDeleteChannels: (List<LiveTvChannel>) -> Unit,
     onCommitChannelOrder: (selectedCategory: String) -> Unit,
     lastLiveTvChannelKey: String?,
     liveTvReturnScrollNonce: Int = 0,
@@ -502,6 +529,9 @@ fun LiveTvTvGuide(
     var localReturnFocusNonce by remember { mutableIntStateOf(0) }
 
     var isOptionsPanelOpen by remember { mutableStateOf(false) }
+    var isMultiSelectMode by rememberSaveable { mutableStateOf(false) }
+    var selectedChannelIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var isSidePanelOpen by remember { mutableStateOf(false) }
     var isInfoBarVisible by remember { mutableStateOf(false) }
     var infoBarTriggerNonce by remember { mutableIntStateOf(0) }
@@ -522,8 +552,17 @@ fun LiveTvTvGuide(
 
     val channelListState = rememberLazyListState()
     val showcaseGridState = rememberLazyGridState()
+    val showcaseCategoryRowState = rememberLazyListState()
     val overlayCategoryRowState = rememberLazyListState()
     val overlayChannelListState = rememberLazyListState()
+
+    LaunchedEffect(activeCategory, dynamicCategories) {
+        val catIdx = dynamicCategories.indexOf(activeCategory)
+        if (catIdx >= 0) {
+            runCatching { showcaseCategoryRowState.animateScrollToItem(catIdx) }
+            runCatching { overlayCategoryRowState.animateScrollToItem(catIdx) }
+        }
+    }
 
     val fullscreenFocusRequester = remember { FocusRequester() }
     val optionsFirstFocusRequester = remember { FocusRequester() }
@@ -1073,39 +1112,64 @@ fun LiveTvTvGuide(
                         .background(Color(0xFF070B19))
                         .then(browseContainerPaddingModifier)
                 ) {
-                    // Row 1: Left "Canlı TV" | Right Clock + Wi-Fi + FALCON TV + View Switch Icon ONLY
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = if (isTv) 2.dp else 0.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Canlı TV",
-                            color = Color.White,
-                            fontSize = if (isTv) 22.sp else 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        LiveTvTopRightActions(
+                    if (isMultiSelectMode) {
+                        LiveTvMultiSelectActionBar(
                             isTv = isTv,
-                            clockText = clockText,
-                            liveTvViewMode = liveTvViewMode,
-                            onToggleViewMode = {
-                                onLiveTvViewModeChange(LiveTvViewMode.GUIDE_3COL)
+                            selectedCount = selectedChannelIds.size,
+                            onSelectAll = {
+                                if (selectedChannelIds.size == filteredChannels.size) {
+                                    selectedChannelIds = emptySet()
+                                } else {
+                                    selectedChannelIds = filteredChannels.map { it.id }.toSet()
+                                }
+                            },
+                            onMove = { dir ->
+                                onMoveChannelsBatch(selectedChannelIds.toList(), dir)
+                                selectedChannelIds = emptySet()
+                                isMultiSelectMode = false
+                            },
+                            onDelete = { showDeleteConfirmDialog = true },
+                            onCancel = {
+                                selectedChannelIds = emptySet()
+                                isMultiSelectMode = false
                             }
                         )
+                    } else {
+                        // Row 1: Left "Canlı TV" | Right Clock + Wi-Fi + FALCON TV + View Switch Icon ONLY
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = if (isTv) 2.dp else 0.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Canlı TV",
+                                color = Color.White,
+                                fontSize = if (isTv) 22.sp else 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            LiveTvTopRightActions(
+                                isTv = isTv,
+                                clockText = clockText,
+                                liveTvViewMode = liveTvViewMode,
+                                onToggleViewMode = {
+                                    onLiveTvViewModeChange(LiveTvViewMode.GUIDE_3COL)
+                                }
+                            )
+                        }
                     }
 
                     // Row 2: Full-width horizontally scrollable dynamic category chips
                     LazyRow(
+                        state = showcaseCategoryRowState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = if (isTv) 4.dp else 2.dp, bottom = if (isTv) 4.dp else 2.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1254,6 +1318,8 @@ fun LiveTvTvGuide(
                                             nextProgram = resolvedEpg.nextProgram,
                                             epgNowMs = epgNowMs,
                                             showLivePreview = showLivePreview,
+                                            isMultiSelectMode = isMultiSelectMode,
+                                            isSelected = selectedChannelIds.contains(channel.id),
                                             exoPlayer = exoPlayer,
                                             cardFocusRequester = cardRequester,
                                             entryFocusRequester = if (isEntryTarget) contentEntryFocusRequester else null,
@@ -1281,7 +1347,13 @@ fun LiveTvTvGuide(
                                                 }
                                             },
                                             onShortClick = {
-                                                enterFullscreen(channel)
+                                                if (isMultiSelectMode) {
+                                                    val nextSet = selectedChannelIds.toMutableSet()
+                                                    if (!nextSet.add(channel.id)) nextSet.remove(channel.id)
+                                                    selectedChannelIds = nextSet
+                                                } else {
+                                                    enterFullscreen(channel)
+                                                }
                                             },
                                             onLongPress = {
                                                 optionsTargetChannel = channel
@@ -1318,12 +1390,40 @@ fun LiveTvTvGuide(
                 }
             } else {
                 // --- MODE A: 3-COLUMN MASTER-DETAIL GUIDE (3 SÜTUNLU REHBER) ---
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color(0xFF070B19))
                         .then(browseContainerPaddingModifier)
                 ) {
+                    if (isMultiSelectMode) {
+                        LiveTvMultiSelectActionBar(
+                            isTv = isTv,
+                            selectedCount = selectedChannelIds.size,
+                            onSelectAll = {
+                                if (selectedChannelIds.size == filteredChannels.size) {
+                                    selectedChannelIds = emptySet()
+                                } else {
+                                    selectedChannelIds = filteredChannels.map { it.id }.toSet()
+                                }
+                            },
+                            onMove = { dir ->
+                                onMoveChannelsBatch(selectedChannelIds.toList(), dir)
+                                selectedChannelIds = emptySet()
+                                isMultiSelectMode = false
+                            },
+                            onDelete = { showDeleteConfirmDialog = true },
+                            onCancel = {
+                                selectedChannelIds = emptySet()
+                                isMultiSelectMode = false
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
                     // Left Column: Categories
                     Column(
                         modifier = Modifier
@@ -1506,6 +1606,11 @@ fun LiveTvTvGuide(
                                                         if (longPressHandled) {
                                                             longPressHandled = false
                                                             true
+                                                        } else if (isMultiSelectMode) {
+                                                            val nextSet = selectedChannelIds.toMutableSet()
+                                                            if (!nextSet.add(channel.id)) nextSet.remove(channel.id)
+                                                            selectedChannelIds = nextSet
+                                                            true
                                                         } else {
                                                             enterFullscreen(channel)
                                                             true
@@ -1523,7 +1628,15 @@ fun LiveTvTvGuide(
                                                 }
                                             )
                                             .combinedClickable(
-                                                onClick = { enterFullscreen(channel) },
+                                                onClick = {
+                                                    if (isMultiSelectMode) {
+                                                        val nextSet = selectedChannelIds.toMutableSet()
+                                                        if (!nextSet.add(channel.id)) nextSet.remove(channel.id)
+                                                        selectedChannelIds = nextSet
+                                                    } else {
+                                                        enterFullscreen(channel)
+                                                    }
+                                                },
                                                 onLongClick = {
                                                     optionsTargetChannel = channel
                                                     isOptionsPanelOpen = true
@@ -1532,6 +1645,19 @@ fun LiveTvTvGuide(
                                             .padding(if (isTv) 10.dp else 7.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (isMultiSelectMode) {
+                                            val isChecked = selectedChannelIds.contains(channel.id)
+                                            if (isChecked) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "Seçili",
+                                                    tint = ELECTRIC_BLUE,
+                                                    modifier = Modifier.size(20.dp).padding(end = 6.dp)
+                                                )
+                                            } else {
+                                                Box(modifier = Modifier.padding(end = 6.dp).size(14.dp).border(1.5.dp, Color.White.copy(alpha=0.5f), CircleShape))
+                                            }
+                                        }
                                         LiveTvChannelLogo(
                                             channel = channel,
                                             epgInfo = resolvedEpg.info,
@@ -1747,6 +1873,7 @@ fun LiveTvTvGuide(
                         }
                     }
                 }
+                }
             }
         } else {
             // --- FULLSCREEN MODE ---
@@ -1867,7 +1994,7 @@ fun LiveTvTvGuide(
                     }
                 }
 
-                // Touch-only Top-Left Back & Channel List buttons when Info Bar is visible (mobile landscape)
+                // Touch-only Top-Left Back, Channel Index (x / y) & Channel List buttons when Info Bar is visible (mobile landscape)
                 if (!isTv) {
                     AnimatedVisibility(
                         visible = isInfoBarVisible && !isSidePanelOpen,
@@ -1875,6 +2002,13 @@ fun LiveTvTvGuide(
                             .align(Alignment.TopStart)
                             .then(fullscreenOverlayInsetsModifier)
                     ) {
+                        val currentChannelIndex = remember(activePreviewChannel, filteredChannels) {
+                            val curr = activePreviewChannel ?: return@remember -1
+                            val byId = filteredChannels.indexOfFirst { it.id == curr.id }
+                            if (byId >= 0) byId else filteredChannels.indexOfFirst {
+                                it.name == curr.name && it.playlistId == curr.playlistId
+                            }
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1900,6 +2034,21 @@ fun LiveTvTvGuide(
                                     Text("Geri", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
+                            if (currentChannelIndex >= 0 && filteredChannels.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xBF070B19),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                                ) {
+                                    Text(
+                                        text = "${currentChannelIndex + 1} / ${filteredChannels.size}",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = Color(0xCC007AFF),
@@ -1920,6 +2069,101 @@ fun LiveTvTvGuide(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text("Kanal Listesi", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Center Controls for Mobile Landscape
+                if (!isTv) {
+                    AnimatedVisibility(
+                        visible = isInfoBarVisible && !isSidePanelOpen,
+                        modifier = Modifier.align(Alignment.Center).then(fullscreenOverlayInsetsModifier)
+                    ) {
+                        val currentIdx = remember(activePreviewChannel, filteredChannels) {
+                            val curr = activePreviewChannel ?: return@remember -1
+                            val byId = filteredChannels.indexOfFirst { it.id == curr.id }
+                            if (byId >= 0) byId else filteredChannels.indexOfFirst {
+                                it.name == curr.name && it.playlistId == curr.playlistId
+                            }
+                        }
+                        val previousChannel = if (currentIdx > 0) filteredChannels[currentIdx - 1] else null
+                        val nextChannel = if (currentIdx in 0 until filteredChannels.lastIndex) filteredChannels[currentIdx + 1] else null
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(32.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Prev Button
+                            if (previousChannel != null) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = {
+                                            infoBarTriggerNonce++
+                                            prepareAndPlayChannel(previousChannel, true)
+                                        },
+                                        modifier = Modifier.size(64.dp).clip(CircleShape).background(Color(0x99000000))
+                                    ) {
+                                        Icon(Icons.Default.SkipPrevious, contentDescription = "Önceki", tint = Color.White, modifier = Modifier.size(36.dp))
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = previousChannel.name,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.widthIn(max = 110.dp),
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(110.dp))
+                            }
+
+                            // Play/Pause Button
+                            val isPlayingNow = playerPlayWhenReady && playerPlaybackState != Player.STATE_ENDED
+                            IconButton(
+                                onClick = {
+                                    infoBarTriggerNonce++
+                                    val player = exoPlayer ?: return@IconButton
+                                    if (isPlayingNow) player.pause() else player.play()
+                                },
+                                modifier = Modifier.size(80.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlayingNow) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Oynat/Duraklat",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+
+                            // Next Button
+                            if (nextChannel != null) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = {
+                                            infoBarTriggerNonce++
+                                            prepareAndPlayChannel(nextChannel, true)
+                                        },
+                                        modifier = Modifier.size(64.dp).clip(CircleShape).background(Color(0x99000000))
+                                    ) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = "Sonraki", tint = Color.White, modifier = Modifier.size(36.dp))
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = nextChannel.name,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.widthIn(max = 110.dp),
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(110.dp))
                             }
                         }
                     }
@@ -1961,7 +2205,8 @@ fun LiveTvTvGuide(
                                     Modifier
                                         .size(if (isTv) 34.dp else 26.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.White.copy(alpha = 0.92f))
+                                        .background(Color(0xFF283548))
+                                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
                                         .padding(3.dp)
                                 } else {
                                     Modifier
@@ -2093,7 +2338,7 @@ fun LiveTvTvGuide(
                                     }
                                     false
                                 },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             itemsIndexed(
@@ -2273,6 +2518,11 @@ fun LiveTvTvGuide(
                                                         if (longPressHandled) {
                                                             longPressHandled = false
                                                             true
+                                                        } else if (isMultiSelectMode) {
+                                                            val nextSet = selectedChannelIds.toMutableSet()
+                                                            if (!nextSet.add(channel.id)) nextSet.remove(channel.id)
+                                                            selectedChannelIds = nextSet
+                                                            true
                                                         } else {
                                                             if (channel.id != activePreviewChannel?.id) {
                                                                 switchFullscreenChannel(channel)
@@ -2310,7 +2560,11 @@ fun LiveTvTvGuide(
                                             )
                                             .combinedClickable(
                                                 onClick = {
-                                                    if (channel.id != activePreviewChannel?.id) {
+                                                    if (isMultiSelectMode) {
+                                                        val nextSet = selectedChannelIds.toMutableSet()
+                                                        if (!nextSet.add(channel.id)) nextSet.remove(channel.id)
+                                                        selectedChannelIds = nextSet
+                                                    } else if (channel.id != activePreviewChannel?.id) {
                                                         switchFullscreenChannel(channel)
                                                     } else {
                                                         isSidePanelOpen = false
@@ -2330,6 +2584,19 @@ fun LiveTvTvGuide(
                                             .padding(horizontal = 8.dp, vertical = if (isTv) 7.dp else 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (isMultiSelectMode) {
+                                            val isChecked = selectedChannelIds.contains(channel.id)
+                                            if (isChecked) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "Seçili",
+                                                    tint = ELECTRIC_BLUE,
+                                                    modifier = Modifier.size(18.dp).padding(end = 4.dp)
+                                                )
+                                            } else {
+                                                Box(modifier = Modifier.padding(end = 4.dp).size(14.dp).border(1.5.dp, Color.White.copy(alpha=0.5f), CircleShape))
+                                            }
+                                        }
                                         LiveTvChannelLogo(
                                             channel = channel,
                                             epgInfo = resolvedEpg.info,
@@ -2476,23 +2743,24 @@ fun LiveTvTvGuide(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = when {
-                                    isSidePanelOpen && isTv ->
-                                        "Yukarı/Aşağı: Kanal • Sol/Sağ (Kategori): Klasör • OK: İzle • Sağ/Geri: Paneli Kapat"
-                                    isSidePanelOpen ->
-                                        "Kanala dokun: İzle • Basılı tut: Seçenekler • Kapat: Paneli Kapat"
-                                    isTv ->
-                                        "Sol/OK: Kanal Listesi • CH+/- veya Yukarı/Aşağı: Kanal Değiştir • Geri: Çıkış"
-                                    else ->
-                                        "Dokun: Kontroller • Kanal Listesi veya Geri butonlarını kullanın"
-                                },
-                                color = Color(0xFF94A3B8),
-                                fontSize = if (isTv) 10.sp else 9.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (isTv || isSidePanelOpen) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = when {
+                                        isSidePanelOpen && isTv ->
+                                            "Yukarı/Aşağı: Kanal • Sol/Sağ: Klasör • OK: İzle • Sağ/Geri: Kapat"
+                                        isSidePanelOpen ->
+                                            "Dokun: İzle • Basılı tut: Seçenekler"
+                                        else ->
+                                            "Sol/OK: Kanal Listesi • CH+/- veya Yukarı/Aşağı: Kanal • Geri: Çıkış"
+                                    },
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = if (isTv) 10.sp else 9.sp,
+                                    lineHeight = if (isTv) 13.sp else 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -2515,18 +2783,20 @@ fun LiveTvTvGuide(
             Column(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(if (isTv) 300.dp else 260.dp)
-                    .background(Color(0xF2111827))
+                    .width(if (isTv) 300.dp else 264.dp)
+                    .background(Color(0xFF111827).copy(alpha = 0.94f))
                     .border(1.dp, Color.White.copy(alpha = 0.14f))
                     .then(
                         if (!isTv) {
-                            Modifier.windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(
-                                    WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom
-                                )
-                            )
-                        } else {
                             Modifier
+                                .windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(
+                                        WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom
+                                    )
+                                )
+                                .verticalScroll(rememberScrollState())
+                        } else {
+                            Modifier.verticalScroll(rememberScrollState())
                         }
                     )
                     .padding(16.dp)
@@ -2590,7 +2860,30 @@ fun LiveTvTvGuide(
                             Text("Tam Ekran İzle")
                         }
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            isOptionsPanelOpen = false
+                            isMultiSelectMode = true
+                            selectedChannelIds = setOf(ch.id)
+                        },
+                        modifier = btnModifier
+                    ) {
+                        Text("Çoklu Seçim")
+                    }
+                    Button(
+                        onClick = {
+                            isOptionsPanelOpen = false
+                            selectedChannelIds = setOf(ch.id)
+                            showDeleteConfirmDialog = true
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFDC2626)
+                        ),
+                        modifier = btnModifier
+                    ) {
+                        Text("Kanalı Sil", color = Color.White)
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = { isOptionsPanelOpen = false },
                         modifier = btnModifier
@@ -2603,6 +2896,109 @@ fun LiveTvTvGuide(
                     optionsFirstFocusRequester.safeRequestFocus()
                 }
             }
+        }
+    }
+
+    if (showDeleteConfirmDialog) {
+        val count = selectedChannelIds.size
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirmDialog = false },
+            title = { Text(if (count > 1) "$count kanal silinsin mi?" else "Kanal silinsin mi?", color = Color.White) },
+            text = { Text("Seçili kanallar gizlenecek. Ayarlar'dan geri yükleyebilirsiniz.", color = Color.White.copy(alpha=0.7f)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val channelsToDelete = filteredChannels.filter { it.id in selectedChannelIds }
+                        onDeleteChannels(channelsToDelete)
+                        showDeleteConfirmDialog = false
+                        isMultiSelectMode = false
+                        selectedChannelIds = emptySet()
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                ) { Text("Sil", color = Color.White) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showDeleteConfirmDialog = false }) { Text("İptal") }
+            },
+            containerColor = Color(0xFF0F172A)
+        )
+    }
+}
+
+@Composable
+internal fun LiveTvMultiSelectActionBar(
+    isTv: Boolean,
+    selectedCount: Int,
+    onSelectAll: () -> Unit,
+    onMove: (String) -> Unit,
+    onDelete: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val hasSelection = selectedCount > 0
+    val btnShape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1E293B))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "$selectedCount seçili",
+            color = Color.White,
+            fontSize = if (isTv) 14.sp else 13.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        TextButton(
+            onClick = onSelectAll,
+            modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("Tümünü Seç", color = ELECTRIC_BLUE, maxLines = 1)
+        }
+        TextButton(
+            onClick = { onMove("UP") },
+            enabled = hasSelection,
+            modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("Yukarı", color = if (hasSelection) ELECTRIC_BLUE else Color.Gray, maxLines = 1)
+        }
+        TextButton(
+            onClick = { onMove("DOWN") },
+            enabled = hasSelection,
+            modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("Aşağı", color = if (hasSelection) ELECTRIC_BLUE else Color.Gray, maxLines = 1)
+        }
+        TextButton(
+            onClick = { onMove("TOP") },
+            enabled = hasSelection,
+            modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("En Üste", color = if (hasSelection) ELECTRIC_BLUE else Color.Gray, maxLines = 1)
+        }
+        TextButton(
+            onClick = { onMove("BOTTOM") },
+            enabled = hasSelection,
+            modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("En Alta", color = if (hasSelection) ELECTRIC_BLUE else Color.Gray, maxLines = 1)
+        }
+        Button(
+            onClick = onDelete,
+            enabled = hasSelection,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+            modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("Sil", color = Color.White, maxLines = 1)
+        }
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("Bitti", color = Color.White, maxLines = 1)
         }
     }
 }
@@ -2683,6 +3079,8 @@ private fun LiveTvShowcaseCard(
     nextProgram: EpgProgram?,
     epgNowMs: Long,
     showLivePreview: Boolean,
+    isMultiSelectMode: Boolean = false,
+    isSelected: Boolean = false,
     exoPlayer: ExoPlayer?,
     cardFocusRequester: FocusRequester,
     entryFocusRequester: FocusRequester?,
@@ -2917,7 +3315,8 @@ private fun LiveTvShowcaseCard(
                         Modifier
                             .size(16.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(Color.White.copy(alpha = 0.92f))
+                            .background(Color(0xFF283548))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(3.dp))
                             .padding(1.dp)
                     } else {
                         Modifier
@@ -3017,6 +3416,21 @@ private fun LiveTvShowcaseCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+
+        if (isMultiSelectMode) {
+            Box(modifier = Modifier.fillMaxSize().background(if (isSelected) Color(0x33007AFF) else Color.Transparent)) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Seçili",
+                        tint = ELECTRIC_BLUE,
+                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(24.dp)
+                    )
+                } else {
+                    Box(modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(20.dp).border(1.5.dp, Color.White.copy(alpha=0.5f), CircleShape))
+                }
             }
         }
     }

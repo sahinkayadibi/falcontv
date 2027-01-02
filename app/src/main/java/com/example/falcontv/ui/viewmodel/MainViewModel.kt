@@ -573,6 +573,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val excludedM3uCount: StateFlow<Int> = _excludedM3uCount.asStateFlow()
     private val _hiddenDefaultLiveChannelsCount = MutableStateFlow(0)
     val hiddenDefaultLiveChannelsCount: StateFlow<Int> = _hiddenDefaultLiveChannelsCount.asStateFlow()
+    private val _showSelectiveRestoreLiveTvSheet = MutableStateFlow(false)
+    val showSelectiveRestoreLiveTvSheet: StateFlow<Boolean> = _showSelectiveRestoreLiveTvSheet.asStateFlow()
+    private val _hiddenLiveTvChannels = MutableStateFlow<List<MediaRepository.HiddenLiveTvChannel>>(emptyList())
+    val hiddenLiveTvChannels: StateFlow<List<MediaRepository.HiddenLiveTvChannel>> = _hiddenLiveTvChannels.asStateFlow()
     private val _lastLiveTvChannelKey = MutableStateFlow<String?>(null)
     val lastLiveTvChannelKey: StateFlow<String?> = _lastLiveTvChannelKey.asStateFlow()
     private val _pendingLiveTvReturnScrollNonce = MutableStateFlow(0)
@@ -3501,10 +3505,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun restoreDeletedM3uItems(playlistId: String? = null) {
+    fun setShowSelectiveRestoreLiveTvSheet(show: Boolean) {
+        _showSelectiveRestoreLiveTvSheet.value = show
+        if (show) {
+            viewModelScope.launch {
+                val hidden = withContext(Dispatchers.IO) {
+                    repository.getHiddenLiveTvChannels()
+                }
+                _hiddenLiveTvChannels.value = hidden
+            }
+        }
+    }
+
+    fun restoreHiddenLiveTvChannelsBatch(selectedItems: List<MediaRepository.HiddenLiveTvChannel>) {
+        if (selectedItems.isEmpty()) return
+        viewModelScope.launch {
+            val remaining = withContext(Dispatchers.IO) {
+                repository.restoreHiddenLiveTvChannelsBatch(selectedItems)
+                repository.getHiddenLiveTvChannels()
+            }
+            _hiddenLiveTvChannels.value = remaining
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
+    }
+
+    fun restoreAllHiddenLiveTvChannels() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                repository.restoreAllHiddenLiveTvChannels()
+            }
+            _hiddenLiveTvChannels.value = emptyList()
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
+    }
+
+    fun restoreDeletedM3uItems(playlistId: String? = null) {
+        viewModelScope.launch {
+            val remaining = withContext(Dispatchers.IO) {
                 repository.restoreM3uExclusions(playlistId)
+                if (_showSelectiveRestoreLiveTvSheet.value) repository.getHiddenLiveTvChannels() else null
+            }
+            if (remaining != null) {
+                _hiddenLiveTvChannels.value = remaining
             }
             refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
             syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
@@ -3535,6 +3579,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun hideLiveTvChannelsBatch(channels: List<LiveTvChannel>) {
+        if (channels.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.hideLiveTvChannelsBatch(channels)
+            }
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
+    }
+
+    fun moveLiveTvChannelsBatch(channelIds: List<String>, direction: String, selectedCategory: String) {
+        val idSet = channelIds.toSet()
+        if (idSet.isEmpty()) return
+        val current = _liveTvChannels.value
+        val movingItems = current.filter { it.id in idSet }
+        if (movingItems.isEmpty()) return
+
+        val isAllBucket = selectedCategory == "Tümü" ||
+            selectedCategory == DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY ||
+            selectedCategory.isBlank()
+        val normSelectedCat = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(selectedCategory)
+        fun inScope(ch: LiveTvChannel): Boolean = when {
+            isAllBucket -> true
+            selectedCategory.equals("Sinema", ignoreCase = true) ||
+                selectedCategory.equals("Sinema/Dizi", ignoreCase = true) ->
+                ch.category.equals("Sinema", ignoreCase = true) ||
+                    ch.category.equals("Sinema/Dizi", ignoreCase = true)
+            else -> DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category) == normSelectedCat
+        }
+
+        val updated = current.toMutableList()
+        updated.removeAll(movingItems.toSet())
+
+        when (direction) {
+            "TOP" -> {
+                val firstInScope = updated.indexOfFirst { inScope(it) }
+                val insertIdx = if (firstInScope >= 0) firstInScope else 0
+                updated.addAll(insertIdx, movingItems)
+            }
+            "BOTTOM" -> {
+                val lastInScope = updated.indexOfLast { inScope(it) }
+                val insertIdx = if (lastInScope >= 0) lastInScope + 1 else updated.size
+                updated.addAll(insertIdx, movingItems)
+            }
+            "UP" -> {
+                val firstSelectedIdx = current.indexOfFirst { it.id in idSet }
+                val prevPeer = (firstSelectedIdx - 1 downTo 0)
+                    .map { current[it] }
+                    .firstOrNull { inScope(it) && it.id !in idSet }
+                val insertIdx = if (prevPeer != null) {
+                    updated.indexOf(prevPeer).coerceAtLeast(0)
+                } else {
+                    val firstInScope = updated.indexOfFirst { inScope(it) }
+                    if (firstInScope >= 0) firstInScope else 0
+                }
+                updated.addAll(insertIdx, movingItems)
+            }
+            "DOWN" -> {
+                val lastSelectedIdx = current.indexOfLast { it.id in idSet }
+                val nextPeer = ((lastSelectedIdx + 1) until current.size)
+                    .map { current[it] }
+                    .firstOrNull { inScope(it) && it.id !in idSet }
+                val insertIdx = if (nextPeer != null) {
+                    val idx = updated.indexOf(nextPeer)
+                    if (idx >= 0) idx + 1 else updated.size
+                } else {
+                    val lastInScope = updated.indexOfLast { inScope(it) }
+                    if (lastInScope >= 0) lastInScope + 1 else updated.size
+                }
+                updated.addAll(insertIdx, movingItems)
+            }
+        }
+        _liveTvChannels.value = updated
+        commitLiveTvChannelOrder(selectedCategory)
+    }
+
     fun commitLiveTvChannelOrder(selectedCategory: String) {
         val snapshot = _liveTvChannels.value
         val favKeys = _favoriteItems.value
@@ -3544,34 +3665,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedCategory == DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY ||
             selectedCategory.isBlank()
         viewModelScope.launch(Dispatchers.IO) {
+            val updates = LinkedHashMap<String, List<String>>(2)
             if (favKeys.isNotEmpty()) {
                 val orderedFavIds = snapshot
                     .filter { DiscoveryCatalogs.liveTvFavoriteKey(it.streamUrl) in favKeys }
                     .map { it.id }
-                repository.saveLiveTvChannelOrderForCategory(
-                    categoryKey = DiscoveryCatalogs.LIVE_TV_FAVORITES_ORDER_KEY,
-                    orderedChannelIds = orderedFavIds
-                )
+                updates[DiscoveryCatalogs.LIVE_TV_FAVORITES_ORDER_KEY] = orderedFavIds
             }
             if (isAllBucket) {
-                repository.saveLiveTvChannelOrderForCategory(
-                    categoryKey = DiscoveryCatalogs.LIVE_TV_ALL_ORDER_KEY,
-                    orderedChannelIds = snapshot.map { it.id }
-                )
+                updates[DiscoveryCatalogs.LIVE_TV_ALL_ORDER_KEY] = snapshot.map { it.id }
             } else {
                 val catKey = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(selectedCategory)
                 val catIds = snapshot
                     .filter { DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(it.category) == catKey }
                     .map { it.id }
-                repository.saveLiveTvChannelOrderForCategory(
-                    categoryKey = catKey,
-                    orderedChannelIds = catIds
-                )
+                updates[catKey] = catIds
             }
+            repository.saveLiveTvChannelOrdersBatch(updates)
             syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }
-
     private fun applyInitialDefaultLiveTvOrder() {
         val hiddenDefaultKeys = repository.getHiddenDefaultLiveChannelKeys()
         _hiddenDefaultLiveChannelsCount.value = hiddenDefaultKeys.size

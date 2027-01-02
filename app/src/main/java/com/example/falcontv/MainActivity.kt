@@ -78,6 +78,7 @@ import com.example.falcontv.ui.screens.IntroScreen
 import com.example.falcontv.ui.screens.LiveTvEpgManagerSheet
 import com.example.falcontv.ui.screens.M3uPlaylistManagerSheet
 import com.example.falcontv.ui.screens.PlaybackSettingsSheet
+import com.example.falcontv.ui.screens.SelectiveRestoreLiveTvSheet
 import com.example.falcontv.ui.screens.ProfilePersonalizationDialog
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
@@ -215,6 +216,8 @@ fun FalconTvApp(
     val liveTvEpgMap by viewModel.liveTvEpgMap.collectAsState()
     val isLoadingEpg by viewModel.isLoadingEpg.collectAsState()
     val showEpgManagerSheet by viewModel.showEpgManagerSheet.collectAsState()
+    val showSelectiveRestoreLiveTvSheet by viewModel.showSelectiveRestoreLiveTvSheet.collectAsState()
+    val hiddenLiveTvChannels by viewModel.hiddenLiveTvChannels.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val activeLiveTvChannelId by viewModel.activeLiveTvChannelId.collectAsState()
     val currentPlayingEpisodeUrl by viewModel.currentPlayingEpisodeUrl.collectAsState()
@@ -381,6 +384,8 @@ fun FalconTvApp(
             accountDialogMode != null ||
             isProfileDialogVisible ||
             showM3uManagerSheet ||
+            showEpgManagerSheet ||
+            showSelectiveRestoreLiveTvSheet ||
             playbackSettingsSection != null ||
             appSettingsSection != null ||
             isUpdateDialogVisible ||
@@ -929,6 +934,30 @@ fun FalconTvApp(
             )
         }
 
+        // Canlı TV Kanal ve Klasör Bazlı Seçici Geri Yükleme
+        if (showSelectiveRestoreLiveTvSheet) {
+            SelectiveRestoreLiveTvSheet(
+                hiddenChannels = hiddenLiveTvChannels,
+                onRestoreSelected = { selected ->
+                    viewModel.restoreHiddenLiveTvChannelsBatch(selected)
+                    Toast.makeText(
+                        context,
+                        "${selected.size} gizli kanal geri yüklendi",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onRestoreAll = {
+                    viewModel.restoreAllHiddenLiveTvChannels()
+                    Toast.makeText(
+                        context,
+                        "Tüm gizli Canlı TV kanalları geri yüklendi",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onDismiss = { viewModel.setShowSelectiveRestoreLiveTvSheet(false) }
+            )
+        }
+
         // Playback Settings Sheet (3. Oynatma)
         playbackSettingsSection?.let { focus ->
             PlaybackSettingsSheet(
@@ -961,9 +990,7 @@ fun FalconTvApp(
                 onOpenM3uManager = { viewModel.setShowM3uManagerSheet(true) },
                 onOpenEpgManager = { viewModel.setShowEpgManagerSheet(true) },
                 onRestoreHiddenLiveTv = {
-                    viewModel.restoreHiddenDefaultLiveChannels()
-                    viewModel.restoreDeletedM3uItems()
-                    Toast.makeText(context, "Gizlenen Canlı TV kanalları geri yüklendi", Toast.LENGTH_SHORT).show()
+                    viewModel.setShowSelectiveRestoreLiveTvSheet(true)
                 },
                 onRefreshLiveTv = {
                     viewModel.refreshAllRemoteM3uPlaylists()

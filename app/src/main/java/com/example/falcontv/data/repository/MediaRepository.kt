@@ -1901,7 +1901,264 @@ class MediaRepository(
         getHiddenDefaultLiveChannelKeysInternal()
     }
 
+    data class HiddenLiveTvChannel(
+        val canonicalKey: String,
+        val name: String,
+        val groupTitle: String,
+        val playlistId: String,
+        val isDefault: Boolean,
+        val excludedCategoryKey: String? = null
+    )
+
+    fun getHiddenLiveTvChannels(): List<HiddenLiveTvChannel> = synchronized(syncStorageLock) {
+        val result = mutableListOf<HiddenLiveTvChannel>()
+
+        val defaultHiddenKeys = getHiddenDefaultLiveChannelKeysInternal()
+        if (defaultHiddenKeys.isNotEmpty()) {
+            val defaultChannels = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS
+            val defaultMap = defaultChannels.associateBy { DiscoveryCatalogs.liveTvChannelStableKey(it) }
+            for (key in defaultHiddenKeys) {
+                val ch = defaultMap[key]
+                if (ch != null) {
+                    result.add(HiddenLiveTvChannel(key, ch.name, "Varsayılan Kanallar", "default", true))
+                } else {
+                    result.add(HiddenLiveTvChannel(key, "Bilinmeyen Kanal ($key)", "Diğer", "default", true))
+                }
+            }
+        }
+
+        val m3uExclusions = getM3uExclusionsMapInternal()
+        val enabledPlaylists = getUserM3uPlaylists().filter { it.enabled }
+        for (playlist in enabledPlaylists) {
+            val ex = m3uExclusions[playlist.id] ?: continue
+            val excludedIds = ex.excludedChannelIds
+            val excludedCats = ex.excludedCategories
+            if (excludedIds.isEmpty() && excludedCats.isEmpty()) continue
+
+            val cached = getCachedM3uChannels(playlist.id).ifEmpty {
+                if (!playlist.isRemoteUrl && playlist.rawContent.isNotBlank()) {
+                    M3uPlaylistParser.parse(playlist.rawContent, playlist.id, playlist.name)
+                } else {
+                    emptyList()
+                }
+            }
+            val matchedExcludedCatKeys = mutableSetOf<String>()
+            val seenIds = mutableSetOf<String>()
+            for (ch in cached) {
+                val normCat = normalizeM3uCategoryKey(ch.category)
+                val inExcludedCat = normCat in excludedCats
+                val inExcludedId = ch.id in excludedIds
+                if (!inExcludedCat && !inExcludedId) continue
+                if (!seenIds.add(ch.id)) continue
+                if (inExcludedCat) matchedExcludedCatKeys.add(normCat)
+                result.add(
+                    HiddenLiveTvChannel(
+                        canonicalKey = ch.id,
+                        name = ch.name,
+                        groupTitle = ch.category.ifBlank { "Diğer" },
+                        playlistId = playlist.id,
+                        isDefault = false,
+                        excludedCategoryKey = normCat.takeIf { inExcludedCat }
+                    )
+                )
+            }
+
+            // Önbellekte kanalı kalmamış yetim gizli kategoriler
+            for (catKey in excludedCats) {
+                if (catKey !in matchedExcludedCatKeys) {
+                    result.add(
+                        HiddenLiveTvChannel(
+                            canonicalKey = "cat:$catKey",
+                            name = "Klasör: $catKey",
+                            groupTitle = "Diğer",
+                            playlistId = playlist.id,
+                            isDefault = false,
+                            excludedCategoryKey = catKey
+                        )
+                    )
+                }
+            }
+
+            // Önbellekte bulunmayan yetim gizli kanal ID'leri
+            val cachedIds = cached.map { it.id }.toSet()
+            for (id in excludedIds) {
+                if (id !in cachedIds) {
+                    result.add(HiddenLiveTvChannel(id, "Bilinmeyen Kanal", "Diğer", playlist.id, false))
+                }
+            }
+        }
+        return result
+    }
+
+    fun restoreHiddenLiveTvChannelsBatch(selectedItems: List<HiddenLiveTvChannel>) = synchronized(syncStorageLock) {
+        if (selectedItems.isEmpty()) return@synchronized
+        val now = System.currentTimeMillis()
+        val keepTs = now + 1L
+        var defaultModified = false
+        var m3uModified = false
+
+        val defaultKeysToRestore = selectedItems.filter { it.isDefault }.map { it.canonicalKey }.toSet()
+        var updatedDefaultKeys: Set<String>? = null
+        var updatedDefaultDeletedMap: Map<String, Long>? = null
+        if (defaultKeysToRestore.isNotEmpty()) {
+            val currentKeys = getHiddenDefaultLiveChannelKeysInternal().toMutableSet()
+            if (currentKeys.removeAll(defaultKeysToRestore)) {
+                val deletedMap = getLongMap(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY).toMutableMap()
+                for (k in defaultKeysToRestore) {
+                    deletedMap.remove(k)
+                }
+                // v9.67 SyncMerger uyumu: restoredAt=now yapılırken gizli kalan kayıtların deletedAt'i keepTs ile korunur
+                for (remaining in currentKeys) {
+                    deletedMap[remaining] = maxOf(deletedMap[remaining] ?: 0L, keepTs)
+                }
+                updatedDefaultKeys = currentKeys
+                updatedDefaultDeletedMap = deletedMap
+                defaultModified = true
+            }
+        }
+
+        val m3uItemsToRestore = selectedItems.filter { !it.isDefault }
+        var updatedM3uMap: Map<String, M3uPlaylistExclusions>? = null
+        if (m3uItemsToRestore.isNotEmpty()) {
+            val m3uMap = getM3uExclusionsMapInternal().toMutableMap()
+            val groupedByPlaylist = m3uItemsToRestore.groupBy { it.playlistId }
+            for ((pid, items) in groupedByPlaylist) {
+                val current = m3uMap[pid] ?: continue
+                val newExcludedIds = current.excludedChannelIds.toMutableSet()
+                val newExcludedIdDeletedAt = current.excludedChannelDeletedAt.toMutableMap()
+                val newExcludedCats = current.excludedCategories.toMutableSet()
+                val newExcludedCatDeletedAt = current.excludedCategoryDeletedAt.toMutableMap()
+
+                val selectedIds = items.filterNot { it.canonicalKey.startsWith("cat:") }.map { it.canonicalKey }.toSet()
+                val affectedExcludedCats = items.mapNotNull { it.excludedCategoryKey }.filter { it in newExcludedCats }.toSet()
+
+                if (affectedExcludedCats.isNotEmpty()) {
+                    val cached = getCachedM3uChannels(pid)
+                    for (catKey in affectedExcludedCats) {
+                        newExcludedCats.remove(catKey)
+                        newExcludedCatDeletedAt.remove(catKey)
+                        // Aynı klasördeki seçilmemiş kardeş kanalları gizli bırak
+                        val unselectedSiblings = cached.filter {
+                            normalizeM3uCategoryKey(it.category) == catKey && it.id !in selectedIds
+                        }
+                        for (sibling in unselectedSiblings) {
+                            newExcludedIds.add(sibling.id)
+                            newExcludedIdDeletedAt[sibling.id] = maxOf(newExcludedIdDeletedAt[sibling.id] ?: 0L, keepTs)
+                        }
+                    }
+                    m3uModified = true
+                }
+
+                for (id in selectedIds) {
+                    if (newExcludedIds.remove(id)) m3uModified = true
+                    if (newExcludedIdDeletedAt.remove(id) != null) m3uModified = true
+                }
+
+                if (m3uModified) {
+                    // v9.67 SyncMerger uyumu: playlist restoredAt=now, hâlâ gizli kalanların deletedAt=keepTs
+                    for (remainingId in newExcludedIds) {
+                        newExcludedIdDeletedAt[remainingId] = maxOf(newExcludedIdDeletedAt[remainingId] ?: 0L, keepTs)
+                    }
+                    for (remainingCat in newExcludedCats) {
+                        newExcludedCatDeletedAt[remainingCat] = maxOf(newExcludedCatDeletedAt[remainingCat] ?: 0L, keepTs)
+                    }
+                    m3uMap[pid] = current.copy(
+                        excludedCategories = newExcludedCats,
+                        excludedChannelIds = newExcludedIds,
+                        excludedCategoryDeletedAt = newExcludedCatDeletedAt,
+                        excludedChannelDeletedAt = newExcludedIdDeletedAt,
+                        restoredAt = maxOf(current.restoredAt, now)
+                    )
+                }
+            }
+            if (m3uModified) {
+                updatedM3uMap = m3uMap.filterValues { it.totalExcludedCount > 0 || it.restoredAt > 0L }
+            }
+        }
+
+        if (defaultModified || m3uModified) {
+            val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+            val editor = prefs.edit()
+            editor.putLong("sync_local_updated_at_v1", maxOf(prevSync, keepTs))
+            if (defaultModified) {
+                editor.putLong(HIDDEN_DEFAULT_LIVE_CHANNEL_RESTORED_AT_KEY, now)
+                val keys = updatedDefaultKeys.orEmpty()
+                if (keys.isEmpty()) {
+                    editor.remove("hidden_default_live_channel_keys")
+                    editor.remove(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY)
+                } else {
+                    editor.putStringSet("hidden_default_live_channel_keys", keys)
+                    editor.putString(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY, gson.toJson(updatedDefaultDeletedMap.orEmpty()))
+                }
+            }
+            if (m3uModified) {
+                editor.putString("user_m3u_exclusions_v1", gson.toJson(updatedM3uMap.orEmpty()))
+            }
+            editor.apply()
+        }
+    }
+
+    fun restoreAllHiddenLiveTvChannels() = synchronized(syncStorageLock) {
+        val now = System.currentTimeMillis()
+        val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+        prefs.edit()
+            .remove("hidden_default_live_channel_keys")
+            .remove(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY)
+            .putLong(HIDDEN_DEFAULT_LIVE_CHANNEL_RESTORED_AT_KEY, now)
+            .remove("user_m3u_exclusions_v1")
+            .putLong(M3U_EXCLUSIONS_RESTORED_AT_KEY, now)
+            .putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
+            .apply()
+    }
+
     fun getHiddenDefaultLiveChannelCount(): Int = getHiddenDefaultLiveChannelKeys().size
+
+    fun hideLiveTvChannelsBatch(channels: List<LiveTvChannel>) = synchronized(syncStorageLock) {
+        if (channels.isEmpty()) return@synchronized
+        var modified = false
+        val now = System.currentTimeMillis()
+        val m3uMap = getM3uExclusionsMapInternal().toMutableMap()
+        var m3uModified = false
+
+        val defaultKeys = getHiddenDefaultLiveChannelKeysInternal().toMutableSet()
+        val defaultDeletedMap = getLongMap(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY).toMutableMap()
+        var defaultModified = false
+
+        for (channel in channels) {
+            if (channel.playlistId.isBlank() || channel.playlistId == "default") {
+                val key = DiscoveryCatalogs.liveTvChannelStableKey(channel)
+                if (key.isNotBlank()) {
+                    defaultKeys.add(key)
+                    defaultDeletedMap[key] = now
+                    defaultModified = true
+                    modified = true
+                }
+            } else if (channel.id.isNotBlank()) {
+                val pid = channel.playlistId
+                val current = m3uMap[pid] ?: M3uPlaylistExclusions()
+                m3uMap[pid] = current.copy(
+                    excludedChannelIds = current.excludedChannelIds + channel.id,
+                    excludedChannelDeletedAt = current.excludedChannelDeletedAt + (channel.id to now)
+                )
+                m3uModified = true
+                modified = true
+            }
+        }
+
+        if (modified) {
+            val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+            val editor = prefs.edit()
+            editor.putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
+            if (defaultModified) {
+                editor.putStringSet("hidden_default_live_channel_keys", defaultKeys)
+                editor.putString(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY, gson.toJson(defaultDeletedMap))
+            }
+            if (m3uModified) {
+                editor.putString("user_m3u_exclusions_v1", gson.toJson(m3uMap))
+            }
+            editor.apply()
+        }
+    }
 
     fun hideDefaultLiveChannel(channel: LiveTvChannel) = synchronized(syncStorageLock) {
         val key = DiscoveryCatalogs.liveTvChannelStableKey(channel)
@@ -2617,15 +2874,22 @@ class MediaRepository(
     fun saveLiveTvChannelOrderForCategory(
         categoryKey: String,
         orderedChannelIds: List<String>
+    ) = saveLiveTvChannelOrdersBatch(mapOf(categoryKey to orderedChannelIds))
+
+    fun saveLiveTvChannelOrdersBatch(
+        updates: Map<String, List<String>>
     ) = synchronized(syncStorageLock) {
-        if (categoryKey.isBlank()) return@synchronized
+        val validUpdates = updates.filterKeys { it.isNotBlank() }
+        if (validUpdates.isEmpty()) return@synchronized
         val now = System.currentTimeMillis()
         val current = getLiveTvChannelOrderMapInternal().toMutableMap()
-        // Cap stored IDs for huge "__all__" lists so SharedPreferences remains fast
-        val maxEntries = if (categoryKey == DiscoveryCatalogs.LIVE_TV_ALL_ORDER_KEY) 400 else 1500
-        current[categoryKey] = orderedChannelIds.distinct().take(maxEntries)
         val catTimestamps = getLongMap(LIVE_TV_CHANNEL_ORDER_CAT_UPDATED_AT_KEY).toMutableMap()
-        catTimestamps[categoryKey] = now
+        for ((categoryKey, orderedChannelIds) in validUpdates) {
+            // Cap stored IDs for huge "__all__" lists so SharedPreferences remains fast
+            val maxEntries = if (categoryKey == DiscoveryCatalogs.LIVE_TV_ALL_ORDER_KEY) 400 else 1500
+            current[categoryKey] = orderedChannelIds.distinct().take(maxEntries)
+            catTimestamps[categoryKey] = now
+        }
         val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
         prefs.edit()
             .putString("live_tv_channel_order_map_v1", gson.toJson(current))

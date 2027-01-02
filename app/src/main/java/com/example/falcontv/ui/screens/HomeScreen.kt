@@ -253,6 +253,7 @@ fun HomeScreen(
     val isSourceDialogVisible by viewModel.isSourceDialogVisible.collectAsState()
     val showM3uManagerSheet by viewModel.showM3uManagerSheet.collectAsState()
     val showEpgManagerSheet by viewModel.showEpgManagerSheet.collectAsState()
+    val showSelectiveRestoreLiveTvSheet by viewModel.showSelectiveRestoreLiveTvSheet.collectAsState()
     val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
     val unseenNewEpisodes by viewModel.unseenNewEpisodes.collectAsState()
@@ -697,6 +698,7 @@ fun HomeScreen(
         isSourceDialogVisible ||
         showM3uManagerSheet ||
         showEpgManagerSheet ||
+        showSelectiveRestoreLiveTvSheet ||
         showLiveTvFolderManagerFromSettings ||
         isUpdateDialogVisible
     val isAnyOverlayOrDetailOpen = isAnySubSheetOpen || selectedContentDetail != null
@@ -1580,12 +1582,14 @@ fun HomeScreen(
                             onRefreshRemoteM3u = { viewModel.refreshAllRemoteM3uPlaylists() },
                             onDeleteM3uChannel = { viewModel.deleteM3uChannel(it) },
                             onDeleteLiveTvChannel = { viewModel.deleteLiveTvChannel(it) },
+                            onDeleteLiveTvChannelsBatch = { viewModel.hideLiveTvChannelsBatch(it) },
                             onDeleteM3uCategory = { viewModel.deleteM3uCategory(it) },
                             onRestoreDeletedM3uItems = { viewModel.restoreDeletedM3uItems() },
                             onRestoreHiddenDefaultChannels = { viewModel.restoreHiddenDefaultLiveChannels() },
                             onMoveCategory = { fromCat, toCat -> viewModel.moveLiveTvCategory(fromCat, toCat) },
                             onCommitCategoryOrder = { viewModel.commitLiveTvCategoryOrder() },
                             onMoveChannel = { fromId, toId -> viewModel.moveLiveTvChannel(fromId, toId) },
+                            onMoveChannelsBatch = { ids, dir -> viewModel.moveLiveTvChannelsBatch(ids, dir, selectedLiveTvCategory) },
                             onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) },
                             channelListState = viewModel.liveTvChannelListState,
                             categoryRowState = viewModel.liveTvCategoryRowState,
@@ -1642,15 +1646,7 @@ fun HomeScreen(
                             onOpenEpgManager = { viewModel.setShowEpgManagerSheet(true) },
                             onOpenLiveTvFolders = { showLiveTvFolderManagerFromSettings = true },
                             onRestoreHiddenLiveTv = {
-                                viewModel.restoreHiddenDefaultLiveChannels()
-                                if (excludedM3uCount > 0) {
-                                    viewModel.restoreDeletedM3uItems()
-                                }
-                                android.widget.Toast.makeText(
-                                    context,
-                                    "Gizlenen Canlı TV kanalları geri yüklendi",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                viewModel.setShowSelectiveRestoreLiveTvSheet(true)
                             },
                             onRefreshLiveTv = {
                                 viewModel.refreshAllRemoteM3uPlaylists()

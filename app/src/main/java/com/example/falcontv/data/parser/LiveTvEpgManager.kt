@@ -848,7 +848,13 @@ class LiveTvEpgManager(context: Context) {
             s = COUNTRY_PREFIX_REGEX.replace(s, "")
             s = NON_ALNUM_REGEX.replace(s, " ")
             s = QUALITY_TOKEN_REGEX.replace(s, " ")
-            return MULTI_SPACE_REGEX.replace(s, " ").trim()
+            val normalized = MULTI_SPACE_REGEX.replace(s, " ").trim()
+            if (normalized == "now" || normalized == "now tv" || normalized == "nowtv" ||
+                normalized == "fox tv" || normalized == "foxtv"
+            ) {
+                return "fox"
+            }
+            return normalized
         }
 
         /**

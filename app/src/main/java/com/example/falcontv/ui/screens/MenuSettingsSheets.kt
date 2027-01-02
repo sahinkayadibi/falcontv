@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SmartToy
@@ -65,11 +69,13 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,6 +86,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -104,17 +111,20 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.falcontv.BuildConfig
+import com.example.falcontv.data.repository.MediaRepository
 import com.example.falcontv.data.model.AccountAuthMethod
 import com.example.falcontv.data.model.AccountHelper
 import com.example.falcontv.data.model.AccountSheetTab
@@ -1992,7 +2002,10 @@ fun AppSettingsSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = onRestoreHiddenLiveTv,
+                            onClick = {
+                                onDismiss()
+                                onRestoreHiddenLiveTv()
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.02f)
@@ -3381,4 +3394,406 @@ private fun ChoiceChipOption(
         ),
         modifier = modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
     )
+}
+
+/**
+ * Kanal ve klasör bazlı seçici geri yükleme penceresi.
+ * Varsayılan gizli kanallar ve silinen M3U kanalları klasör başlıkları altında gruplanır;
+ * TV D-Pad ve mobil dokunmatik ile tekil veya klasör bazlı geri yükleme yapılabilir.
+ */
+@Composable
+fun SelectiveRestoreLiveTvSheet(
+    hiddenChannels: List<MediaRepository.HiddenLiveTvChannel>,
+    onRestoreSelected: (List<MediaRepository.HiddenLiveTvChannel>) -> Unit,
+    onRestoreAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isTelevisionDevice(context) }
+
+    fun itemId(item: MediaRepository.HiddenLiveTvChannel): String =
+        "${if (item.isDefault) "def" else "m3u"}|${item.playlistId}|${item.canonicalKey}"
+
+    val groupedFolders = remember(hiddenChannels) {
+        hiddenChannels
+            .groupBy { it.groupTitle.ifBlank { "Diğer" } }
+            .entries
+            .sortedWith(
+                compareBy<Map.Entry<String, List<MediaRepository.HiddenLiveTvChannel>>> { entry ->
+                    when (entry.key) {
+                        "Varsayılan Kanallar" -> 0
+                        "Diğer" -> 2
+                        else -> 1
+                    }
+                }.thenBy { it.key.lowercase(Locale.ROOT) }
+            )
+            .map { (folder, items) ->
+                folder to items.sortedBy { it.name.lowercase(Locale.ROOT) }
+            }
+    }
+
+    var selectedIds by remember(hiddenChannels) {
+        mutableStateOf(
+            hiddenChannels
+                .map { itemId(it) }
+                .filter { it.isNotBlank() }
+                .toSet()
+                .let { emptySet<String>() }
+        )
+    }
+
+    val validItemIds = remember(hiddenChannels) { hiddenChannels.map { itemId(it) }.toSet() }
+    val effectiveSelectedIds = remember(selectedIds, validItemIds) {
+        selectedIds.intersect(validItemIds)
+    }
+    val selectedItems = remember(hiddenChannels, effectiveSelectedIds) {
+        hiddenChannels.filter { itemId(it) in effectiveSelectedIds }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth(if (isTv) 0.72f else 0.94f)
+                .widthIn(max = 680.dp)
+                .heightIn(min = 260.dp, max = if (isTv) 560.dp else 640.dp)
+                .padding(vertical = 12.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isTv) 20.dp else 16.dp, vertical = 16.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Restore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Gizlenenleri Geri Yükle",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (hiddenChannels.isEmpty()) {
+                                "Tüm Canlı TV kanalları görünür durumda"
+                            } else {
+                                "${hiddenChannels.size} gizli kanal • Klasör veya tekil seçim yapın"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, isTv = isTv)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat"
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                // Body
+                if (hiddenChannels.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .padding(vertical = 40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.LiveTv,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Gizlenmiş Canlı TV kanalı bulunmuyor.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        groupedFolders.forEach { (folderTitle, folderItems) ->
+                            val folderIds = folderItems.map { itemId(it) }
+                            val selectedInFolder = folderIds.count { it in effectiveSelectedIds }
+                            val toggleState = when {
+                                selectedInFolder == 0 -> ToggleableState.Off
+                                selectedInFolder == folderIds.size -> ToggleableState.On
+                                else -> ToggleableState.Indeterminate
+                            }
+
+                            item(key = "restore_folder_$folderTitle") {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selectedInFolder > 0) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(12.dp), scaleFactor = 1.01f, isTv = isTv)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            selectedIds = if (selectedInFolder == folderIds.size) {
+                                                effectiveSelectedIds - folderIds.toSet()
+                                            } else {
+                                                effectiveSelectedIds + folderIds
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TriStateCheckbox(
+                                            state = toggleState,
+                                            onClick = null
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = categoryDisplayLabel(folderTitle),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = if (selectedInFolder > 0) {
+                                                    "$selectedInFolder / ${folderItems.size}"
+                                                } else {
+                                                    "${folderItems.size} gizli"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            items(
+                                items = folderItems,
+                                key = { ch -> "restore_item_${itemId(ch)}" }
+                            ) { ch ->
+                                val id = itemId(ch)
+                                val checked = id in effectiveSelectedIds
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (checked) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp)
+                                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleFactor = 1.01f, isTv = isTv)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            selectedIds = if (checked) {
+                                                effectiveSelectedIds - id
+                                            } else {
+                                                effectiveSelectedIds + id
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = null
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = ch.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Bottom Action Buttons
+                if (isTv) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                onRestoreSelected(selectedItems)
+                                if (selectedItems.size >= hiddenChannels.size) {
+                                    onDismiss()
+                                }
+                            },
+                            enabled = selectedItems.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.4f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp), isTv = true)
+                        ) {
+                            Text(
+                                text = "Seçilenleri Geri Yükle (${selectedItems.size})",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onRestoreAll()
+                                onDismiss()
+                            },
+                            enabled = hiddenChannels.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp), isTv = true)
+                        ) {
+                            Text(
+                                text = "Tümünü Geri Yükle",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp), isTv = true)
+                        ) {
+                            Text("Kapat", maxLines = 1)
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onRestoreSelected(selectedItems)
+                                if (selectedItems.size >= hiddenChannels.size) {
+                                    onDismiss()
+                                }
+                            },
+                            enabled = selectedItems.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(12.dp), isTv = false)
+                        ) {
+                            Text(
+                                text = "Seçilenleri Geri Yükle (${selectedItems.size})",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onRestoreAll()
+                                    onDismiss()
+                                },
+                                enabled = hiddenChannels.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(12.dp), isTv = false)
+                            ) {
+                                Text("Tümünü Geri Yükle", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp), isTv = false)
+                            ) {
+                                Text("Kapat", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
