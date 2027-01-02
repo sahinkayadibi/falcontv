@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -256,6 +257,8 @@ fun HomeScreen(
     val showSelectiveRestoreLiveTvSheet by viewModel.showSelectiveRestoreLiveTvSheet.collectAsState()
     val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
+    val searchSimilarItems by viewModel.searchSimilarItems.collectAsState()
+    val isLoadingSearchSimilar by viewModel.isLoadingSearchSimilar.collectAsState()
     val unseenNewEpisodes by viewModel.unseenNewEpisodes.collectAsState()
     val profilesState by viewModel.profilesState.collectAsState()
     val activeProfile = profilesState.activeProfile
@@ -1956,10 +1959,14 @@ fun HomeScreen(
                                 } else {
                                     allItems.filter { item ->
                                         val catLower = item.category.lowercase()
+                                        val isSeries = ProviderContentMatcher.isSeriesContent(item) ||
+                                            catLower.contains("sezon") ||
+                                            catLower.contains("bölüm")
+                                        val isLiveCat = catLower.contains("tv") || catLower.contains("canlı") || catLower.contains("haber") || catLower.contains("spor") || catLower.contains("ulusal")
                                         when (activeMainTab) {
-                                            "Canlı TV" -> catLower.contains("tv") || catLower.contains("canlı") || catLower.contains("haber") || catLower.contains("spor") || catLower.contains("belgesel") || catLower.contains("çocuk") || catLower.contains("ulusal")
-                                            "Film", "Filmler" -> !catLower.contains("tv") && !catLower.contains("canlı") && !catLower.contains("dizi") && !catLower.contains("series") && !catLower.contains("sezon") && !catLower.contains("bölüm") && (catLower.contains("film") || catLower.contains("movie") || catLower.contains("sinema") || catLower.contains("vod") || catLower.contains("aksiyon") || catLower.contains("komedi") || catLower.contains("korku") || catLower.contains("belgesel") || catLower.contains("genel"))
-                                            "Dizi", "Diziler" -> catLower.contains("dizi") || catLower.contains("series") || catLower.contains("sezon") || catLower.contains("bölüm")
+                                            "Canlı TV" -> isLiveCat || catLower.contains("belgesel") || catLower.contains("çocuk")
+                                            "Film", "Filmler" -> !isSeries && !isLiveCat
+                                            "Dizi", "Diziler" -> isSeries
                                             else -> true
                                         }
                                     }
@@ -1967,9 +1974,18 @@ fun HomeScreen(
                             }
 
                             // DYNAMICALLY EXTRACT ALL UNIQUE CATEGORIES / FOLDERS FROM CURRENT TAB ITEMS
-                            val dynamicCategories = remember(mainTabItems, activeMainTab, isMyListView) {
+                            val dynamicCategories = remember(mainTabItems, activeMainTab, isMyListView, isRemoteSearchResult, searchQuery) {
                                 if (isMyListView) {
                                     listOf("Tümü", "Film", "Dizi")
+                                } else if (isRemoteSearchResult && searchQuery.isNotBlank()) {
+                                    val cats = mutableListOf("Tümü", "❤️ Listem")
+                                    if (mainTabItems.any { ProviderContentMatcher.isSeriesContent(it) }) {
+                                        cats.add("Dizi")
+                                    }
+                                    if (mainTabItems.any { !ProviderContentMatcher.isSeriesContent(it) }) {
+                                        cats.add("Film")
+                                    }
+                                    cats
                                 } else {
                                     val cats = if (activeMainTab == "Listem") {
                                         mutableListOf("Tümü")
@@ -2058,14 +2074,16 @@ fun HomeScreen(
                                 activeFolder,
                                 effectiveSelectedCategory,
                                 normSearch,
+                                searchQuery,
                                 isRemoteSearchResult,
                                 isMyListView
                             ) {
                                 if (isMyListView) {
                                     mainTabItems.filter { item ->
                                         val catLower = item.category.lowercase()
-                                        val urlLower = item.detailUrl.lowercase()
-                                        val isSeries = catLower.contains("dizi") || catLower.contains("series") || catLower.contains("sezon") || catLower.contains("bölüm") || urlLower.contains("/dizi/")
+                                        val isSeries = ProviderContentMatcher.isSeriesContent(item) ||
+                                            catLower.contains("sezon") ||
+                                            catLower.contains("bölüm")
                                         val isMovie = !isSeries && !catLower.contains("tv") && !catLower.contains("canlı")
 
                                         val matchesCategory = when (effectiveSelectedCategory) {
@@ -2075,8 +2093,8 @@ fun HomeScreen(
                                         }
 
                                         val matchesSearch = if (normSearch.isBlank()) true else {
-                                            ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
-                                            ProviderContentMatcher.normalizeForFilter(item.category).contains(normSearch)
+                                            ProviderContentMatcher.scoreSearchRelevance(item, searchQuery) > 0 ||
+                                                ProviderContentMatcher.normalizeForFilter(item.category).contains(normSearch)
                                         }
 
                                         matchesCategory && matchesSearch
@@ -2088,16 +2106,30 @@ fun HomeScreen(
                                 } else {
                                     val matched = mainTabItems.filter { item ->
                                         val currentCat = item.category.ifBlank { "Genel" }
-                                        val matchesFolder = if (activeFolder != null) currentCat.equals(activeFolder, ignoreCase = true)
-                                        else if (effectiveSelectedCategory == "Tümü" || effectiveSelectedCategory == "❤️ Listem") true
-                                        else currentCat.equals(effectiveSelectedCategory, ignoreCase = true)
-
-                                        val matchesSearch = if (normSearch.isBlank() || (isRemoteSearchResult && !isMyListView)) true else {
-                                            ProviderContentMatcher.normalizeForFilter(item.title).contains(normSearch) ||
-                                            ProviderContentMatcher.normalizeForFilter(currentCat).contains(normSearch)
+                                        val isSeries = ProviderContentMatcher.isSeriesContent(item)
+                                        val matchesFolder = if (activeFolder != null) {
+                                            currentCat.equals(activeFolder, ignoreCase = true)
+                                        } else if (effectiveSelectedCategory == "Tümü" || effectiveSelectedCategory == "❤️ Listem") {
+                                            true
+                                        } else if (isRemoteSearchResult && normSearch.isNotBlank() && effectiveSelectedCategory == "Dizi") {
+                                            isSeries
+                                        } else if (isRemoteSearchResult && normSearch.isNotBlank() && effectiveSelectedCategory == "Film") {
+                                            !isSeries
+                                        } else {
+                                            currentCat.equals(effectiveSelectedCategory, ignoreCase = true)
                                         }
 
-                                        if (normSearch.isNotBlank() && (!isRemoteSearchResult || isMyListView)) matchesSearch else (matchesFolder && matchesSearch)
+                                        val matchesSearch = if (normSearch.isBlank() || (isRemoteSearchResult && !isMyListView)) {
+                                            true
+                                        } else {
+                                            ProviderContentMatcher.scoreSearchRelevance(item, searchQuery) > 0
+                                        }
+
+                                        if (normSearch.isNotBlank() && (!isRemoteSearchResult || isMyListView)) {
+                                            matchesSearch
+                                        } else {
+                                            matchesFolder && matchesSearch
+                                        }
                                     }
                                     // Arama veya düz ızgara görünümünde aynı içeriğin birden fazla kategoriden tekrar etmesini önle
                                     if (normSearch.isNotBlank() || activeFolder != null || effectiveSelectedCategory != "Tümü" || activeMainTab != "Tümü") {
@@ -2108,6 +2140,53 @@ fun HomeScreen(
                                         }
                                     } else {
                                         matched
+                                    }
+                                }
+                            }
+
+                            val visibleSearchSimilarItems = remember(
+                                searchSimilarItems,
+                                filteredItems,
+                                hiddenItems,
+                                isKidsMode,
+                                isRemoteSearchResult,
+                                searchQuery,
+                                isMyListView,
+                                activeMainTab,
+                                effectiveSelectedCategory
+                            ) {
+                                if (!isRemoteSearchResult || searchQuery.isBlank() || isMyListView || filteredItems.isEmpty()) {
+                                    emptyList()
+                                } else {
+                                    val shownUrls = filteredItems.mapNotNull {
+                                        HiddenContentHelper.canonicalKey(it.detailUrl).takeIf { k -> k.isNotBlank() }
+                                    }.toSet()
+                                    val shownTitles = filteredItems.mapNotNull {
+                                        ProviderContentMatcher.normalizeForFilter(it.title).takeIf { t -> t.isNotBlank() }
+                                    }.toSet()
+
+                                    KidsContentFilter.filterItems(
+                                        HiddenContentHelper.filterVisibleItems(searchSimilarItems, hiddenItems),
+                                        isKidsMode = isKidsMode,
+                                        prioritizeKids = false
+                                    ).filter { item ->
+                                        val canonUrl = HiddenContentHelper.canonicalKey(item.detailUrl)
+                                        val normTitle = ProviderContentMatcher.normalizeForFilter(item.title)
+                                        if (canonUrl.isNotBlank() && canonUrl in shownUrls) return@filter false
+                                        if (normTitle.isNotBlank() && normTitle in shownTitles) return@filter false
+
+                                        val isSeries = ProviderContentMatcher.isSeriesContent(item)
+                                        val matchesMainTab = when (activeMainTab) {
+                                            "Dizi", "Diziler" -> isSeries
+                                            "Film", "Filmler" -> !isSeries
+                                            else -> true
+                                        }
+                                        val matchesChip = when (effectiveSelectedCategory) {
+                                            "Dizi" -> isSeries
+                                            "Film" -> !isSeries
+                                            else -> true
+                                        }
+                                        matchesMainTab && matchesChip
                                     }
                                 }
                             }
@@ -2158,8 +2237,8 @@ fun HomeScreen(
                                                     isMyListView ->
                                                         "\"${searchQuery.trim()}\" için listenizde sonuç bulunamadı."
                                                     searchQuery.isNotBlank() -> {
-                                                        val scopeLabel = activeProvider?.name?.let { "$it üzerinde " } ?: ""
-                                                        "\"${searchQuery.trim()}\" için ${scopeLabel}sonuç bulunamadı."
+                                                        val scopeSuffix = activeProvider?.name?.let { "\n(Kaynak: $it)" } ?: ""
+                                                        "Aramanızla eşleşen içerik bulunamadı.$scopeSuffix"
                                                     }
                                                     else -> "Aramanıza uygun yayın bulunamadı."
                                                 },
@@ -2391,6 +2470,78 @@ fun HomeScreen(
                                                     onClick = { onContentItemSelected(item) },
                                                     onToggleFavorite = { onToggleFavorite(item) },
                                                     modifier = itemModifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+
+                                        if (isRemoteSearchResult &&
+                                            searchQuery.isNotBlank() &&
+                                            !isMyListView &&
+                                            filteredItems.isNotEmpty() &&
+                                            (visibleSearchSimilarItems.isNotEmpty() || isLoadingSearchSimilar)
+                                        ) {
+                                            item(
+                                                span = { GridItemSpan(maxLineSpan) },
+                                                key = "search_similar_section_header"
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 12.dp, bottom = 4.dp)
+                                                ) {
+                                                    HorizontalDivider(
+                                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                                        modifier = Modifier.padding(bottom = 14.dp)
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Benzer İçerikler",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 18.sp,
+                                                            color = MaterialTheme.colorScheme.onBackground
+                                                        )
+                                                        if (isLoadingSearchSimilar && visibleSearchSimilarItems.isEmpty()) {
+                                                            Text(
+                                                                text = "Hazırlanıyor...",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        } else {
+                                                            Text(
+                                                                text = "${filteredItems.first().title} benzeri",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            itemsIndexed(
+                                                visibleSearchSimilarItems,
+                                                key = { idx, item -> "search_similar_${idx}_${item.detailUrl}_${item.title}" }
+                                            ) { _, item ->
+                                                val isFav = WatchProgressHelper.extractContentKey(item.detailUrl) in favoriteKeySet
+                                                FalconPosterCard(
+                                                    contentItem = item,
+                                                    isFavorite = isFav,
+                                                    onClick = { onContentItemSelected(item) },
+                                                    onToggleFavorite = { onToggleFavorite(item) },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .onFocusChanged { focusState ->
+                                                            if (focusState.isFocused) {
+                                                                lastFocusedContentRequester = null
+                                                            }
+                                                        }
                                                 )
                                             }
                                         }

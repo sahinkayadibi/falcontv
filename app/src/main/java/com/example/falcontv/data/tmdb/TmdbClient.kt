@@ -404,6 +404,28 @@ class TmdbClient(private val apiKey: String) {
             }
         }
 
+    suspend fun getMovieSimilar(movieId: Int, page: Int = 1): Result<List<TmdbMovie>> =
+        withContext(Dispatchers.IO) {
+            if (movieId <= 0) return@withContext Result.success(emptyList())
+            fetchData<TmdbResponse<TmdbMovie>>(
+                "$baseUrl/movie/$movieId/similar?api_key=$apiKey&language=$defaultLanguage&page=$page"
+            ).map { resp ->
+                if (isKidsMode) resp.results.filter { KidsContentFilter.isAllowedTmdbMovie(it) }
+                else resp.results
+            }
+        }
+
+    suspend fun getTvSimilar(tvId: Int, page: Int = 1): Result<List<TmdbTvShow>> =
+        withContext(Dispatchers.IO) {
+            if (tvId <= 0) return@withContext Result.success(emptyList())
+            fetchData<TmdbResponse<TmdbTvShow>>(
+                "$baseUrl/tv/$tvId/similar?api_key=$apiKey&language=$defaultLanguage&page=$page"
+            ).map { resp ->
+                if (isKidsMode) resp.results.filter { KidsContentFilter.isAllowedTmdbTv(it) }
+                else resp.results
+            }
+        }
+
     suspend fun getWatchProviderLogos(region: String = "TR"): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         val tvRes = fetchData<TmdbWatchProvidersResponse>(
             "$baseUrl/watch/providers/tv?api_key=$apiKey&language=$defaultLanguage&watch_region=$region"

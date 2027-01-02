@@ -1312,8 +1312,17 @@ fun VideoPlayerScreen(
     var hold2xKeyJob by remember(mediaItem.id) { mutableStateOf<Job?>(null) }
     var pendingHold2xKey by remember(mediaItem.id) { mutableStateOf<Key?>(null) }
 
-    // 5. D-Pad Sağ/Sol akıcı sarma & kademeli hızlanan sürekli sarma durumu
+    // 5. D-Pad Sağ/Sol & Fiziksel Medya Tuşları birikimli sarma + Mini Seek HUD durumu
     var scrubPositionMs by remember(mediaItem.id) { mutableStateOf<Long?>(null) }
+    var pendingSeekPositionMs by remember(mediaItem.id) { mutableStateOf<Long?>(null) }
+    var lastCommittedSeekTargetMs by remember(mediaItem.id) { mutableStateOf<Long?>(null) }
+    var lastCommittedSeekAtMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
+    var isMiniSeekHudVisible by remember(mediaItem.id) { mutableStateOf(false) }
+    var miniSeekHudNonce by remember(mediaItem.id) { mutableIntStateOf(0) }
+    var miniSeekDisplayPositionMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
+    var consumedDpadSeekKeyCode by remember(mediaItem.id) { mutableStateOf<Int?>(null) }
+    var lastVodRepeatSeekAtMs by remember(mediaItem.id) { mutableLongStateOf(0L) }
+    var seekDeltaAccumulator by remember(mediaItem.id) { mutableLongStateOf(0L) }
     var isContinuousScrubbing by remember(mediaItem.id) { mutableStateOf(false) }
     var continuousScrubDirection by remember(mediaItem.id) { mutableIntStateOf(0) }
     var continuousScrubSpeedMultiplier by remember(mediaItem.id) { mutableIntStateOf(2) }
@@ -2642,8 +2651,21 @@ fun VideoPlayerScreen(
         while (true) {
             val pos = player.currentPosition.coerceAtLeast(0L)
             val dur = player.duration.coerceAtLeast(0L)
-            currentPositionMs = pos
-            totalDurationMs = dur
+            val activePending = pendingSeekPositionMs ?: scrubPositionMs
+            val committedTarget = lastCommittedSeekTargetMs
+            val committedFresh = committedTarget != null &&
+                (SystemClock.elapsedRealtime() - lastCommittedSeekAtMs) < 1_500L
+            if (activePending == null) {
+                if (!committedFresh || committedTarget == null || kotlin.math.abs(pos - committedTarget) <= 3_000L) {
+                    if (committedTarget != null && (!committedFresh || kotlin.math.abs(pos - committedTarget) <= 3_000L)) {
+                        lastCommittedSeekTargetMs = null
+                    }
+                    currentPositionMs = pos
+                }
+            }
+            if (dur > 0L) {
+                totalDurationMs = dur
+            }
             latestOnPlaybackTelemetry(
                 pos,
                 dur,
@@ -2702,7 +2724,7 @@ fun VideoPlayerScreen(
     }
 
     // Auto hide controls (longer window when Live TV channel drawer is open; pauses while scrolling channel list, mobile cast strip, scrubbing, or episode drawer open)
-    var isScrubbingActive = isContinuousScrubbing || scrubPositionMs != null
+    var isScrubbingActive = isContinuousScrubbing || scrubPositionMs != null || pendingSeekPositionMs != null
     LaunchedEffect(
         areControlsVisible,
         isPlaying,
@@ -2733,6 +2755,34 @@ fun VideoPlayerScreen(
             }
             delay(hideDelayMs)
             areControlsVisible = false
+        }
+    }
+
+    // Auto-hide Mini Seek HUD ~2.7s after the last VOD seek press, or immediately when full controls/modals open
+    LaunchedEffect(
+        isMiniSeekHudVisible,
+        miniSeekHudNonce,
+        areControlsVisible,
+        activeModal,
+        isXRayPanelOpen,
+        isEpisodeDrawerOpen,
+        errorMessage
+    ) {
+        if (areControlsVisible ||
+            activeModal != PlayerSettingsModal.NONE ||
+            isXRayPanelOpen ||
+            isEpisodeDrawerOpen ||
+            errorMessage != null
+        ) {
+            isMiniSeekHudVisible = false
+            return@LaunchedEffect
+        }
+        if (isMiniSeekHudVisible) {
+            delay(2_700L)
+            isMiniSeekHudVisible = false
+            if (pendingSeekPositionMs == null && !isContinuousScrubbing) {
+                seekDeltaAccumulator = 0L
+            }
         }
     }
 
@@ -3372,24 +3422,9 @@ fun VideoPlayerScreen(
 
     var wasPlayingBeforeScrub by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isScrubbingActive) {
-        if (isScrubbingActive) {
-            var lastSeekMs: Long? = null
-            while (true) {
-                delay(450L)
-                val target = scrubPositionMs
-                if (target != null && target != lastSeekMs) {
-                    lastSeekMs = target
-                    activeExoPlayer?.seekTo(target)
-                }
-            }
-        }
-    }
-
-    var seekDeltaAccumulator by remember(mediaItem.id) { mutableLongStateOf(0L) }
-    LaunchedEffect(seekDeltaAccumulator, isContinuousScrubbing) {
-        if (seekDeltaAccumulator != 0L && !isContinuousScrubbing) {
-            delay(1200L)
+    LaunchedEffect(seekDeltaAccumulator, isContinuousScrubbing, isMiniSeekHudVisible) {
+        if (seekDeltaAccumulator != 0L && !isContinuousScrubbing && !isMiniSeekHudVisible) {
+            delay(1_400L)
             seekDeltaAccumulator = 0L
         }
     }
@@ -3476,8 +3511,12 @@ fun VideoPlayerScreen(
         debouncedSeekJob?.cancel()
         debouncedSeekJob = null
         pendingTapDeltaMs = 0L
+        lastCommittedSeekTargetMs = boundedTarget
+        lastCommittedSeekAtMs = SystemClock.elapsedRealtime()
         currentPositionMs = boundedTarget
+        miniSeekDisplayPositionMs = boundedTarget
         activeExoPlayer?.seekTo(boundedTarget)
+        pendingSeekPositionMs = null
         scrubPositionMs = null
         if (triggerSmartRewind) {
             triggerSmartRewindSubtitlesIfNeeded()
@@ -3485,7 +3524,7 @@ fun VideoPlayerScreen(
     }
 
     fun commitPendingTapScrubImmediately() {
-        val pendingTarget = scrubPositionMs
+        val pendingTarget = pendingSeekPositionMs ?: scrubPositionMs
         if (!isContinuousScrubbing && pendingTarget != null && debouncedSeekJob?.isActive == true) {
             val shouldSmartRewind = pendingTapDeltaMs == -10_000L
             commitScrubTarget(pendingTarget, triggerSmartRewind = shouldSmartRewind)
@@ -3501,36 +3540,49 @@ fun VideoPlayerScreen(
         debouncedSeekJob = null
 
         val wasContinuous = isContinuousScrubbing
-        val target = scrubPositionMs
+        val target = pendingSeekPositionMs ?: scrubPositionMs
         val shouldSmartRewind = !wasContinuous && pendingTapDeltaMs == -10_000L
 
         isContinuousScrubbing = false
         continuousScrubDirection = 0
         continuousScrubSpeedMultiplier = 2
         activeDpadScrubKeyCode = null
+        consumedDpadSeekKeyCode = null
         pendingTapDeltaMs = 0L
+        isMiniSeekHudVisible = false
 
         if (commitPendingTarget && target != null) {
             val boundedTarget = clampScrubPosition(target)
+            lastCommittedSeekTargetMs = boundedTarget
+            lastCommittedSeekAtMs = SystemClock.elapsedRealtime()
             currentPositionMs = boundedTarget
             activeExoPlayer?.seekTo(boundedTarget)
+            pendingSeekPositionMs = null
             scrubPositionMs = null
             if (shouldSmartRewind) {
                 triggerSmartRewindSubtitlesIfNeeded()
             }
         } else {
+            pendingSeekPositionMs = null
             scrubPositionMs = null
         }
     }
 
-    fun enqueueTapScrub(deltaMs: Long) {
+    fun enqueueTapScrub(deltaMs: Long, showMiniHudIfHidden: Boolean = true) {
         if (isLiveTv || errorMessage != null) return
         val dur = resolveScrubDurationMs()
-        val base = scrubPositionMs
+        val recentCommitted = lastCommittedSeekTargetMs?.takeIf {
+            (SystemClock.elapsedRealtime() - lastCommittedSeekAtMs) < 1_500L
+        }
+        val base = pendingSeekPositionMs
+            ?: scrubPositionMs
+            ?: recentCommitted
             ?: activeExoPlayer?.currentPosition?.coerceAtLeast(0L)
             ?: currentPositionMs.coerceAtLeast(0L)
         val boundedTarget = clampScrubPosition(base + deltaMs, dur)
+        pendingSeekPositionMs = boundedTarget
         scrubPositionMs = boundedTarget
+        miniSeekDisplayPositionMs = boundedTarget
 
         if (seekDeltaAccumulator * deltaMs < 0L) {
             seekDeltaAccumulator = deltaMs
@@ -3544,11 +3596,17 @@ fun VideoPlayerScreen(
             pendingTapDeltaMs += deltaMs
         }
 
-        controlsInteractionNonce++
+        if (areControlsVisible) {
+            controlsInteractionNonce++
+        } else if (showMiniHudIfHidden) {
+            isMiniSeekHudVisible = true
+            miniSeekHudNonce++
+        }
+
         debouncedSeekJob?.cancel()
         debouncedSeekJob = recoveryScope.launch {
-            delay(250L)
-            val finalTarget = scrubPositionMs ?: return@launch
+            delay(275L)
+            val finalTarget = pendingSeekPositionMs ?: scrubPositionMs ?: return@launch
             val shouldSmartRewind = pendingTapDeltaMs == -10_000L
             commitScrubTarget(finalTarget, triggerSmartRewind = shouldSmartRewind)
         }
@@ -3716,8 +3774,19 @@ fun VideoPlayerScreen(
                     keyEvent.key == Key.MediaPlayPause ||
                     nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY ||
                     nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                val isMediaForwardKey = nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_STEP_FORWARD ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD ||
+                    keyEvent.key == Key.MediaFastForward ||
+                    keyEvent.key == Key.MediaSkipForward
+                val isMediaRewindKey = nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_REWIND ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD ||
+                    nativeKeyCode == android.view.KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD ||
+                    keyEvent.key == Key.MediaRewind ||
+                    keyEvent.key == Key.MediaSkipBackward
+                val isMediaSeekKey = isMediaForwardKey || isMediaRewindKey
 
-                // KeyUp handling for actor overlay, X-Ray Back consumption, D-Pad scrubbing, and MediaFastForward
+                // KeyUp handling for actor overlay, X-Ray Back consumption, VOD media/D-Pad seek
                 if (isKeyUp) {
                     if (consumeNextPlayKeyUpForActorOverlay && isPlayOrPlayPauseKey) {
                         consumeNextPlayKeyUpForActorOverlay = false
@@ -3731,41 +3800,26 @@ fun VideoPlayerScreen(
                         consumeNextBackKeyUpForXRay = false
                         return@onPreviewKeyEvent true
                     }
-                    if (keyEvent.key == Key.MediaFastForward &&
-                        (pendingHold2xKey == Key.MediaFastForward || isHold2xSpeedActive)
+                    if (!isLiveTv && isMediaSeekKey &&
+                        !isEpisodeDrawerOpen &&
+                        !isXRayPanelOpen &&
+                        activeModal == PlayerSettingsModal.NONE &&
+                        selectedOverlayActor == null
                     ) {
-                        val was2x = isHold2xSpeedActive
-                        stopTemporary2xSpeed()
-                        if (!was2x && !isEpisodeDrawerOpen && !isXRayPanelOpen && activeModal == PlayerSettingsModal.NONE && errorMessage == null) {
-                            seekByDeltaMs(10_000L)
-                            areControlsVisible = true
-                            controlsInteractionNonce++
-                        }
                         return@onPreviewKeyEvent true
                     }
-                    if (isDpadHorizontal &&
-                        (activeDpadScrubKeyCode != null || isContinuousScrubbing || isScrubbingActive || scrubPositionMs != null)
-                    ) {
-                        if (activeDpadScrubKeyCode != null && activeDpadScrubKeyCode != dpadKeyCode) {
+                    if (isDpadHorizontal && !isLiveTv) {
+                        if (consumedDpadSeekKeyCode == dpadKeyCode) {
+                            consumedDpadSeekKeyCode = null
+                            if (isContinuousScrubbing) {
+                                finishContinuousScrubAndCommit()
+                            }
                             return@onPreviewKeyEvent true
                         }
-                        val direction = if (isDpadRight) 1 else -1
                         if (isContinuousScrubbing) {
                             finishContinuousScrubAndCommit()
-                        } else if (activeDpadScrubKeyCode == dpadKeyCode) {
-                            dpadHoldDetectorJob?.cancel()
-                            dpadHoldDetectorJob = null
-                            activeDpadScrubKeyCode = null
-                            if (!isEpisodeDrawerOpen &&
-                                !isXRayPanelOpen &&
-                                activeModal == PlayerSettingsModal.NONE &&
-                                errorMessage == null &&
-                                !isLiveTv
-                            ) {
-                                enqueueTapScrub(direction * 10_000L)
-                            }
+                            return@onPreviewKeyEvent true
                         }
-                        return@onPreviewKeyEvent true
                     }
                     return@onPreviewKeyEvent false
                 }
@@ -3809,26 +3863,33 @@ fun VideoPlayerScreen(
                     return@onPreviewKeyEvent false
                 }
 
-                if (keyEvent.type == KeyEventType.KeyUp) {
-                    if (isScrubbingActive && (keyEvent.key == Key.DirectionLeft || keyEvent.key == Key.DirectionRight)) {
-                        activeExoPlayer?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT)
-                        val target = scrubPositionMs
-                        if (target != null) {
-                            currentPositionMs = target
-                            activeExoPlayer?.seekTo(target)
-                        }
-                        isScrubbingActive = false
-                        scrubPositionMs = null
-                        if (wasPlayingBeforeScrub) {
-                            activeExoPlayer?.play()
-                        }
-                        return@onPreviewKeyEvent true
+                // Fiziksel Medya Sarma Tuşları (FF / RW / Step Forward / Step Backward):
+                // VOD oynatıcıda kontroller açık olsa da olmasa da her ACTION_DOWN (basılı tutma tekrarları dahil)
+                // doğrudan ±10 sn birikimli sarar; odak çalmaz ve tam kontrol menüsünü açmaz.
+                if (!isLiveTv && isMediaSeekKey) {
+                    if (errorMessage != null) return@onPreviewKeyEvent true
+                    if (isAmbientModeActive) {
+                        ambientStage = PauseAmbientStage.NONE
                     }
-                    return@onPreviewKeyEvent false
+                    if (hasReachedReady || totalDurationMs > 0L) {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val shouldStep = nativeEvent.repeatCount == 0 ||
+                            (nowMs - lastVodRepeatSeekAtMs) >= 110L
+                        if (shouldStep) {
+                            lastVodRepeatSeekAtMs = nowMs
+                            enqueueTapScrub(
+                                deltaMs = if (isMediaForwardKey) 10_000L else -10_000L,
+                                showMiniHudIfHidden = true
+                            )
+                        }
+                    }
+                    return@onPreviewKeyEvent true
                 }
 
                 // Reset auto-hide and screensaver idle timer on any user key interaction
-                controlsInteractionNonce++
+                if (areControlsVisible || isLiveTv || !isDpadHorizontal) {
+                    controlsInteractionNonce++
+                }
 
                 if (isAmbientModeActive) {
                     ambientStage = PauseAmbientStage.NONE
@@ -3903,60 +3964,27 @@ fun VideoPlayerScreen(
                             false
                         }
                     } else {
-                        val inSeekBarFocusTransition = seekBarFocusRequestedAtMs > 0L &&
-                            (SystemClock.elapsedRealtime() - seekBarFocusRequestedAtMs) < 250L
-                        val canHandleDpadScrub = errorMessage == null &&
-                            !isFillLoadingVisible &&
+                        // VOD: Tam kontrol menüsü kapalıyken (veya yalnızca Mini Seek HUD açıkken) ya da SeekBar odaktayken
+                        // doğrudan birikimli ±10 sn sarma yap; tam kontrol menüsü açık ve buton odaktaysa odak gezinmesine izin ver.
+                        val canHandleDirectVodSeek = errorMessage == null &&
+                            (hasReachedReady || totalDurationMs > 0L) &&
                             !(isAutoNextCardVisible && isAutoNextCardFocused) &&
-                            (
-                                !areControlsVisible ||
-                                    isSeekBarFocused ||
-                                    requestSeekBarFocusOnOpen ||
-                                    inSeekBarFocusTransition ||
-                                    activeDpadScrubKeyCode != null ||
-                                    isScrubbingActive ||
-                                    scrubPositionMs != null
-                                )
+                            (!areControlsVisible || isSeekBarFocused)
 
-                        if (!canHandleDpadScrub) {
+                        if (!canHandleDirectVodSeek) {
                             return@onPreviewKeyEvent false
                         }
 
-                        if (activeDpadScrubKeyCode != null && activeDpadScrubKeyCode != dpadKeyCode) {
-                            return@onPreviewKeyEvent true
-                        }
-                        val repeatCount = nativeEvent.repeatCount
-                        if (repeatCount == 0) {
-                            debouncedSeekJob?.cancel()
-                            debouncedSeekJob = null
-                            dpadHoldDetectorJob?.cancel()
-                            activeDpadScrubKeyCode = dpadKeyCode
-                            dpadKeyDownAtMs = SystemClock.elapsedRealtime()
-                            if (!areControlsVisible) {
-                                requestSeekBarFocusOnOpen = true
-                                seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
-                                areControlsVisible = true
-                            } else if (!isSeekBarFocused) {
-                                seekBarFocusRequestedAtMs = SystemClock.elapsedRealtime()
-                                runCatching { seekBarFocusRequester.requestFocus() }
-                            }
-                            controlsInteractionNonce++
-                            dpadHoldDetectorJob = recoveryScope.launch {
-                                delay(300L)
-                                if (activeDpadScrubKeyCode == dpadKeyCode && !isContinuousScrubbing) {
-                                    startContinuousScrub(direction)
-                                }
-                            }
-                        } else {
-                            dpadHoldDetectorJob?.cancel()
-                            dpadHoldDetectorJob = null
-                            if (activeDpadScrubKeyCode == null) {
-                                activeDpadScrubKeyCode = dpadKeyCode
-                                dpadKeyDownAtMs = SystemClock.elapsedRealtime() - 300L
-                            }
-                            if (!isContinuousScrubbing) {
-                                startContinuousScrub(direction)
-                            }
+                        consumedDpadSeekKeyCode = dpadKeyCode
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val shouldStep = nativeEvent.repeatCount == 0 ||
+                            (nowMs - lastVodRepeatSeekAtMs) >= 110L
+                        if (shouldStep) {
+                            lastVodRepeatSeekAtMs = nowMs
+                            enqueueTapScrub(
+                                deltaMs = direction * 10_000L,
+                                showMiniHudIfHidden = true
+                            )
                         }
                         return@onPreviewKeyEvent true
                     }
@@ -4030,32 +4058,7 @@ fun VideoPlayerScreen(
                         controlsInteractionNonce++
                         true
                     }
-                    Key.MediaFastForward -> {
-                        if (!isLiveTv && errorMessage == null) {
-                            val repeatCount = keyEvent.nativeKeyEvent.repeatCount
-                            if (repeatCount == 0) {
-                                pendingHold2xKey = Key.MediaFastForward
-                                hold2xKeyJob?.cancel()
-                                hold2xKeyJob = recoveryScope.launch {
-                                    delay(300L)
-                                    if (pendingHold2xKey == Key.MediaFastForward) {
-                                        startTemporary2xSpeed()
-                                    }
-                                }
-                            } else {
-                                hold2xKeyJob?.cancel()
-                                if (pendingHold2xKey == Key.MediaFastForward || isHold2xSpeedActive) {
-                                    startTemporary2xSpeed()
-                                }
-                            }
-                        } else {
-                            seekByDeltaMs(10_000L)
-                            areControlsVisible = true
-                            controlsInteractionNonce++
-                        }
-                        true
-                    }
-                    Key.MediaSkipForward -> {
+                    Key.MediaFastForward, Key.MediaSkipForward -> {
                         seekByDeltaMs(10_000L)
                         areControlsVisible = true
                         controlsInteractionNonce++
@@ -5247,7 +5250,7 @@ fun VideoPlayerScreen(
                         .tvSafeOverscanPadding(isTv = isTv, horizontal = 22.dp, vertical = 12.dp)
                         .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)
                 ) {
-                    val displayedPositionMs = scrubPositionMs ?: currentPositionMs
+                    val displayedPositionMs = pendingSeekPositionMs ?: scrubPositionMs ?: currentPositionMs
 
                     if (!isLiveTv) {
                         // Material Slider keeps a 48.dp touch target around the 4-6.dp track (~21.dp transparent top area).
@@ -5355,6 +5358,7 @@ fun VideoPlayerScreen(
                                         debouncedSeekJob?.cancel()
                                         debouncedSeekJob = null
                                         pendingTapDeltaMs = 0L
+                                        pendingSeekPositionMs = null
                                         scrubPositionMs = newValue.toLong().coerceIn(0L, totalDurationMs)
                                     },
                                     onValueChangeFinished = {
@@ -6537,6 +6541,124 @@ fun VideoPlayerScreen(
                 allowPassThroughInput = isLiveTv,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        // Lightweight non-focusable VOD Mini Seek HUD (shown when seeking with full controls hidden)
+        AnimatedVisibility(
+            visible = !isLiveTv &&
+                isMiniSeekHudVisible &&
+                !areControlsVisible &&
+                !isContinuousScrubbing &&
+                activeModal == PlayerSettingsModal.NONE &&
+                !isXRayPanelOpen &&
+                !isEpisodeDrawerOpen &&
+                errorMessage == null,
+            enter = fadeIn(animationSpec = tween(140)) + slideInVertically(
+                animationSpec = tween(160),
+                initialOffsetY = { it / 3 }
+            ),
+            exit = fadeOut(animationSpec = tween(180)) + slideOutVertically(
+                animationSpec = tween(180),
+                targetOffsetY = { it / 3 }
+            ),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .tvSafeOverscanPadding(isTv = isTv, horizontal = 28.dp, vertical = 16.dp)
+                .padding(horizontal = 24.dp, vertical = 16.dp)
+        ) {
+            val miniTargetMs = (pendingSeekPositionMs ?: scrubPositionMs ?: miniSeekDisplayPositionMs)
+                .coerceAtLeast(0L)
+            val miniDurationMs = totalDurationMs.coerceAtLeast(0L)
+            val progressFraction = if (miniDurationMs > 0L) {
+                (miniTargetMs.toFloat() / miniDurationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val deltaSeconds = seekDeltaAccumulator / 1000L
+            val deltaBadgeText = when {
+                deltaSeconds > 0L -> "+${deltaSeconds} sn"
+                deltaSeconds < 0L -> "${deltaSeconds} sn"
+                else -> null
+            }
+            Surface(
+                color = Color(0xDB0D101B),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = formatTime(miniTargetMs),
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            if (miniDurationMs > 0L) {
+                                Text(
+                                    text = "/ ${formatTime(miniDurationMs)}",
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (deltaBadgeText != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
+                                )
+                            ) {
+                                Text(
+                                    text = deltaBadgeText,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.22f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFraction)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                }
+            }
         }
 
         // Continuous D-Pad Scrubbing Speed Badge (">> 2x", ">> 4x", "<< 8x", ">> 16x", ">> 32x")

@@ -3834,51 +3834,17 @@ private fun HomeLiveTvMiniCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(accent.copy(alpha = 0.9f), accent.copy(alpha = 0.55f))
-                        )
-                    ),
+                    .height(54.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (!logoLoaded) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Tv,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = channel.name.take(6).uppercase(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                if (channel.logoUrl.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(if (logoLoaded) Color.White.copy(alpha = 0.94f) else Color.Transparent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AsyncImage(
-                            model = channel.logoUrl,
-                            contentDescription = channel.name,
-                            contentScale = ContentScale.Fit,
-                            onSuccess = { logoLoaded = true },
-                            onError = { logoLoaded = false },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(6.dp)
-                        )
-                    }
-                }
+                LiveTvChannelLogo(
+                    channel = channel,
+                    epgInfo = epgInfo,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(10.dp),
+                    monogramFontSize = 14.sp,
+                    logoPadding = 6.dp
+                )
                 if (isFavorite) {
                     Box(
                         modifier = Modifier

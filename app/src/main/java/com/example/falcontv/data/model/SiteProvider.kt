@@ -100,7 +100,8 @@ data class ContentItem(
     val isPlatformLogoSquare: Boolean = false,
     val overview: String? = null,
     val isAdult: Boolean = false,
-    val ageRating: String? = null
+    val ageRating: String? = null,
+    val originalTitle: String? = null
 ) {
     val safeAgeRating: String
         get() = ageRating.orEmpty()
@@ -122,7 +123,8 @@ data class ContentItem(
         isPlatformLogoSquare = isPlatformLogoSquare,
         overview = overview,
         isAdult = isAdult,
-        ageRating = ageRating?.trim()?.takeIf { it.isNotBlank() }
+        ageRating = ageRating?.trim()?.takeIf { it.isNotBlank() },
+        originalTitle = originalTitle?.trim()?.takeIf { it.isNotBlank() }
     )
 }
 

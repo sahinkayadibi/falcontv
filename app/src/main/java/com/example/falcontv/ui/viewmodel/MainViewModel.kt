@@ -314,7 +314,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRemoteSearchResult = MutableStateFlow(false)
     val isRemoteSearchResult: StateFlow<Boolean> = _isRemoteSearchResult.asStateFlow()
 
+    private val _searchSimilarItems = MutableStateFlow<List<ContentItem>>(emptyList())
+    val searchSimilarItems: StateFlow<List<ContentItem>> = _searchSimilarItems.asStateFlow()
+
+    private val _isLoadingSearchSimilar = MutableStateFlow(false)
+    val isLoadingSearchSimilar: StateFlow<Boolean> = _isLoadingSearchSimilar.asStateFlow()
+
     private var searchJob: Job? = null
+    private var searchSimilarJob: Job? = null
     private var cachedActiveCatalogItems: List<ContentItem>? = null
 
     private val _selectedContentDetail = MutableStateFlow<ContentDetail?>(null)
@@ -4913,8 +4920,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun clearSearchSimilarState() {
+        searchSimilarJob?.cancel()
+        searchSimilarJob = null
+        _searchSimilarItems.value = emptyList()
+        _isLoadingSearchSimilar.value = false
+    }
+
     private fun restoreCatalogAfterSearch() {
         searchJob?.cancel()
+        clearSearchSimilarState()
         val wasRemoteSearch = _isRemoteSearchResult.value
         _isRemoteSearchResult.value = false
         val cached = cachedActiveCatalogItems
@@ -4931,6 +4946,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAllReposAndCatalogs() {
         searchJob?.cancel()
+        clearSearchSimilarState()
         activeCatalogJob?.cancel()
         _isRemoteSearchResult.value = false
         activeCatalogJob = viewModelScope.launch {
@@ -5033,6 +5049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectProvider(provider: SiteProvider) {
         searchJob?.cancel()
+        clearSearchSimilarState()
         activeCatalogJob?.cancel()
         _activeProvider.value = provider
         _searchQuery.value = ""
@@ -5045,6 +5062,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearActiveProvider() {
         searchJob?.cancel()
+        clearSearchSimilarState()
         activeCatalogJob?.cancel()
         val pendingQuery = _searchQuery.value.trim()
         _activeProvider.value = null
@@ -5062,6 +5080,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun fetchCatalogForActiveProvider() {
         searchJob?.cancel()
+        clearSearchSimilarState()
         activeCatalogJob?.cancel()
         _isRemoteSearchResult.value = false
         val provider = _activeProvider.value
@@ -5189,6 +5208,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun searchActiveProvider(query: String) {
         _searchQuery.value = query
         searchJob?.cancel()
+        clearSearchSimilarState()
 
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
@@ -5240,11 +5260,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             item.detailUrl.trim().lowercase(Locale.ROOT).ifBlank {
                                 "${item.title.trim().lowercase(Locale.ROOT)}_${item.category.trim().lowercase(Locale.ROOT)}"
                             }
-                        }.let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+                        }
+                        val relevantItems = ProviderContentMatcher.filterAndSortByRelevance(uniqueItems, trimmed)
+                            .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
                         _isRemoteSearchResult.value = true
-                        _catalogState.value = CatalogUiState.Success(uniqueItems)
+                        _catalogState.value = CatalogUiState.Success(relevantItems)
+                        if (relevantItems.isNotEmpty()) {
+                            loadSearchSimilarItems(trimmed, relevantItems)
+                        } else {
+                            clearSearchSimilarState()
+                        }
                     }.onFailure { err ->
                         if (err is CancellationException) throw err
+                        clearSearchSimilarState()
                         if (err.message?.startsWith("CLOUDFLARE_REQUIRED:") == true) {
                             val cfUrl = err.message?.substringAfter("CLOUDFLARE_REQUIRED:")
                             if (!requestCloudflareDialog(cfUrl) { searchActiveProvider(query) }) {
@@ -5308,14 +5336,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tmdbDeferred.await() to (hdItems + customItems)
                     }
 
-                    val merged = ProviderContentMatcher.mergeGlobalSearchResults(tmdbItems, providerItems)
-                        .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+                    val merged = ProviderContentMatcher.mergeGlobalSearchResults(
+                        tmdbItems = tmdbItems,
+                        providerItems = providerItems,
+                        query = trimmed
+                    ).let { KidsContentFilter.filterItems(it, isKidsModeActive) }
                     _isRemoteSearchResult.value = true
                     _catalogState.value = CatalogUiState.Success(merged)
+                    if (merged.isNotEmpty()) {
+                        loadSearchSimilarItems(trimmed, merged)
+                    } else {
+                        clearSearchSimilarState()
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                clearSearchSimilarState()
                 _catalogState.value = CatalogUiState.Error(
                     e.localizedMessage ?: "Arama sırasında beklenmeyen bir hata oluştu."
                 )
@@ -5323,9 +5360,140 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun loadSearchSimilarItems(
+        query: String,
+        primaryResults: List<ContentItem>
+    ) {
+        searchSimilarJob?.cancel()
+        val topMatch = primaryResults.firstOrNull() ?: return
+        _isLoadingSearchSimilar.value = true
+
+        searchSimilarJob = viewModelScope.launch {
+            try {
+                val similar = withContext(Dispatchers.IO) {
+                    val tmdbRegex = Regex("""^tmdb://(movie|tv)/(\d+)""", RegexOption.IGNORE_CASE)
+                    var tmdbId = 0
+                    var isTv = ProviderContentMatcher.isSeriesContent(topMatch)
+                    var seedGenreIds = topMatch.genreIds.orEmpty()
+
+                    val directMatch = tmdbRegex.find(topMatch.detailUrl)
+                    if (directMatch != null) {
+                        isTv = directMatch.groupValues[1].equals("tv", ignoreCase = true)
+                        tmdbId = directMatch.groupValues[2].toIntOrNull() ?: 0
+                    } else {
+                        val tmdbLookup = tmdbClient.searchMulti(topMatch.title).getOrNull().orEmpty()
+                            .filter { res ->
+                                val mt = res.mediaType?.lowercase(Locale.ROOT)
+                                (mt == "movie" || mt == "tv") &&
+                                    (!isKidsModeActive || KidsContentFilter.isAllowedTmdbSearchResult(res))
+                            }
+                        val bestTmdb = tmdbLookup.maxByOrNull { res ->
+                            val mt = res.mediaType?.lowercase(Locale.ROOT)
+                            val resTitle = (if (mt == "tv") res.name else res.title)
+                                ?: res.title ?: res.name ?: ""
+                            val resOrig = if (mt == "tv") res.originalName else res.originalTitle
+                            ProviderContentMatcher.scoreSearchRelevance(resTitle, resOrig, topMatch.title)
+                        }
+                        if (bestTmdb != null) {
+                            val mt = bestTmdb.mediaType?.lowercase(Locale.ROOT)
+                            val bestTitle = (if (mt == "tv") bestTmdb.name else bestTmdb.title)
+                                ?: bestTmdb.title ?: bestTmdb.name ?: ""
+                            val bestOrig = if (mt == "tv") bestTmdb.originalName else bestTmdb.originalTitle
+                            if (ProviderContentMatcher.scoreSearchRelevance(bestTitle, bestOrig, topMatch.title) > 0) {
+                                tmdbId = bestTmdb.id
+                                isTv = mt == "tv"
+                                if (seedGenreIds.isEmpty()) {
+                                    seedGenreIds = bestTmdb.genreIds.orEmpty()
+                                }
+                            }
+                        }
+                    }
+
+                    val collected = mutableListOf<ContentItem>()
+                    if (tmdbId > 0) {
+                        val recs = if (isTv) {
+                            tmdbClient.getTvRecommendations(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                        } else {
+                            tmdbClient.getMovieRecommendations(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                        }
+                        collected.addAll(recs)
+
+                        if (collected.size < 8) {
+                            val sim = if (isTv) {
+                                tmdbClient.getTvSimilar(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                            } else {
+                                tmdbClient.getMovieSimilar(tmdbId).getOrNull()?.map { it.toContentItem() }.orEmpty()
+                            }
+                            collected.addAll(sim)
+                        }
+                    }
+
+                    // Fallback to same-genre TMDB discovery only when both /recommendations and /similar returned empty
+                    if (collected.isEmpty()) {
+                        val primaryGenreId = seedGenreIds.firstOrNull { it > 0 }
+                        if (primaryGenreId != null) {
+                            val byGenre = if (isTv) {
+                                tmdbClient.discoverTvShows(genreId = primaryGenreId, page = 1)
+                                    .getOrNull()?.map { it.toContentItem() }.orEmpty()
+                            } else {
+                                tmdbClient.discoverMovies(genreId = primaryGenreId, page = 1)
+                                    .getOrNull()?.map { it.toContentItem() }.orEmpty()
+                            }
+                            collected.addAll(byGenre)
+                        }
+                    }
+
+                    val excludedUrls = primaryResults.mapNotNull {
+                        HiddenContentHelper.canonicalKey(it.detailUrl).takeIf { k -> k.isNotBlank() }
+                    }.toSet()
+                    val excludedIds = primaryResults.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }.toSet()
+                    val excludedTitles = primaryResults.mapNotNull {
+                        ProviderContentMatcher.normalizeForFilter(it.title).takeIf { t -> t.isNotBlank() }
+                    }.toSet()
+                    val hidden = _hiddenItems.value
+
+                    val seenUrls = mutableSetOf<String>()
+                    val seenTitles = mutableSetOf<String>()
+                    val filtered = collected.filter { item ->
+                        if (item.title.isBlank() || item.posterUrl.isBlank()) return@filter false
+                        if (HiddenContentHelper.isHidden(item, hidden)) return@filter false
+                        val canonUrl = HiddenContentHelper.canonicalKey(item.detailUrl)
+                        if (canonUrl.isNotBlank() && canonUrl in excludedUrls) return@filter false
+                        if (item.id.isNotBlank() && item.id in excludedIds) return@filter false
+                        val normTitle = ProviderContentMatcher.normalizeForFilter(item.title)
+                        if (normTitle.isNotBlank() && normTitle in excludedTitles) return@filter false
+                        if (canonUrl.isNotBlank() && !seenUrls.add(canonUrl)) return@filter false
+                        if (normTitle.isNotBlank() && !seenTitles.add(normTitle)) return@filter false
+                        true
+                    }
+
+                    KidsContentFilter.filterItems(
+                        items = filtered,
+                        isKidsMode = isKidsModeActive,
+                        prioritizeKids = false
+                    ).take(18)
+                }
+
+                if (_searchQuery.value.trim() == query && _isRemoteSearchResult.value) {
+                    _searchSimilarItems.value = similar
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (_searchQuery.value.trim() == query) {
+                    _searchSimilarItems.value = emptyList()
+                }
+            } finally {
+                if (_searchQuery.value.trim() == query) {
+                    _isLoadingSearchSimilar.value = false
+                }
+            }
+        }
+    }
+
     private suspend fun searchTmdbMultiAsContentItems(query: String): List<ContentItem> {
         val result = tmdbClient.searchMulti(query).getOrNull() ?: return emptyList()
-        return result.mapNotNull { item ->
+        val mapped = result.mapNotNull { item ->
             val mediaType = item.mediaType?.lowercase(Locale.ROOT) ?: return@mapNotNull null
             if (mediaType != "movie" && mediaType != "tv") return@mapNotNull null
             if (isKidsModeActive && !KidsContentFilter.isAllowedTmdbSearchResult(item)) return@mapNotNull null
@@ -5335,6 +5503,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: item.title?.takeIf { it.isNotBlank() }
                 ?: item.name?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
+            val originalTitle = (if (mediaType == "tv") item.originalName else item.originalTitle)
+                ?.takeIf { it.isNotBlank() }
 
             val posterUrl = item.posterPath
                 ?.takeIf { it.isNotBlank() }
@@ -5351,6 +5521,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ContentItem(
                 id = "tmdb_s_${detailPath}_${item.id}",
                 title = title,
+                originalTitle = originalTitle,
                 posterUrl = posterUrl,
                 detailUrl = "tmdb://$detailPath/${item.id}?title=$encodedTitle",
                 category = if (mediaType == "tv") "Dizi" else "Film",
@@ -5361,6 +5532,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isAdult = item.adult
             )
         }.distinctBy { it.detailUrl }
+
+        return ProviderContentMatcher.filterAndSortByRelevance(mapped, query)
             .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
     }
 

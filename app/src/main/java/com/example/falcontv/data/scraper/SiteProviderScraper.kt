@@ -782,7 +782,11 @@ class SiteProviderScraper(
                 }
             }
 
-            Result.success(items.distinctBy { it.detailUrl })
+            val relevantItems = ProviderContentMatcher.filterAndSortByRelevance(
+                items.distinctBy { it.detailUrl },
+                trimmedQuery
+            )
+            Result.success(relevantItems)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -851,8 +855,12 @@ class SiteProviderScraper(
                 }
                 if (code in 200..299 && body.isNotBlank()) {
                     val parsed = parseGenericSearchHtml(body, finalUrl, domain, provider.name)
-                    if (parsed.isNotEmpty()) {
-                        return Result.success(parsed.distinctBy { it.detailUrl })
+                    val matching = ProviderContentMatcher.filterAndSortByRelevance(
+                        parsed.distinctBy { it.detailUrl },
+                        query
+                    )
+                    if (matching.isNotEmpty()) {
+                        return Result.success(matching)
                     }
                 }
                 null
@@ -887,8 +895,12 @@ class SiteProviderScraper(
                 }
                 if (code in 200..299 && body.isNotBlank()) {
                     val parsed = parseGenericSearchHtml(body, finalUrl, domain, provider.name)
-                    if (parsed.isNotEmpty()) {
-                        return Result.success(parsed.distinctBy { it.detailUrl })
+                    val matching = ProviderContentMatcher.filterAndSortByRelevance(
+                        parsed.distinctBy { it.detailUrl },
+                        query
+                    )
+                    if (matching.isNotEmpty()) {
+                        return Result.success(matching)
                     }
                 }
                 null
@@ -949,7 +961,7 @@ class SiteProviderScraper(
         val queue = ArrayDeque<String>(initialCandidates)
         val triedUrls = mutableSetOf<String>()
         var lastError: Exception? = null
-        var fallbackUnmatchedItems: List<ContentItem>? = null
+        var hadSuccessfulResponse = false
 
         while (queue.isNotEmpty()) {
             if (hostUnreachable || timeoutCount >= 2 || System.currentTimeMillis() > deadlineMs) break
@@ -981,6 +993,7 @@ class SiteProviderScraper(
                     lastError = Exception("Site araması başarısız: HTTP $code")
                     continue
                 }
+                hadSuccessfulResponse = true
                 val parsed = parseGenericSearchHtml(body, finalUrl, domain, provider.name)
                 val trimmedBody = body.trimStart()
                 val isHtml = !trimmedBody.startsWith("{") && !trimmedBody.startsWith("[")
@@ -1008,16 +1021,13 @@ class SiteProviderScraper(
                     if (isEcho) {
                         continue
                     }
-                    val matching = parsed.filter { matchesSearchQueryLoosely(it.title, query) }
-                    if (matching.isNotEmpty() || !isRootQueryProbe(candidateUrl)) {
-                        val ranked = if (matching.isNotEmpty()) {
-                            (matching + parsed).distinctBy { it.detailUrl }
-                        } else {
-                            parsed.distinctBy { it.detailUrl }
-                        }
-                        return Result.success(ranked)
-                    } else if (fallbackUnmatchedItems == null) {
-                        fallbackUnmatchedItems = parsed.distinctBy { it.detailUrl }
+                    // Strictly keep only items relevant to the search query; never leak homepage/sidebar showcase cards.
+                    val matching = ProviderContentMatcher.filterAndSortByRelevance(
+                        parsed.distinctBy { it.detailUrl },
+                        query
+                    )
+                    if (matching.isNotEmpty()) {
+                        return Result.success(matching)
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1043,10 +1053,11 @@ class SiteProviderScraper(
             }
         }
 
-        if (!fallbackUnmatchedItems.isNullOrEmpty()) {
-            return Result.success(fallbackUnmatchedItems)
+        return if (hadSuccessfulResponse || lastError == null) {
+            Result.success(emptyList())
+        } else {
+            Result.failure(lastError)
         }
-        return if (lastError != null) Result.failure(lastError) else Result.success(emptyList())
     }
 
     private fun isRootQueryProbe(url: String): Boolean {
@@ -1056,17 +1067,7 @@ class SiteProviderScraper(
     }
 
     internal fun matchesSearchQueryLoosely(title: String, query: String): Boolean {
-        val normTitle = ProviderContentMatcher.normalizeForFilter(title)
-        val normQuery = ProviderContentMatcher.normalizeForFilter(query)
-        if (normTitle.isBlank() || normQuery.isBlank()) return false
-        if (normTitle.contains(normQuery)) return true
-        val tokens = normQuery.split(' ').filter { it.length >= 2 }
-        if (tokens.isEmpty()) return false
-        val titleTokens = normTitle.split(' ').filter { it.isNotBlank() }
-        val matched = tokens.count { qt ->
-            normTitle.contains(qt) || (qt.length >= 3 && titleTokens.any { tt -> tt.startsWith(qt) })
-        }
-        return if (tokens.size == 1) matched == 1 else matched * 2 >= tokens.size
+        return ProviderContentMatcher.scoreSearchRelevance(title, null, query) > 0
     }
 
     internal fun discoverSearchEndpointsFromHtml(

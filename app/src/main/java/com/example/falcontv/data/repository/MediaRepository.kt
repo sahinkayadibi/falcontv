@@ -3171,6 +3171,7 @@ class MediaRepository(
     ): Result<List<ContentItem>> {
         if (isInatBoxProvider(provider)) {
             return inatBoxScraper.search(resolveProviderUrl(provider), query, provider.name)
+                .map { items -> ProviderContentMatcher.filterAndSortByRelevance(items, query) }
         }
         val resolvedDomain = siteScraper.resolveProviderDomain(provider)
         val creds = credentialsForUrl(resolvedDomain, allowWebViewCookies = allowWebViewSniffing)
@@ -3201,7 +3202,9 @@ class MediaRepository(
                         htmlFromWebView = silentSearch.html
                     )
                     if (parsedFromWebView.isSuccess && !parsedFromWebView.getOrNull().isNullOrEmpty()) {
-                        return parsedFromWebView
+                        return parsedFromWebView.map { items ->
+                            ProviderContentMatcher.filterAndSortByRelevance(items, query)
+                        }
                     }
                     // If the silent search page loaded cleanly (not a Cloudflare challenge), try one OkHttp search
                     // with the fresh WebView cookies; if still blocked by OkHttp TLS fingerprint, return empty
@@ -3213,13 +3216,17 @@ class MediaRepository(
                         cookie = silentSearch.cookie.ifBlank { creds?.cookie },
                         htmlFromWebView = null
                     )
-                    if (retryWithFreshCookies.isSuccess) return retryWithFreshCookies
+                    if (retryWithFreshCookies.isSuccess) {
+                        return retryWithFreshCookies.map { items ->
+                            ProviderContentMatcher.filterAndSortByRelevance(items, query)
+                        }
+                    }
                     return parsedFromWebView.recover { emptyList() }
                 }
                 return Result.failure(Exception("CLOUDFLARE_REQUIRED:$primarySearchUrl"))
             }
         }
-        return result
+        return result.map { items -> ProviderContentMatcher.filterAndSortByRelevance(items, query) }
     }
 
     /**

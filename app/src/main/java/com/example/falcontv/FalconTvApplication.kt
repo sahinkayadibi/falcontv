@@ -94,7 +94,7 @@ class FalconTvApplication : Application(), ImageLoaderFactory {
             .allowRgb565(true)
             .bitmapConfig(
                 if (lowRam || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                    Bitmap.Config.RGB_565
+                    Bitmap.Config.ARGB_8888
                 } else {
                     Bitmap.Config.HARDWARE
                 }
