@@ -223,6 +223,7 @@ fun HomeScreen(
     val seriesGenreState by viewModel.seriesGenreState.collectAsState()
     val seriesPaginationState by viewModel.seriesPaginationState.collectAsState()
     val liveTvCategories by viewModel.liveTvCategories.collectAsState()
+    val liveTvFolderRenameMap by viewModel.liveTvFolderRenameMap.collectAsState()
     val selectedLiveTvCategory by viewModel.selectedLiveTvCategory.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val userM3uPlaylists by viewModel.userM3uPlaylists.collectAsState()
@@ -1578,6 +1579,7 @@ fun HomeScreen(
                             categories = liveTvCategories,
                             selectedCategory = selectedLiveTvCategory,
                             channels = liveTvChannels,
+                            folderRenameMap = liveTvFolderRenameMap,
                             searchQuery = searchQuery,
                             favoriteKeySet = favoriteKeySet,
                             userM3uPlaylistsCount = userM3uPlaylists.size,
@@ -1607,6 +1609,9 @@ fun HomeScreen(
                             onRestoreHiddenDefaultChannels = { viewModel.restoreHiddenDefaultLiveChannels() },
                             onMoveCategory = { fromCat, toCat -> viewModel.moveLiveTvCategory(fromCat, toCat) },
                             onCommitCategoryOrder = { viewModel.commitLiveTvCategoryOrder() },
+                            onRenameLiveTvFolder = { raw, newName -> viewModel.renameLiveTvFolder(raw, newName) },
+                            onMoveLiveTvFolder = { raw, dir -> viewModel.moveLiveTvFolder(raw, dir) },
+                            onDeleteLiveTvFolder = { raw -> viewModel.deleteLiveTvFolder(raw) },
                             onMoveChannel = { fromId, toId -> viewModel.moveLiveTvChannel(fromId, toId) },
                             onMoveChannelsBatch = { ids, dir -> viewModel.moveLiveTvChannelsBatch(ids, dir, selectedLiveTvCategory) },
                             onCommitChannelOrder = { activeCat -> viewModel.commitLiveTvChannelOrder(activeCat) },
@@ -2619,11 +2624,12 @@ fun HomeScreen(
                     }
                     M3uFolderManagerSheet(
                         folders = settingsFolders,
+                        folderRenameMap = liveTvFolderRenameMap,
                         excludedM3uCount = excludedM3uCount,
                         hiddenDefaultChannelsCount = hiddenDefaultLiveChannelsCount,
                         onMoveFolder = { fromCat, toCat -> viewModel.moveLiveTvCategory(fromCat, toCat) },
                         onCommitFolderOrder = { viewModel.commitLiveTvCategoryOrder() },
-                        onDeleteFolder = { folderName -> viewModel.deleteM3uCategory(folderName) },
+                        onDeleteFolder = { folderName -> viewModel.deleteLiveTvFolder(folderName) },
                         onRestoreAll = { viewModel.restoreDeletedM3uItems() },
                         onRestoreHiddenDefaultChannels = { viewModel.restoreHiddenDefaultLiveChannels() },
                         onDismiss = { showLiveTvFolderManagerFromSettings = false }

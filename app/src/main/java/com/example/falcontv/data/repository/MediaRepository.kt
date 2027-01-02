@@ -79,6 +79,12 @@ private const val HIDDEN_DEFAULT_LIVE_CHANNEL_RESTORED_AT_KEY = "hidden_default_
 private const val LIVE_TV_CHANNEL_ORDER_UPDATED_AT_KEY = "live_tv_channel_order_updated_at_v1"
 private const val LIVE_TV_CHANNEL_ORDER_CAT_UPDATED_AT_KEY = "live_tv_channel_order_cat_updated_at_v1"
 private const val LIVE_TV_CATEGORY_ORDER_UPDATED_AT_KEY = "live_tv_category_order_updated_at_v1"
+private const val LIVE_TV_FOLDER_RENAME_MAP_KEY = "live_tv_folder_rename_map_v1"
+private const val LIVE_TV_FOLDER_RENAME_UPDATED_AT_KEY = "live_tv_folder_rename_updated_at_v1"
+private const val LIVE_TV_FOLDER_ORDER_KEY = "live_tv_folder_order_v1"
+private const val LIVE_TV_FOLDER_ORDER_UPDATED_AT_KEY = "live_tv_folder_order_updated_at_v1"
+private const val HIDDEN_LIVE_TV_FOLDERS_KEY = "hidden_live_tv_folders_v1"
+private const val HIDDEN_LIVE_TV_FOLDERS_UPDATED_AT_KEY = "hidden_live_tv_folders_updated_at_v1"
 private const val SEARCH_HISTORY_KEY = "search_history_v1"
 private const val MAX_SEARCH_HISTORY_ITEMS = 18
 private const val LOCAL_DEVICE_ID_KEY = "local_device_uuid_v1"
@@ -1153,6 +1159,12 @@ class MediaRepository(
             liveTvChannelOrderCategoryUpdatedAt = getLongMap(LIVE_TV_CHANNEL_ORDER_CAT_UPDATED_AT_KEY),
             liveTvCategoryOrder = getLiveTvCategoryOrderInternal(),
             liveTvCategoryOrderUpdatedAt = prefs.getLong(LIVE_TV_CATEGORY_ORDER_UPDATED_AT_KEY, 0L),
+            liveTvFolderRenameMap = getLiveTvFolderRenameMapInternal(),
+            liveTvFolderRenameUpdatedAt = prefs.getLong(LIVE_TV_FOLDER_RENAME_UPDATED_AT_KEY, 0L),
+            liveTvFolderOrder = getLiveTvFolderOrderInternal(),
+            liveTvFolderOrderUpdatedAt = prefs.getLong(LIVE_TV_FOLDER_ORDER_UPDATED_AT_KEY, 0L),
+            hiddenLiveTvFolders = getHiddenLiveTvFoldersInternal(),
+            hiddenLiveTvFoldersUpdatedAt = prefs.getLong(HIDDEN_LIVE_TV_FOLDERS_UPDATED_AT_KEY, 0L),
             appSettings = getAppSettings(),
             appSettingsUpdatedAt = getAppSettingsUpdatedAt(),
             playbackSettings = getPlaybackSettings(),
@@ -1329,10 +1341,40 @@ class MediaRepository(
             }
         }
 
-        if (merged.liveTvCategoryOrder.isNotEmpty() || merged.liveTvCategoryOrderUpdatedAt > 0L) {
-            editor.putString("live_tv_category_order_v1", gson.toJson(merged.liveTvCategoryOrder))
-            if (merged.liveTvCategoryOrderUpdatedAt > 0L) {
-                editor.putLong(LIVE_TV_CATEGORY_ORDER_UPDATED_AT_KEY, merged.liveTvCategoryOrderUpdatedAt)
+        if (merged.liveTvFolderRenameMap.isNotEmpty() || merged.liveTvFolderRenameUpdatedAt > 0L) {
+            if (merged.liveTvFolderRenameMap.isNotEmpty()) {
+                editor.putString(LIVE_TV_FOLDER_RENAME_MAP_KEY, gson.toJson(merged.liveTvFolderRenameMap))
+            } else {
+                editor.remove(LIVE_TV_FOLDER_RENAME_MAP_KEY)
+            }
+            if (merged.liveTvFolderRenameUpdatedAt > 0L) {
+                editor.putLong(LIVE_TV_FOLDER_RENAME_UPDATED_AT_KEY, merged.liveTvFolderRenameUpdatedAt)
+            }
+        }
+
+        val effectiveMergedFolderOrder = merged.liveTvFolderOrder.ifEmpty { merged.liveTvCategoryOrder }
+        val effectiveMergedFolderOrderTs = maxOf(
+            merged.liveTvFolderOrderUpdatedAt,
+            merged.liveTvCategoryOrderUpdatedAt
+        )
+        if (effectiveMergedFolderOrder.isNotEmpty() || effectiveMergedFolderOrderTs > 0L) {
+            val serializedOrder = gson.toJson(effectiveMergedFolderOrder)
+            editor.putString(LIVE_TV_FOLDER_ORDER_KEY, serializedOrder)
+            editor.putString("live_tv_category_order_v1", serializedOrder)
+            if (effectiveMergedFolderOrderTs > 0L) {
+                editor.putLong(LIVE_TV_FOLDER_ORDER_UPDATED_AT_KEY, effectiveMergedFolderOrderTs)
+                editor.putLong(LIVE_TV_CATEGORY_ORDER_UPDATED_AT_KEY, effectiveMergedFolderOrderTs)
+            }
+        }
+
+        if (merged.hiddenLiveTvFolders.isNotEmpty() || merged.hiddenLiveTvFoldersUpdatedAt > 0L) {
+            if (merged.hiddenLiveTvFolders.isNotEmpty()) {
+                editor.putStringSet(HIDDEN_LIVE_TV_FOLDERS_KEY, merged.hiddenLiveTvFolders)
+            } else {
+                editor.remove(HIDDEN_LIVE_TV_FOLDERS_KEY)
+            }
+            if (merged.hiddenLiveTvFoldersUpdatedAt > 0L) {
+                editor.putLong(HIDDEN_LIVE_TV_FOLDERS_UPDATED_AT_KEY, merged.hiddenLiveTvFoldersUpdatedAt)
             }
         }
 
@@ -1878,6 +1920,8 @@ class MediaRepository(
             prefs.edit()
                 .remove("user_m3u_exclusions_v1")
                 .putLong(M3U_EXCLUSIONS_RESTORED_AT_KEY, now)
+                .remove(HIDDEN_LIVE_TV_FOLDERS_KEY)
+                .putLong(HIDDEN_LIVE_TV_FOLDERS_UPDATED_AT_KEY, now)
                 .putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
                 .apply()
         } else {
@@ -2076,7 +2120,45 @@ class MediaRepository(
             }
         }
 
-        if (defaultModified || m3uModified) {
+        // Geri yüklenen kanalların ait olduğu klasörleri hiddenLiveTvFolders kara listesinden otomatik çıkar
+        val restoredFolderNormKeys = HashSet<String>()
+        val defaultChannelByKey = if (defaultKeysToRestore.isNotEmpty()) {
+            DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS.associateBy {
+                DiscoveryCatalogs.liveTvChannelStableKey(it)
+            }
+        } else {
+            emptyMap()
+        }
+        for (item in selectedItems) {
+            val normGroup = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(item.groupTitle)
+            if (normGroup.isNotBlank()) restoredFolderNormKeys.add(normGroup)
+            item.excludedCategoryKey?.let { exCat ->
+                val normEx = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(exCat)
+                if (normEx.isNotBlank()) restoredFolderNormKeys.add(normEx)
+            }
+            if (item.isDefault) {
+                defaultChannelByKey[item.canonicalKey]?.category?.let { defCat ->
+                    val normDef = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(defCat)
+                    if (normDef.isNotBlank()) restoredFolderNormKeys.add(normDef)
+                }
+            }
+        }
+        var hiddenFoldersModified = false
+        var updatedHiddenFolders: Set<String>? = null
+        if (restoredFolderNormKeys.isNotEmpty()) {
+            val currentHiddenFolders = getHiddenLiveTvFoldersInternal()
+            if (currentHiddenFolders.isNotEmpty()) {
+                val remainingFolders = currentHiddenFolders.filterNot { folder ->
+                    DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(folder) in restoredFolderNormKeys
+                }.toSet()
+                if (remainingFolders.size != currentHiddenFolders.size) {
+                    updatedHiddenFolders = remainingFolders
+                    hiddenFoldersModified = true
+                }
+            }
+        }
+
+        if (defaultModified || m3uModified || hiddenFoldersModified) {
             val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
             val editor = prefs.edit()
             editor.putLong("sync_local_updated_at_v1", maxOf(prevSync, keepTs))
@@ -2094,6 +2176,15 @@ class MediaRepository(
             if (m3uModified) {
                 editor.putString("user_m3u_exclusions_v1", gson.toJson(updatedM3uMap.orEmpty()))
             }
+            if (hiddenFoldersModified) {
+                val folders = updatedHiddenFolders.orEmpty()
+                if (folders.isEmpty()) {
+                    editor.remove(HIDDEN_LIVE_TV_FOLDERS_KEY)
+                } else {
+                    editor.putStringSet(HIDDEN_LIVE_TV_FOLDERS_KEY, folders)
+                }
+                editor.putLong(HIDDEN_LIVE_TV_FOLDERS_UPDATED_AT_KEY, now)
+            }
             editor.apply()
         }
     }
@@ -2107,6 +2198,8 @@ class MediaRepository(
             .putLong(HIDDEN_DEFAULT_LIVE_CHANNEL_RESTORED_AT_KEY, now)
             .remove("user_m3u_exclusions_v1")
             .putLong(M3U_EXCLUSIONS_RESTORED_AT_KEY, now)
+            .remove(HIDDEN_LIVE_TV_FOLDERS_KEY)
+            .putLong(HIDDEN_LIVE_TV_FOLDERS_UPDATED_AT_KEY, now)
             .putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
             .apply()
     }
@@ -2843,18 +2936,163 @@ class MediaRepository(
     }
 
     fun getLiveTvCategoryOrder(): List<String> = synchronized(syncStorageLock) {
-        getLiveTvCategoryOrderInternal()
+        getLiveTvFolderOrderInternal()
     }
 
-    fun saveLiveTvCategoryOrder(order: List<String>) = synchronized(syncStorageLock) {
+    fun saveLiveTvCategoryOrder(order: List<String>) = saveLiveTvFolderOrder(order)
+
+    private fun getLiveTvFolderRenameMapInternal(): Map<String, String> {
+        val json = prefs.getString(LIVE_TV_FOLDER_RENAME_MAP_KEY, null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            val raw = gson.fromJson<Map<String, String>>(json, type) ?: return emptyMap()
+            raw.entries
+                .mapNotNull { (k, v) ->
+                    val ck = k.trim()
+                    val cv = v.trim()
+                    if (ck.isNotBlank() && cv.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(ck)) {
+                        ck to cv
+                    } else {
+                        null
+                    }
+                }
+                .toMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun getLiveTvFolderRenameMap(): Map<String, String> = synchronized(syncStorageLock) {
+        getLiveTvFolderRenameMapInternal()
+    }
+
+    fun renameLiveTvFolder(rawGroupTitle: String, newName: String): Map<String, String> = synchronized(syncStorageLock) {
+        val cleanKey = rawGroupTitle.trim()
+        if (cleanKey.isBlank() || DiscoveryCatalogs.isSystemLiveTvCategory(cleanKey)) {
+            return@synchronized getLiveTvFolderRenameMapInternal()
+        }
+        val cleanValue = newName.trim()
+        val normTarget = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(cleanKey)
+        val updated = LinkedHashMap<String, String>()
+        for ((k, v) in getLiveTvFolderRenameMapInternal()) {
+            if (k != cleanKey && DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(k) != normTarget) {
+                updated[k] = v
+            }
+        }
+        if (cleanValue.isNotBlank()) {
+            updated[cleanKey] = cleanValue
+        }
         val now = System.currentTimeMillis()
-        val cleaned = order.filter { it.isNotBlank() && it != "Tümü" }.distinct()
+        val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+        val editor = prefs.edit()
+            .putLong(LIVE_TV_FOLDER_RENAME_UPDATED_AT_KEY, now)
+            .putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
+        if (updated.isEmpty()) {
+            editor.remove(LIVE_TV_FOLDER_RENAME_MAP_KEY)
+        } else {
+            editor.putString(LIVE_TV_FOLDER_RENAME_MAP_KEY, gson.toJson(updated))
+        }
+        editor.apply()
+        updated
+    }
+
+    private fun getLiveTvFolderOrderInternal(): List<String> {
+        val json = prefs.getString(LIVE_TV_FOLDER_ORDER_KEY, null)
+            ?: prefs.getString("live_tv_category_order_v1", null)
+            ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            (gson.fromJson<List<String>>(json, type) ?: emptyList())
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(it) }
+                .distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun getLiveTvFolderOrder(): List<String> = synchronized(syncStorageLock) {
+        getLiveTvFolderOrderInternal()
+    }
+
+    fun saveLiveTvFolderOrder(order: List<String>) = synchronized(syncStorageLock) {
+        val now = System.currentTimeMillis()
+        val cleaned = order
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(it) }
+            .distinct()
+        val serialized = gson.toJson(cleaned)
         val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
         prefs.edit()
-            .putString("live_tv_category_order_v1", gson.toJson(cleaned))
+            .putString(LIVE_TV_FOLDER_ORDER_KEY, serialized)
+            .putLong(LIVE_TV_FOLDER_ORDER_UPDATED_AT_KEY, now)
+            .putString("live_tv_category_order_v1", serialized)
             .putLong(LIVE_TV_CATEGORY_ORDER_UPDATED_AT_KEY, now)
             .putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
             .apply()
+    }
+
+    private fun getHiddenLiveTvFoldersInternal(): Set<String> {
+        return prefs.getStringSet(HIDDEN_LIVE_TV_FOLDERS_KEY, null)
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(it) }
+            ?.toSet()
+            .orEmpty()
+    }
+
+    fun getHiddenLiveTvFolders(): Set<String> = synchronized(syncStorageLock) {
+        getHiddenLiveTvFoldersInternal()
+    }
+
+    fun deleteLiveTvFolder(
+        rawGroupTitle: String,
+        channelsInFolder: List<LiveTvChannel>
+    ) = synchronized(syncStorageLock) {
+        val cleanFolder = rawGroupTitle.trim()
+        if (cleanFolder.isBlank() || DiscoveryCatalogs.isSystemLiveTvCategory(cleanFolder)) return@synchronized
+        val now = System.currentTimeMillis()
+
+        val m3uMap = getM3uExclusionsMapInternal().toMutableMap()
+        var m3uModified = false
+        val defaultKeys = getHiddenDefaultLiveChannelKeysInternal().toMutableSet()
+        val defaultDeletedMap = getLongMap(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY).toMutableMap()
+        var defaultModified = false
+
+        for (channel in channelsInFolder) {
+            if (channel.playlistId.isBlank() || channel.playlistId == "default") {
+                val key = DiscoveryCatalogs.liveTvChannelStableKey(channel)
+                if (key.isNotBlank()) {
+                    defaultKeys.add(key)
+                    defaultDeletedMap[key] = now
+                    defaultModified = true
+                }
+            } else if (channel.id.isNotBlank()) {
+                val pid = channel.playlistId
+                val current = m3uMap[pid] ?: M3uPlaylistExclusions()
+                m3uMap[pid] = current.copy(
+                    excludedChannelIds = current.excludedChannelIds + channel.id,
+                    excludedChannelDeletedAt = current.excludedChannelDeletedAt + (channel.id to now)
+                )
+                m3uModified = true
+            }
+        }
+
+        val hiddenFolders = getHiddenLiveTvFoldersInternal().toMutableSet()
+        hiddenFolders.add(cleanFolder)
+
+        val prevSync = prefs.getLong("sync_local_updated_at_v1", 0L)
+        val editor = prefs.edit()
+            .putStringSet(HIDDEN_LIVE_TV_FOLDERS_KEY, hiddenFolders)
+            .putLong(HIDDEN_LIVE_TV_FOLDERS_UPDATED_AT_KEY, now)
+            .putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
+        if (defaultModified) {
+            editor.putStringSet("hidden_default_live_channel_keys", defaultKeys)
+            editor.putString(HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY, gson.toJson(defaultDeletedMap))
+        }
+        if (m3uModified) {
+            editor.putString("user_m3u_exclusions_v1", gson.toJson(m3uMap))
+        }
+        editor.apply()
     }
 
     private fun getLiveTvChannelOrderMapInternal(): Map<String, List<String>> {

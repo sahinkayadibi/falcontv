@@ -555,6 +555,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _liveTvCategories = MutableStateFlow(DiscoveryCatalogs.LIVE_TV_CATEGORIES)
     val liveTvCategories: StateFlow<List<String>> = _liveTvCategories.asStateFlow()
+    private val _liveTvFolderRenameMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val liveTvFolderRenameMap: StateFlow<Map<String, String>> = _liveTvFolderRenameMap.asStateFlow()
     private val _selectedLiveTvCategory = MutableStateFlow("Tümü")
     val selectedLiveTvCategory: StateFlow<String> = _selectedLiveTvCategory.asStateFlow()
     private val _liveTvChannels = MutableStateFlow(DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS)
@@ -3081,10 +3083,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val loadedPlaylists = repository.getUserM3uPlaylists()
                 val userChannels = repository.getAllEnabledM3uChannels()
                 val hiddenDefaultKeys = repository.getHiddenDefaultLiveChannelKeys()
+                val hiddenFolders = repository.getHiddenLiveTvFolders()
+                val hiddenFolderNormKeys = hiddenFolders
+                    .map { DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(it) }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                val folderRenameMap = repository.getLiveTvFolderRenameMap()
                 val visibleDefaultChannels = DiscoveryCatalogs.DEFAULT_LIVE_TV_CHANNELS.filterNot { ch ->
                     DiscoveryCatalogs.liveTvChannelStableKey(ch) in hiddenDefaultKeys
                 }
-                val combined = visibleDefaultChannels + userChannels
+                val combined = (visibleDefaultChannels + userChannels).filterNot { ch ->
+                    val normCat = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category)
+                    normCat.isNotBlank() && normCat in hiddenFolderNormKeys
+                }
+                val visibleUserChannels = userChannels.filterNot { ch ->
+                    val normCat = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category)
+                    normCat.isNotBlank() && normCat in hiddenFolderNormKeys
+                }
 
                 val activeCategoryKeys = combined
                     .map { DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(it.category) }
@@ -3093,19 +3108,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val dynamicCategories = LinkedHashSet<String>()
                 dynamicCategories.add("Tümü")
-                if (userChannels.isNotEmpty()) {
+                if (visibleUserChannels.isNotEmpty()) {
                     dynamicCategories.add(DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY)
                 }
                 DiscoveryCatalogs.LIVE_TV_CATEGORIES.forEach { cat ->
-                    if (cat == "Tümü" || DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(cat) in activeCategoryKeys) {
+                    val normCat = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(cat)
+                    if (cat == "Tümü" || (normCat in activeCategoryKeys && normCat !in hiddenFolderNormKeys)) {
                         dynamicCategories.add(cat)
                     }
                 }
-                userChannels.forEach { ch ->
-                    if (ch.category.isNotBlank()) dynamicCategories.add(ch.category)
+                visibleUserChannels.forEach { ch ->
+                    val normCat = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category)
+                    if (ch.category.isNotBlank() && normCat !in hiddenFolderNormKeys) {
+                        dynamicCategories.add(ch.category)
+                    }
                 }
 
-                val savedCategoryOrder = repository.getLiveTvCategoryOrder()
+                val savedCategoryOrder = repository.getLiveTvFolderOrder()
                 val orderedCategories = DiscoveryCatalogs.applyLiveTvCategoryOrder(
                     dynamicCategories.toList(),
                     savedCategoryOrder
@@ -3132,6 +3151,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playlists = loadedPlaylists,
                     channels = orderedChannels,
                     categories = orderedCategories,
+                    folderRenameMap = folderRenameMap,
                     missingRemote = missing,
                     excludedM3uCount = excludedCount,
                     hiddenDefaultCount = hiddenDefaultKeys.size
@@ -3141,6 +3161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _userM3uPlaylists.value = payload.playlists
             _liveTvChannels.value = payload.channels
             _liveTvCategories.value = payload.categories
+            _liveTvFolderRenameMap.value = payload.folderRenameMap
             _excludedM3uCount.value = payload.excludedM3uCount
             _hiddenDefaultLiveChannelsCount.value = payload.hiddenDefaultCount
             if (_selectedLiveTvCategory.value !in payload.categories) {
@@ -3177,6 +3198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val playlists: List<UserM3uPlaylist>,
         val channels: List<LiveTvChannel>,
         val categories: List<String>,
+        val folderRenameMap: Map<String, String>,
         val missingRemote: List<UserM3uPlaylist>,
         val excludedM3uCount: Int,
         val hiddenDefaultCount: Int
@@ -3573,7 +3595,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun commitLiveTvCategoryOrder() {
         val snapshot = _liveTvCategories.value
         viewModelScope.launch(Dispatchers.IO) {
-            repository.saveLiveTvCategoryOrder(snapshot)
+            repository.saveLiveTvFolderOrder(snapshot)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
+    }
+
+    fun renameLiveTvFolder(rawGroupTitle: String, newName: String) {
+        val cleanKey = rawGroupTitle.trim()
+        if (cleanKey.isBlank() || DiscoveryCatalogs.isSystemLiveTvCategory(cleanKey)) return
+        val cleanValue = newName.trim()
+        val normTarget = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(cleanKey)
+        val optimistic = LinkedHashMap<String, String>()
+        for ((k, v) in _liveTvFolderRenameMap.value) {
+            if (k != cleanKey && DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(k) != normTarget) {
+                optimistic[k] = v
+            }
+        }
+        if (cleanValue.isNotBlank()) {
+            optimistic[cleanKey] = cleanValue
+        }
+        _liveTvFolderRenameMap.value = optimistic
+
+        viewModelScope.launch {
+            val persisted = withContext(Dispatchers.IO) {
+                repository.renameLiveTvFolder(cleanKey, cleanValue)
+            }
+            _liveTvFolderRenameMap.value = persisted
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
+    }
+
+    fun moveLiveTvFolder(rawGroupTitle: String, direction: String) {
+        val cleanKey = rawGroupTitle.trim()
+        if (cleanKey.isBlank() || DiscoveryCatalogs.isSystemLiveTvCategory(cleanKey)) return
+        val current = _liveTvCategories.value
+        val updated = DiscoveryCatalogs.moveLiveTvFolderByDirection(current, cleanKey, direction)
+        if (updated == current) return
+        _liveTvCategories.value = updated
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveLiveTvFolderOrder(updated)
+            syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
+        }
+    }
+
+    fun deleteLiveTvFolder(rawGroupTitle: String) {
+        val cleanFolder = rawGroupTitle.trim()
+        if (cleanFolder.isBlank() || DiscoveryCatalogs.isSystemLiveTvCategory(cleanFolder)) return
+        val normTarget = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(cleanFolder)
+        val channelsInFolder = _liveTvChannels.value.filter { ch ->
+            if (cleanFolder.equals("Sinema", ignoreCase = true) ||
+                cleanFolder.equals("Sinema/Dizi", ignoreCase = true)
+            ) {
+                ch.category.equals("Sinema", ignoreCase = true) ||
+                    ch.category.equals("Sinema/Dizi", ignoreCase = true)
+            } else {
+                DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category) == normTarget
+            }
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.deleteLiveTvFolder(cleanFolder, channelsInFolder)
+            }
+            refreshUserM3uPlaylistsAndLiveTv(fetchMissingRemote = false)
             syncManager.scheduleDebouncedAutoSync(delayMs = 600L)
         }
     }

@@ -834,7 +834,7 @@ fun GenrePosterTabContent(
 /**
  * Canlı TV sekmesi: Türlere göre kategoriler ve altta logolarıyla & adlarıyla kanal listesi.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LiveTvTabContent(
     isLiveTvFullscreen: Boolean = false,
@@ -844,6 +844,7 @@ fun LiveTvTabContent(
     categories: List<String>,
     selectedCategory: String,
     channels: List<LiveTvChannel>,
+    folderRenameMap: Map<String, String> = emptyMap(),
     searchQuery: String,
     favoriteKeySet: Set<String>,
     userM3uPlaylistsCount: Int = 0,
@@ -868,6 +869,9 @@ fun LiveTvTabContent(
     onRestoreHiddenDefaultChannels: () -> Unit = {},
     onMoveCategory: (fromCategory: String, toCategory: String) -> Unit = { _, _ -> },
     onCommitCategoryOrder: () -> Unit = {},
+    onRenameLiveTvFolder: (rawGroupTitle: String, newName: String) -> Unit = { _, _ -> },
+    onMoveLiveTvFolder: (rawGroupTitle: String, direction: String) -> Unit = { _, _ -> },
+    onDeleteLiveTvFolder: (rawGroupTitle: String) -> Unit = onDeleteM3uCategory,
     onMoveChannel: (fromChannelId: String, toChannelId: String) -> Unit = { _, _ -> },
     onMoveChannelsBatch: (List<String>, String) -> Unit = { _, _ -> },
     onCommitChannelOrder: (selectedCategory: String) -> Unit = {},
@@ -901,6 +905,7 @@ fun LiveTvTabContent(
             categories = categories,
             selectedCategory = selectedCategory,
             channels = channels,
+            folderRenameMap = folderRenameMap,
             searchQuery = searchQuery,
             favoriteKeySet = favoriteKeySet,
             liveTvEpgMap = liveTvEpgMap,
@@ -911,6 +916,9 @@ fun LiveTvTabContent(
             onMoveChannelsBatch = onMoveChannelsBatch,
             onDeleteChannels = onDeleteLiveTvChannelsBatch,
             onCommitChannelOrder = onCommitChannelOrder,
+            onRenameFolder = onRenameLiveTvFolder,
+            onMoveFolder = onMoveLiveTvFolder,
+            onDeleteFolder = onDeleteLiveTvFolder,
             lastLiveTvChannelKey = lastLiveTvChannelKey,
             liveTvReturnScrollNonce = liveTvReturnScrollNonce,
             onLiveTvReturnScrollConsumed = onLiveTvReturnScrollConsumed,
@@ -937,20 +945,38 @@ fun LiveTvTabContent(
         }
     }
     val density = LocalDensity.current
-    val latestOnMoveCategory by rememberUpdatedState(onMoveCategory)
-    val latestOnCommitCategoryOrder by rememberUpdatedState(onCommitCategoryOrder)
     val latestOnMoveChannel by rememberUpdatedState(onMoveChannel)
     val latestOnCommitChannelOrder by rememberUpdatedState(onCommitChannelOrder)
     val latestSelectedCategory by rememberUpdatedState(selectedCategory)
 
     var pendingDeleteChannel by remember { mutableStateOf<LiveTvChannel?>(null) }
     var optionsTargetChannel by remember { mutableStateOf<LiveTvChannel?>(null) }
-    var pendingDeleteCategory by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var folderOptionsTarget by remember { mutableStateOf<String?>(null) }
+    var folderRenameTarget by remember { mutableStateOf<String?>(null) }
+    var folderDeleteTarget by remember { mutableStateOf<String?>(null) }
     var showFolderManagerSheet by remember { mutableStateOf(false) }
 
     var isMultiSelectMode by remember { mutableStateOf(false) }
     var selectedChannelIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMultiDeleteDialog by remember { mutableStateOf(false) }
+
+    val movableFolders = remember(categories) {
+        categories.filterNot { isSystemLiveTvFolder(it) }
+    }
+
+    fun countChannelsInFolder(rawFolder: String): Int {
+        val normTarget = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(rawFolder)
+        return channels.count { ch ->
+            if (rawFolder.equals("Sinema", ignoreCase = true) ||
+                rawFolder.equals("Sinema/Dizi", ignoreCase = true)
+            ) {
+                ch.category.equals("Sinema", ignoreCase = true) ||
+                    ch.category.equals("Sinema/Dizi", ignoreCase = true)
+            } else {
+                DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category) == normTarget
+            }
+        }
+    }
 
     val allFolderItems = remember(channels, categories) {
         val totalCounts = HashMap<String, Int>()
@@ -964,7 +990,7 @@ fun LiveTvTabContent(
             }
         }
         categories
-            .filter { it != "Tümü" && it != DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY }
+            .filter { !isSystemLiveTvFolder(it) }
             .map { name ->
                 val norm = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(name)
                 LiveTvFolderUi(
@@ -976,7 +1002,7 @@ fun LiveTvTabContent(
     }
 
     val selectedCategoryM3uCount = remember(allFolderItems, selectedCategory) {
-        if (selectedCategory == "Tümü" || selectedCategory == DiscoveryCatalogs.LIVE_TV_M3U_CATEGORY) {
+        if (isSystemLiveTvFolder(selectedCategory)) {
             0
         } else {
             allFolderItems.firstOrNull { it.name.equals(selectedCategory, ignoreCase = true) }?.m3uCount ?: 0
@@ -1002,40 +1028,6 @@ fun LiveTvTabContent(
                 null
             }
         }.distinctBy { it.id }
-    }
-
-    // Horizontal Category/Folder Drag-and-Drop State
-    var draggingCategory by remember { mutableStateOf<String?>(null) }
-    var categoryDragOffsetX by remember { mutableFloatStateOf(0f) }
-    var categoryAutoScrollSpeed by remember { mutableFloatStateOf(0f) }
-
-    fun trySwapDraggedCategory() {
-        val activeCat = draggingCategory ?: return
-        val visible = categoryRowState.layoutInfo.visibleItemsInfo
-        val draggedInfo = visible.firstOrNull { it.key == activeCat } ?: return
-        val centerX = draggedInfo.offset + categoryDragOffsetX + draggedInfo.size / 2f
-        val targetInfo = visible.firstOrNull { item ->
-            item.key != activeCat &&
-                item.key != "Tümü" &&
-                centerX >= item.offset &&
-                centerX <= (item.offset + item.size)
-        } ?: return
-        val targetCat = targetInfo.key as? String ?: return
-        val delta = (targetInfo.offset - draggedInfo.offset).toFloat()
-        latestOnMoveCategory(activeCat, targetCat)
-        categoryDragOffsetX -= delta
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-    }
-
-    LaunchedEffect(draggingCategory) {
-        while (draggingCategory != null) {
-            val speed = categoryAutoScrollSpeed
-            if (speed != 0f) {
-                categoryRowState.scrollBy(speed)
-                trySwapDraggedCategory()
-            }
-            delay(16L)
-        }
     }
 
     // Vertical Channel Drag-and-Drop State
@@ -1388,98 +1380,54 @@ fun LiveTvTabContent(
                     } else {
                         false
                     }
-                }
-                .pointerInput(density) {
-                    val edgeZonePx = with(density) { 44.dp.toPx() }
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { startOffset ->
-                            val layoutInfo = categoryRowState.layoutInfo
-                            val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                                val visualStart = item.offset - layoutInfo.viewportStartOffset
-                                startOffset.x.toInt() in visualStart..(visualStart + item.size)
-                            }
-                            val catKey = hitItem?.key as? String
-                            if (catKey != null && catKey != "Tümü") {
-                                draggingCategory = catKey
-                                categoryDragOffsetX = 0f
-                                categoryAutoScrollSpeed = 0f
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
-                        },
-                        onDrag = { change, dragAmount ->
-                            if (draggingCategory == null) return@detectDragGesturesAfterLongPress
-                            change.consume()
-                            categoryDragOffsetX += dragAmount.x
-                            val viewportWidth = categoryRowState.layoutInfo.viewportSize.width.toFloat()
-                            val px = change.position.x
-                            categoryAutoScrollSpeed = when {
-                                px < edgeZonePx -> -18f
-                                px > (viewportWidth - edgeZonePx) -> 18f
-                                else -> 0f
-                            }
-                            trySwapDraggedCategory()
-                        },
-                        onDragEnd = {
-                            if (draggingCategory != null) {
-                                draggingCategory = null
-                                categoryDragOffsetX = 0f
-                                categoryAutoScrollSpeed = 0f
-                                latestOnCommitCategoryOrder()
-                            }
-                        },
-                        onDragCancel = {
-                            if (draggingCategory != null) {
-                                draggingCategory = null
-                                categoryDragOffsetX = 0f
-                                categoryAutoScrollSpeed = 0f
-                                latestOnCommitCategoryOrder()
-                            }
-                        }
-                    )
                 },
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(categories, key = { _, cat -> cat }) { catIdx, category ->
                 val isSelected = category == selectedCategory
-                val isDragging = category == draggingCategory
-                val dragScale by animateFloatAsState(
-                    targetValue = if (isDragging) 1.08f else 1f,
-                    label = "cat_drag_scale_$category"
-                )
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { onSelectCategory(category) },
-                    label = {
-                        Text(
-                            text = categoryDisplayLabel(category),
-                            fontWeight = if (isSelected || isDragging) FontWeight.Bold else FontWeight.Normal
-                        )
-                    },
-                    border = if (isDragging) {
-                        BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
+                val isSystemFolder = isSystemLiveTvFolder(category)
+                val chipShape = RoundedCornerShape(20.dp)
+                Surface(
+                    shape = chipShape,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
                     } else {
-                        FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = isSelected
-                        )
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                     },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = Color.White
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        }
                     ),
-                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .then(if (catIdx == 0) Modifier.focusRequester(categoryFirstFocusRequester) else Modifier)
-                        .zIndex(if (isDragging) 20f else 0f)
-                        .tvFocusHighlight(shape = RoundedCornerShape(20.dp))
-                        .graphicsLayer {
-                            translationX = if (isDragging) categoryDragOffsetX else 0f
-                            scaleX = dragScale
-                            scaleY = dragScale
-                            shadowElevation = if (isDragging) 16f else 0f
-                        }
-                )
+                        .tvFocusHighlight(shape = chipShape, isTv = isTv)
+                        .clip(chipShape)
+                        .combinedClickable(
+                            onClick = { onSelectCategory(category) },
+                            onLongClick = if (!isSystemFolder) {
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    folderOptionsTarget = category
+                                }
+                            } else {
+                                null
+                            }
+                        )
+                ) {
+                    Text(
+                        text = resolveFolderDisplayName(category, folderRenameMap),
+                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
             }
         }
 
@@ -1507,7 +1455,7 @@ fun LiveTvTabContent(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "$selectedCategory • $selectedCategoryM3uCount M3U kanalı",
+                        text = "${resolveFolderDisplayName(selectedCategory, folderRenameMap)} • $selectedCategoryM3uCount M3U kanalı",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1516,7 +1464,7 @@ fun LiveTvTabContent(
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
-                        onClick = { pendingDeleteCategory = selectedCategory to selectedCategoryM3uCount },
+                        onClick = { folderDeleteTarget = selectedCategory },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
@@ -1840,34 +1788,54 @@ fun LiveTvTabContent(
         )
     }
 
-    // Klasör silme onay penceresi
-    pendingDeleteCategory?.let { (catName, count) ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteCategory = null },
-            title = { Text("Klasörü Sil", fontWeight = FontWeight.Bold) },
-            text = {
-                Text("\"$catName\" klasöründeki $count M3U kanalının tamamını listeden silmek istiyor musunuz? İstediğiniz zaman Klasörler penceresinden geri alabilirsiniz.")
+    // Klasör Seçenekleri (Uzun Basma -> Sıra Taşı / Adını Değiştir / Klasörü Sil)
+    folderOptionsTarget?.let { targetFolder ->
+        val displayName = resolveFolderDisplayName(targetFolder, folderRenameMap)
+        val idx = movableFolders.indexOf(targetFolder)
+        val canMoveUp = idx > 0
+        val canMoveDown = idx in 0 until movableFolders.lastIndex
+        LiveTvFolderOptionsDialog(
+            rawGroupTitle = targetFolder,
+            displayName = displayName,
+            channelCount = countChannelsInFolder(targetFolder),
+            canMoveUp = canMoveUp,
+            canMoveDown = canMoveDown,
+            isTv = isTv,
+            onMoveFolder = { dir -> onMoveLiveTvFolder(targetFolder, dir) },
+            onRequestRename = {
+                folderOptionsTarget = null
+                folderRenameTarget = targetFolder
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteM3uCategory(catName)
-                        pendingDeleteCategory = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
-                ) {
-                    Text("Klasörü Sil", fontWeight = FontWeight.Bold)
+            onRequestDelete = {
+                folderOptionsTarget = null
+                folderDeleteTarget = targetFolder
+            },
+            onDismiss = { folderOptionsTarget = null }
+        )
+    }
+
+    folderRenameTarget?.let { targetFolder ->
+        LiveTvFolderRenameDialog(
+            rawGroupTitle = targetFolder,
+            currentDisplayName = resolveFolderDisplayName(targetFolder, folderRenameMap),
+            isTv = isTv,
+            onConfirmRename = { newName -> onRenameLiveTvFolder(targetFolder, newName) },
+            onDismiss = { folderRenameTarget = null }
+        )
+    }
+
+    folderDeleteTarget?.let { targetFolder ->
+        LiveTvFolderDeleteConfirmDialog(
+            displayName = resolveFolderDisplayName(targetFolder, folderRenameMap),
+            channelCount = countChannelsInFolder(targetFolder),
+            isTv = isTv,
+            onConfirmDelete = {
+                onDeleteLiveTvFolder(targetFolder)
+                if (selectedCategory.equals(targetFolder, ignoreCase = true)) {
+                    onSelectCategory("Tümü")
                 }
             },
-            dismissButton = {
-                TextButton(
-                    onClick = { pendingDeleteCategory = null },
-                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(12.dp))
-                ) {
-                    Text("İptal")
-                }
-            }
+            onDismiss = { folderDeleteTarget = null }
         )
     }
 
@@ -1875,11 +1843,12 @@ fun LiveTvTabContent(
     if (showFolderManagerSheet) {
         M3uFolderManagerSheet(
             folders = allFolderItems,
+            folderRenameMap = folderRenameMap,
             excludedM3uCount = excludedM3uCount,
             hiddenDefaultChannelsCount = hiddenDefaultChannelsCount,
             onMoveFolder = onMoveCategory,
             onCommitFolderOrder = onCommitCategoryOrder,
-            onDeleteFolder = { folderName -> onDeleteM3uCategory(folderName) },
+            onDeleteFolder = { folderName -> onDeleteLiveTvFolder(folderName) },
             onRestoreAll = { onRestoreDeletedM3uItems() },
             onRestoreHiddenDefaultChannels = onRestoreHiddenDefaultChannels,
             onDismiss = { showFolderManagerSheet = false }
@@ -1897,6 +1866,7 @@ internal data class LiveTvFolderUi(
 @Composable
 internal fun M3uFolderManagerSheet(
     folders: List<LiveTvFolderUi>,
+    folderRenameMap: Map<String, String> = emptyMap(),
     excludedM3uCount: Int,
     hiddenDefaultChannelsCount: Int = 0,
     onMoveFolder: (fromCategory: String, toCategory: String) -> Unit,
@@ -1915,12 +1885,13 @@ internal fun M3uFolderManagerSheet(
     var lastDeletedFolder by remember { mutableStateOf<String?>(null) }
 
     val normSearch = ProviderContentMatcher.normalizeForFilter(folderSearch)
-    val visibleFolders = remember(folders, normSearch) {
+    val visibleFolders = remember(folders, folderRenameMap, normSearch) {
         if (normSearch.isBlank()) {
             folders
         } else {
             folders.filter { folder ->
-                ProviderContentMatcher.normalizeForFilter(folder.name).contains(normSearch)
+                val display = resolveFolderDisplayName(folder.name, folderRenameMap)
+                ProviderContentMatcher.normalizeForFilter("${folder.name} $display").contains(normSearch)
             }
         }
     }
@@ -2248,7 +2219,7 @@ internal fun M3uFolderManagerSheet(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = folderName,
+                                        text = resolveFolderDisplayName(folderName, folderRenameMap),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,

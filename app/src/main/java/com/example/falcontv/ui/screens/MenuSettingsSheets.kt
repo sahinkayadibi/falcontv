@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -81,6 +82,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -3404,6 +3407,7 @@ private fun ChoiceChipOption(
 @Composable
 fun SelectiveRestoreLiveTvSheet(
     hiddenChannels: List<MediaRepository.HiddenLiveTvChannel>,
+    folderRenameMap: Map<String, String> = emptyMap(),
     onRestoreSelected: (List<MediaRepository.HiddenLiveTvChannel>) -> Unit,
     onRestoreAll: () -> Unit,
     onDismiss: () -> Unit
@@ -3606,7 +3610,7 @@ fun SelectiveRestoreLiveTvSheet(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = categoryDisplayLabel(folderTitle),
+                                            text = resolveFolderDisplayName(folderTitle, folderRenameMap),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
@@ -3796,4 +3800,451 @@ fun SelectiveRestoreLiveTvSheet(
             }
         }
     }
+}
+
+@Composable
+internal fun LiveTvFolderOptionsPanelContent(
+    rawGroupTitle: String,
+    displayName: String,
+    channelCount: Int,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    isTv: Boolean,
+    onMoveFolder: (direction: String) -> Unit,
+    onRequestRename: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    firstFocusRequester: FocusRequester = remember { FocusRequester() }
+) {
+    val accentBlue = Color(0xFF38BDF8)
+    val btnShape = RoundedCornerShape(10.dp)
+    val defaultDisplay = categoryDisplayLabel(rawGroupTitle)
+    val isCustomRenamed = !displayName.equals(defaultDisplay, ignoreCase = false)
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Folder,
+                contentDescription = null,
+                tint = accentBlue,
+                modifier = Modifier.size(if (isTv) 20.dp else 18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Klasör Seçenekleri",
+                color = Color.White,
+                fontSize = if (isTv) 19.sp else 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!isTv) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Kapat",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = displayName,
+            color = accentBlue,
+            fontSize = if (isTv) 15.sp else 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = if (isCustomRenamed) {
+                "$channelCount kanal • Orijinal: $defaultDisplay"
+            } else {
+                "$channelCount kanal"
+            },
+            color = Color(0xFF94A3B8),
+            fontSize = 11.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "Sıra Taşı",
+            color = Color(0xFFCBD5E1),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        val moveBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onMoveFolder("UP") },
+                shape = btnShape,
+                contentPadding = moveBtnPadding,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF1E3A5F).copy(alpha = if (canMoveUp) 1f else 0.5f),
+                    contentColor = Color.White.copy(alpha = if (canMoveUp) 1f else 0.6f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(firstFocusRequester)
+                    .tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("Yukarı", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            Button(
+                onClick = { onMoveFolder("DOWN") },
+                shape = btnShape,
+                contentPadding = moveBtnPadding,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF1E3A5F).copy(alpha = if (canMoveDown) 1f else 0.5f),
+                    contentColor = Color.White.copy(alpha = if (canMoveDown) 1f else 0.6f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("Aşağı", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onMoveFolder("TOP") },
+                shape = btnShape,
+                contentPadding = moveBtnPadding,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF1E3A5F).copy(alpha = if (canMoveUp) 1f else 0.5f),
+                    contentColor = Color.White.copy(alpha = if (canMoveUp) 1f else 0.6f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("En Üste", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            Button(
+                onClick = { onMoveFolder("BOTTOM") },
+                shape = btnShape,
+                contentPadding = moveBtnPadding,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF1E3A5F).copy(alpha = if (canMoveDown) 1f else 0.5f),
+                    contentColor = Color.White.copy(alpha = if (canMoveDown) 1f else 0.6f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("En Alta", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        val actionBtnPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+        Button(
+            onClick = onRequestRename,
+            shape = btnShape,
+            contentPadding = actionBtnPadding,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Edit,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Adını Değiştir", fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+
+        Button(
+            onClick = onRequestDelete,
+            shape = btnShape,
+            contentPadding = actionBtnPadding,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFFDC2626),
+                contentColor = Color.White
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Delete,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Klasörü Sil", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onDismiss,
+            shape = btnShape,
+            contentPadding = actionBtnPadding,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocusHighlight(shape = btnShape, isTv = isTv)
+        ) {
+            Text("Kapat", color = Color.White, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+internal fun LiveTvFolderOptionsDialog(
+    rawGroupTitle: String,
+    displayName: String,
+    channelCount: Int,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    isTv: Boolean,
+    onMoveFolder: (direction: String) -> Unit,
+    onRequestRename: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val firstFocusRequester = remember { FocusRequester() }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFF111827).copy(alpha = 0.94f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier
+                .fillMaxWidth(if (isTv) 0.42f else 0.88f)
+                .widthIn(max = 360.dp)
+                .heightIn(max = 520.dp)
+                .padding(vertical = 12.dp)
+        ) {
+            LiveTvFolderOptionsPanelContent(
+                rawGroupTitle = rawGroupTitle,
+                displayName = displayName,
+                channelCount = channelCount,
+                canMoveUp = canMoveUp,
+                canMoveDown = canMoveDown,
+                isTv = isTv,
+                firstFocusRequester = firstFocusRequester,
+                onMoveFolder = onMoveFolder,
+                onRequestRename = onRequestRename,
+                onRequestDelete = onRequestDelete,
+                onDismiss = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            delay(60L)
+            firstFocusRequester.safeRequestFocus()
+        }
+    }
+}
+
+@Composable
+internal fun LiveTvFolderRenameDialog(
+    rawGroupTitle: String,
+    currentDisplayName: String,
+    isTv: Boolean,
+    onConfirmRename: (newName: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    val btnShape = RoundedCornerShape(10.dp)
+    var inputText by remember(rawGroupTitle, currentDisplayName) {
+        mutableStateOf(currentDisplayName)
+    }
+    val defaultName = remember(rawGroupTitle) { categoryDisplayLabel(rawGroupTitle) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0F172A),
+        title = {
+            Text(
+                text = "Klasör Adını Değiştir",
+                color = Color.White,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Orijinal ad: $defaultName",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    singleLine = true,
+                    label = { Text("Klasör Adı") },
+                    placeholder = { Text(defaultName) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            onConfirmRename(inputText.trim())
+                            onDismiss()
+                        }
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFF38BDF8),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                        focusedLabelColor = Color(0xFF38BDF8),
+                        unfocusedLabelColor = Color(0xFF94A3B8)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvDpadTextFieldNavigation(focusManager)
+                )
+                OutlinedButton(
+                    onClick = {
+                        onConfirmRename("")
+                        onDismiss()
+                    },
+                    shape = btnShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusHighlight(shape = btnShape, isTv = isTv)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Restore,
+                        contentDescription = null,
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Varsayılana Sıfırla", color = Color.White, fontSize = 13.sp, maxLines = 1)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirmRename(inputText.trim())
+                    onDismiss()
+                },
+                shape = btnShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("Kaydet", fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = btnShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("İptal", color = Color.White, maxLines = 1)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun LiveTvFolderDeleteConfirmDialog(
+    displayName: String,
+    channelCount: Int,
+    isTv: Boolean,
+    onConfirmDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val btnShape = RoundedCornerShape(10.dp)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0F172A),
+        title = {
+            Text(
+                text = "Klasörü Sil",
+                color = Color.White,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = "\"$displayName\" klasörü ve içindeki $channelCount kanal silinsin mi? İsterseniz Ayarlar > Canlı TV Ayarları > Gizlenenleri Geri Yükle'den geri alabilirsiniz.",
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 14.sp
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirmDelete()
+                    onDismiss()
+                },
+                shape = btnShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFDC2626),
+                    contentColor = Color.White
+                ),
+                modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("Klasörü Sil", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = btnShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                modifier = Modifier.tvFocusHighlight(shape = btnShape, isTv = isTv)
+            ) {
+                Text("İptal", color = Color.White, maxLines = 1)
+            }
+        }
+    )
 }

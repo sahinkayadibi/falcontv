@@ -456,6 +456,26 @@ internal fun categoryDisplayLabel(category: String): String {
     }
 }
 
+internal fun isSystemLiveTvFolder(category: String): Boolean =
+    DiscoveryCatalogs.isSystemLiveTvCategory(category)
+
+internal fun resolveFolderDisplayName(
+    rawGroupTitle: String,
+    renameMap: Map<String, String> = emptyMap()
+): String {
+    if (isSystemLiveTvFolder(rawGroupTitle)) {
+        return categoryDisplayLabel(rawGroupTitle)
+    }
+    val direct = renameMap[rawGroupTitle]?.trim()
+    if (!direct.isNullOrBlank()) return direct
+    val normKey = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(rawGroupTitle)
+    val matched = renameMap.entries.firstOrNull { (k, v) ->
+        v.isNotBlank() && DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(k) == normKey
+    }?.value?.trim()
+    if (!matched.isNullOrBlank()) return matched
+    return categoryDisplayLabel(rawGroupTitle)
+}
+
 private fun formatClockTime(timeMs: Long): String {
     return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timeMs))
 }
@@ -485,6 +505,7 @@ fun LiveTvTvGuide(
     categories: List<String>,
     selectedCategory: String,
     channels: List<LiveTvChannel>,
+    folderRenameMap: Map<String, String> = emptyMap(),
     searchQuery: String = "",
     favoriteKeySet: Set<String>,
     liveTvEpgMap: Map<String, ChannelEpgInfo>,
@@ -495,6 +516,9 @@ fun LiveTvTvGuide(
     onMoveChannelsBatch: (channelIds: List<String>, direction: String) -> Unit,
     onDeleteChannels: (List<LiveTvChannel>) -> Unit,
     onCommitChannelOrder: (selectedCategory: String) -> Unit,
+    onRenameFolder: (rawGroupTitle: String, newName: String) -> Unit = { _, _ -> },
+    onMoveFolder: (rawGroupTitle: String, direction: String) -> Unit = { _, _ -> },
+    onDeleteFolder: (rawGroupTitle: String) -> Unit = {},
     lastLiveTvChannelKey: String?,
     liveTvReturnScrollNonce: Int = 0,
     onLiveTvReturnScrollConsumed: () -> Unit = {},
@@ -595,9 +619,36 @@ fun LiveTvTvGuide(
     var localReturnFocusNonce by remember { mutableIntStateOf(0) }
 
     var isOptionsPanelOpen by remember { mutableStateOf(false) }
+    var folderOptionsTarget by remember { mutableStateOf<String?>(null) }
+    var folderRenameTarget by remember { mutableStateOf<String?>(null) }
+    var folderDeleteTarget by remember { mutableStateOf<String?>(null) }
     var isMultiSelectMode by rememberSaveable { mutableStateOf(false) }
     var selectedChannelIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    val movableFolders = remember(dynamicCategories) {
+        dynamicCategories.filterNot { isSystemLiveTvFolder(it) }
+    }
+
+    fun countChannelsInFolder(rawFolder: String): Int {
+        val normTarget = DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(rawFolder)
+        return channels.count { ch ->
+            if (rawFolder.equals("Sinema", ignoreCase = true) ||
+                rawFolder.equals("Sinema/Dizi", ignoreCase = true)
+            ) {
+                ch.category.equals("Sinema", ignoreCase = true) ||
+                    ch.category.equals("Sinema/Dizi", ignoreCase = true)
+            } else {
+                DiscoveryCatalogs.normalizeLiveTvOrderCategoryKey(ch.category) == normTarget
+            }
+        }
+    }
+
+    fun openFolderOptions(rawFolder: String) {
+        if (isSystemLiveTvFolder(rawFolder)) return
+        isOptionsPanelOpen = false
+        folderOptionsTarget = rawFolder
+    }
     var isSidePanelOpen by remember { mutableStateOf(false) }
     var isInfoBarVisible by remember { mutableStateOf(false) }
     var infoBarTriggerNonce by remember { mutableIntStateOf(0) }
@@ -635,6 +686,7 @@ fun LiveTvTvGuide(
 
     val fullscreenFocusRequester = remember { FocusRequester() }
     val optionsFirstFocusRequester = remember { FocusRequester() }
+    val folderOptionsFirstFocusRequester = remember { FocusRequester() }
     val channelFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
     val overlayCategoryFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
     val overlayChannelFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
@@ -1134,9 +1186,18 @@ fun LiveTvTvGuide(
         if (hasExternalReturn) onLiveTvReturnScrollConsumed()
     }
 
-    // Back handler priority: Options -> Side Panel (stays fullscreen) -> Exit Fullscreen
-    BackHandler(enabled = isOptionsPanelOpen || isSidePanelOpen || isLiveTvFullscreen) {
+    // Back handler priority: Folder Options -> Channel Options -> Side Panel (stays fullscreen) -> Exit Fullscreen
+    BackHandler(enabled = folderOptionsTarget != null || isOptionsPanelOpen || isSidePanelOpen || isLiveTvFullscreen) {
         when {
+            folderOptionsTarget != null -> {
+                folderOptionsTarget = null
+                if (isLiveTvFullscreen && !isSidePanelOpen && isTv) {
+                    scope.launch {
+                        delay(50L)
+                        fullscreenFocusRequester.safeRequestFocus()
+                    }
+                }
+            }
             isOptionsPanelOpen -> {
                 isOptionsPanelOpen = false
                 if (isLiveTvFullscreen && !isSidePanelOpen && isTv) {
@@ -1268,8 +1329,10 @@ fun LiveTvTvGuide(
                             key = { _, cat -> "showcase_cat_$cat" }
                         ) { _, cat ->
                             val isSelected = cat == activeCategory
+                            val isSystemFolder = isSystemLiveTvFolder(cat)
                             val chipShape = RoundedCornerShape(18.dp)
                             var isChipFocused by remember { mutableStateOf(false) }
+                            var catLongPressHandled by remember(cat) { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
                                     .tvFocusHighlight(
@@ -1280,6 +1343,38 @@ fun LiveTvTvGuide(
                                         isTv = isTv
                                     )
                                     .onFocusChanged { isChipFocused = it.isFocused }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (isSystemFolder || !isConfirmKeyCode(ev.nativeKeyEvent.keyCode)) {
+                                            return@onPreviewKeyEvent false
+                                        }
+                                        when (ev.type) {
+                                            KeyEventType.KeyDown -> {
+                                                val heldMs = ev.nativeKeyEvent.eventTime - ev.nativeKeyEvent.downTime
+                                                if (ev.nativeKeyEvent.isLongPress || heldMs >= LONG_PRESS_THRESHOLD_MS) {
+                                                    if (!catLongPressHandled) {
+                                                        catLongPressHandled = true
+                                                        openFolderOptions(cat)
+                                                    }
+                                                    true
+                                                } else {
+                                                    if (ev.nativeKeyEvent.repeatCount == 0) {
+                                                        catLongPressHandled = false
+                                                    }
+                                                    false
+                                                }
+                                            }
+                                            KeyEventType.KeyUp -> {
+                                                if (catLongPressHandled) {
+                                                    catLongPressHandled = false
+                                                    true
+                                                } else {
+                                                    selectCategoryInternal(cat)
+                                                    true
+                                                }
+                                            }
+                                            else -> false
+                                        }
+                                    }
                                     .clip(chipShape)
                                     .background(
                                         when {
@@ -1293,7 +1388,14 @@ fun LiveTvTvGuide(
                                         color = if (isSelected || isChipFocused) ELECTRIC_BLUE else Color.White.copy(alpha = 0.14f),
                                         shape = chipShape
                                     )
-                                    .clickable { selectCategoryInternal(cat) }
+                                    .combinedClickable(
+                                        onClick = { selectCategoryInternal(cat) },
+                                        onLongClick = if (!isSystemFolder) {
+                                            { openFolderOptions(cat) }
+                                        } else {
+                                            null
+                                        }
+                                    )
                                     .padding(
                                         horizontal = if (isTv) 14.dp else 11.dp,
                                         vertical = if (isTv) 6.dp else 5.dp
@@ -1311,7 +1413,7 @@ fun LiveTvTvGuide(
                                         )
                                     }
                                     Text(
-                                        text = categoryDisplayLabel(cat),
+                                        text = resolveFolderDisplayName(cat, folderRenameMap),
                                         color = if (isSelected || isChipFocused) Color.White else Color(0xFFCBD5E1),
                                         fontSize = if (isTv) 13.sp else 11.sp,
                                         fontWeight = if (isSelected || isChipFocused) FontWeight.Bold else FontWeight.Medium,
@@ -1542,7 +1644,9 @@ fun LiveTvTvGuide(
                                 key = { _, cat -> "guide_cat_$cat" }
                             ) { _, cat ->
                                 val isSelected = cat == activeCategory
+                                val isSystemFolder = isSystemLiveTvFolder(cat)
                                 var isFocused by remember { mutableStateOf(false) }
+                                var catLongPressHandled by remember(cat) { mutableStateOf(false) }
                                 val catShape = RoundedCornerShape(10.dp)
                                 Row(
                                     modifier = Modifier
@@ -1558,6 +1662,38 @@ fun LiveTvTvGuide(
                                             isFocused = it.isFocused
                                             if (it.isFocused && isTv) selectCategoryInternal(cat)
                                         }
+                                        .onPreviewKeyEvent { ev ->
+                                            if (isSystemFolder || !isConfirmKeyCode(ev.nativeKeyEvent.keyCode)) {
+                                                return@onPreviewKeyEvent false
+                                            }
+                                            when (ev.type) {
+                                                KeyEventType.KeyDown -> {
+                                                    val heldMs = ev.nativeKeyEvent.eventTime - ev.nativeKeyEvent.downTime
+                                                    if (ev.nativeKeyEvent.isLongPress || heldMs >= LONG_PRESS_THRESHOLD_MS) {
+                                                        if (!catLongPressHandled) {
+                                                            catLongPressHandled = true
+                                                            openFolderOptions(cat)
+                                                        }
+                                                        true
+                                                    } else {
+                                                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                                                            catLongPressHandled = false
+                                                        }
+                                                        false
+                                                    }
+                                                }
+                                                KeyEventType.KeyUp -> {
+                                                    if (catLongPressHandled) {
+                                                        catLongPressHandled = false
+                                                        true
+                                                    } else {
+                                                        selectCategoryInternal(cat)
+                                                        true
+                                                    }
+                                                }
+                                                else -> false
+                                            }
+                                        }
                                         .clip(catShape)
                                         .background(
                                             when {
@@ -1566,7 +1702,14 @@ fun LiveTvTvGuide(
                                                 else -> Color.Transparent
                                             }
                                         )
-                                        .clickable { selectCategoryInternal(cat) }
+                                        .combinedClickable(
+                                            onClick = { selectCategoryInternal(cat) },
+                                            onLongClick = if (!isSystemFolder) {
+                                                { openFolderOptions(cat) }
+                                            } else {
+                                                null
+                                            }
+                                        )
                                         .padding(
                                             horizontal = if (isTv) 12.dp else 8.dp,
                                             vertical = if (isTv) 10.dp else 7.dp
@@ -1584,7 +1727,7 @@ fun LiveTvTvGuide(
                                         )
                                     }
                                     Text(
-                                        text = categoryDisplayLabel(cat),
+                                        text = resolveFolderDisplayName(cat, folderRenameMap),
                                         color = if (isFocused || isSelected) Color.White else Color(0xFF94A3B8),
                                         fontSize = if (isTv) 14.sp else 12.sp,
                                         fontWeight = if (isFocused || isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -2837,7 +2980,7 @@ fun LiveTvTvGuide(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Canlı Yayın • ${categoryDisplayLabel(activeCategory)}",
+                                    text = "Canlı Yayın • ${resolveFolderDisplayName(activeCategory, folderRenameMap)}",
                                     color = ELECTRIC_BLUE,
                                     fontSize = if (isTv) 12.sp else 10.sp,
                                     maxLines = 1,
@@ -2888,7 +3031,9 @@ fun LiveTvTvGuide(
                                 key = { _, cat -> "overlay_cat_$cat" }
                             ) { _, cat ->
                                 val isSelected = cat == activeCategory
+                                val isSystemFolder = isSystemLiveTvFolder(cat)
                                 var isFocused by remember { mutableStateOf(false) }
+                                var catLongPressHandled by remember(cat) { mutableStateOf(false) }
                                 val chipReq = remember(cat) { FocusRequester() }
                                 val chipShape = RoundedCornerShape(14.dp)
 
@@ -2917,6 +3062,38 @@ fun LiveTvTvGuide(
                                                 selectCategoryInternal(cat)
                                             }
                                         }
+                                        .onPreviewKeyEvent { ev ->
+                                            if (isSystemFolder || !isConfirmKeyCode(ev.nativeKeyEvent.keyCode)) {
+                                                return@onPreviewKeyEvent false
+                                            }
+                                            when (ev.type) {
+                                                KeyEventType.KeyDown -> {
+                                                    val heldMs = ev.nativeKeyEvent.eventTime - ev.nativeKeyEvent.downTime
+                                                    if (ev.nativeKeyEvent.isLongPress || heldMs >= LONG_PRESS_THRESHOLD_MS) {
+                                                        if (!catLongPressHandled) {
+                                                            catLongPressHandled = true
+                                                            openFolderOptions(cat)
+                                                        }
+                                                        true
+                                                    } else {
+                                                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                                                            catLongPressHandled = false
+                                                        }
+                                                        false
+                                                    }
+                                                }
+                                                KeyEventType.KeyUp -> {
+                                                    if (catLongPressHandled) {
+                                                        catLongPressHandled = false
+                                                        true
+                                                    } else {
+                                                        selectCategoryInternal(cat)
+                                                        true
+                                                    }
+                                                }
+                                                else -> false
+                                            }
+                                        }
                                         .clip(chipShape)
                                         .background(
                                             when {
@@ -2930,7 +3107,14 @@ fun LiveTvTvGuide(
                                             color = if (isFocused || isSelected) ELECTRIC_BLUE else Color.White.copy(alpha = 0.14f),
                                             shape = chipShape
                                         )
-                                        .clickable { selectCategoryInternal(cat) }
+                                        .combinedClickable(
+                                            onClick = { selectCategoryInternal(cat) },
+                                            onLongClick = if (!isSystemFolder) {
+                                                { openFolderOptions(cat) }
+                                            } else {
+                                                null
+                                            }
+                                        )
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2945,7 +3129,7 @@ fun LiveTvTvGuide(
                                             )
                                         }
                                         Text(
-                                            text = categoryDisplayLabel(cat),
+                                            text = resolveFolderDisplayName(cat, folderRenameMap),
                                             color = if (isFocused || isSelected) Color.White else Color(0xFFCBD5E1),
                                             fontSize = if (isTv) 12.sp else 11.sp,
                                             fontWeight = if (isFocused || isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -3305,8 +3489,8 @@ fun LiveTvTvGuide(
                 }
             }
 
-            LaunchedEffect(isLiveTvFullscreen, isSidePanelOpen, isOptionsPanelOpen, isTv) {
-                if (isTv && isLiveTvFullscreen && !isSidePanelOpen && !isOptionsPanelOpen) {
+            LaunchedEffect(isLiveTvFullscreen, isSidePanelOpen, isOptionsPanelOpen, folderOptionsTarget, isTv) {
+                if (isTv && isLiveTvFullscreen && !isSidePanelOpen && !isOptionsPanelOpen && folderOptionsTarget == null) {
                     delay(60L)
                     fullscreenFocusRequester.safeRequestFocus()
                 }
@@ -3436,6 +3620,91 @@ fun LiveTvTvGuide(
                 }
             }
         }
+
+        // Right-side Folder Options Panel (Long-press OK on TV / Long-press touch on mobile landscape)
+        AnimatedVisibility(
+            visible = folderOptionsTarget != null,
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            val targetFolder = folderOptionsTarget
+            if (targetFolder != null) {
+                val targetDisplayName = resolveFolderDisplayName(targetFolder, folderRenameMap)
+                val targetIdx = movableFolders.indexOf(targetFolder)
+                val canMoveUp = targetIdx > 0
+                val canMoveDown = targetIdx in 0 until movableFolders.lastIndex
+                val targetChannelCount = countChannelsInFolder(targetFolder)
+
+                LiveTvFolderOptionsPanelContent(
+                    rawGroupTitle = targetFolder,
+                    displayName = targetDisplayName,
+                    channelCount = targetChannelCount,
+                    canMoveUp = canMoveUp,
+                    canMoveDown = canMoveDown,
+                    isTv = isTv,
+                    firstFocusRequester = folderOptionsFirstFocusRequester,
+                    onMoveFolder = { dir -> onMoveFolder(targetFolder, dir) },
+                    onRequestRename = {
+                        folderOptionsTarget = null
+                        folderRenameTarget = targetFolder
+                    },
+                    onRequestDelete = {
+                        folderOptionsTarget = null
+                        folderDeleteTarget = targetFolder
+                    },
+                    onDismiss = { folderOptionsTarget = null },
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(if (isTv) 300.dp else 264.dp)
+                        .background(Color(0xFF111827).copy(alpha = 0.94f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f))
+                        .then(
+                            if (!isTv) {
+                                Modifier.windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(
+                                        WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom
+                                    )
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
+
+                LaunchedEffect(targetFolder, isTv) {
+                    if (isTv) {
+                        delay(60L)
+                        folderOptionsFirstFocusRequester.safeRequestFocus()
+                    }
+                }
+            }
+        }
+    }
+
+    folderRenameTarget?.let { targetFolder ->
+        LiveTvFolderRenameDialog(
+            rawGroupTitle = targetFolder,
+            currentDisplayName = resolveFolderDisplayName(targetFolder, folderRenameMap),
+            isTv = isTv,
+            onConfirmRename = { newName ->
+                onRenameFolder(targetFolder, newName)
+            },
+            onDismiss = { folderRenameTarget = null }
+        )
+    }
+
+    folderDeleteTarget?.let { targetFolder ->
+        LiveTvFolderDeleteConfirmDialog(
+            displayName = resolveFolderDisplayName(targetFolder, folderRenameMap),
+            channelCount = countChannelsInFolder(targetFolder),
+            isTv = isTv,
+            onConfirmDelete = {
+                onDeleteFolder(targetFolder)
+                if (activeCategory.equals(targetFolder, ignoreCase = true)) {
+                    selectCategoryInternal("Tümü")
+                }
+            },
+            onDismiss = { folderDeleteTarget = null }
+        )
     }
 
     if (showDeleteConfirmDialog) {

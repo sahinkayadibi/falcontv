@@ -1,6 +1,7 @@
 package com.example.falcontv.data.sync
 
 import com.example.falcontv.data.model.ContentItem
+import com.example.falcontv.data.model.DiscoveryCatalogs
 import com.example.falcontv.data.model.PairedDevice
 import com.example.falcontv.data.model.SavedRepo
 import com.example.falcontv.data.model.SiteProvider
@@ -186,9 +187,32 @@ object SyncMerger {
         liveTvChannelOrderCategoryUpdatedAt = safeLongMap(snapshot.liveTvChannelOrderCategoryUpdatedAt),
         liveTvCategoryOrder = safeList(snapshot.liveTvCategoryOrder)
             .map { it.trim() }
-            .filter { it.isNotBlank() && it != "Tümü" }
+            .filter { it.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(it) }
             .distinct(),
         liveTvCategoryOrderUpdatedAt = snapshot.liveTvCategoryOrderUpdatedAt.coerceAtLeast(0L),
+        liveTvFolderRenameMap = safeStringMap(snapshot.liveTvFolderRenameMap)
+            .entries
+            .mapNotNull { (k, v) ->
+                val cleanKey = k.trim()
+                val cleanVal = v.trim()
+                if (cleanKey.isNotBlank() && cleanVal.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(cleanKey)) {
+                    cleanKey to cleanVal
+                } else {
+                    null
+                }
+            }
+            .toMap(),
+        liveTvFolderRenameUpdatedAt = snapshot.liveTvFolderRenameUpdatedAt.coerceAtLeast(0L),
+        liveTvFolderOrder = safeList(snapshot.liveTvFolderOrder)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(it) }
+            .distinct(),
+        liveTvFolderOrderUpdatedAt = snapshot.liveTvFolderOrderUpdatedAt.coerceAtLeast(0L),
+        hiddenLiveTvFolders = safeStringSet(snapshot.hiddenLiveTvFolders)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !DiscoveryCatalogs.isSystemLiveTvCategory(it) }
+            .toSet(),
+        hiddenLiveTvFoldersUpdatedAt = snapshot.hiddenLiveTvFoldersUpdatedAt.coerceAtLeast(0L),
         appSettings = snapshot.appSettings?.normalized(),
         appSettingsUpdatedAt = snapshot.appSettingsUpdatedAt.coerceAtLeast(0L),
         playbackSettings = snapshot.playbackSettings?.normalized(),
@@ -328,6 +352,21 @@ object SyncMerger {
             remote = safeRemote
         )
 
+        val (mergedFolderRenameMap, mergedFolderRenameUpdatedAt) = mergeLiveTvFolderRenameMap(
+            local = safeLocal,
+            remote = safeRemote
+        )
+
+        val (mergedFolderOrder, mergedFolderOrderUpdatedAt) = mergeLiveTvFolderOrder(
+            local = safeLocal,
+            remote = safeRemote
+        )
+
+        val (mergedHiddenFolders, mergedHiddenFoldersUpdatedAt) = mergeHiddenLiveTvFolders(
+            local = safeLocal,
+            remote = safeRemote
+        )
+
         val (mergedAppSettings, mergedAppSettingsUpdatedAt) = mergeAppSettings(
             local = safeLocal,
             remote = safeRemote
@@ -394,6 +433,12 @@ object SyncMerger {
             liveTvChannelOrderCategoryUpdatedAt = mergedChannelOrderCatUpdatedAt,
             liveTvCategoryOrder = mergedCategoryOrder,
             liveTvCategoryOrderUpdatedAt = mergedCategoryOrderUpdatedAt,
+            liveTvFolderRenameMap = mergedFolderRenameMap,
+            liveTvFolderRenameUpdatedAt = mergedFolderRenameUpdatedAt,
+            liveTvFolderOrder = mergedFolderOrder,
+            liveTvFolderOrderUpdatedAt = mergedFolderOrderUpdatedAt,
+            hiddenLiveTvFolders = mergedHiddenFolders,
+            hiddenLiveTvFoldersUpdatedAt = mergedHiddenFoldersUpdatedAt,
             appSettings = mergedAppSettings,
             appSettingsUpdatedAt = mergedAppSettingsUpdatedAt,
             playbackSettings = mergedPlaybackSettings,
@@ -681,6 +726,67 @@ object SyncMerger {
         } else {
             lOrder to maxOf(lTs, rTs)
         }
+    }
+
+    private fun mergeLiveTvFolderRenameMap(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Pair<Map<String, String>, Long> {
+        val lMap = local.liveTvFolderRenameMap
+        val rMap = remote.liveTvFolderRenameMap
+        val lTs = local.liveTvFolderRenameUpdatedAt
+        val rTs = remote.liveTvFolderRenameUpdatedAt
+        if (lTs > 0L || rTs > 0L) {
+            return when {
+                rTs > lTs -> rMap to rTs
+                lTs > rTs -> lMap to lTs
+                else -> mergeStringMaps(lMap, local.updatedAt, rMap, remote.updatedAt) to maxOf(lTs, rTs)
+            }
+        }
+        return mergeStringMaps(lMap, local.updatedAt, rMap, remote.updatedAt) to 0L
+    }
+
+    private fun mergeLiveTvFolderOrder(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Pair<List<String>, Long> {
+        val lOrder = local.liveTvFolderOrder.ifEmpty { local.liveTvCategoryOrder }
+        val rOrder = remote.liveTvFolderOrder.ifEmpty { remote.liveTvCategoryOrder }
+        val lTs = maxOf(local.liveTvFolderOrderUpdatedAt, local.liveTvCategoryOrderUpdatedAt)
+        val rTs = maxOf(remote.liveTvFolderOrderUpdatedAt, remote.liveTvCategoryOrderUpdatedAt)
+        if (lOrder.isEmpty() && rOrder.isEmpty()) {
+            return emptyList<String>() to maxOf(lTs, rTs)
+        }
+        val pickRemote = when {
+            lOrder.isEmpty() -> true
+            rOrder.isEmpty() -> false
+            rTs > lTs -> true
+            lTs > rTs -> false
+            else -> remote.updatedAt > local.updatedAt
+        }
+        return if (pickRemote) {
+            rOrder to maxOf(rTs, lTs)
+        } else {
+            lOrder to maxOf(lTs, rTs)
+        }
+    }
+
+    private fun mergeHiddenLiveTvFolders(
+        local: SyncSnapshot,
+        remote: SyncSnapshot
+    ): Pair<Set<String>, Long> {
+        val lSet = local.hiddenLiveTvFolders
+        val rSet = remote.hiddenLiveTvFolders
+        val lTs = local.hiddenLiveTvFoldersUpdatedAt
+        val rTs = remote.hiddenLiveTvFoldersUpdatedAt
+        if (lTs > 0L || rTs > 0L) {
+            return when {
+                rTs > lTs -> rSet to rTs
+                lTs > rTs -> lSet to lTs
+                else -> (lSet + rSet) to maxOf(lTs, rTs)
+            }
+        }
+        return (lSet + rSet) to 0L
     }
 
     private fun mergeOmdbApiKey(

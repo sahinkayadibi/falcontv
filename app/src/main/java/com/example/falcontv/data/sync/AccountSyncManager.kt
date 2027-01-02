@@ -508,7 +508,13 @@ class AccountSyncManager(
         val liveTvOrderChanged = merged.liveTvChannelOrderMap != remote.liveTvChannelOrderMap ||
             merged.liveTvChannelOrderUpdatedAt > remote.liveTvChannelOrderUpdatedAt ||
             merged.liveTvCategoryOrder != remote.liveTvCategoryOrder ||
-            merged.liveTvCategoryOrderUpdatedAt > remote.liveTvCategoryOrderUpdatedAt
+            merged.liveTvCategoryOrderUpdatedAt > remote.liveTvCategoryOrderUpdatedAt ||
+            merged.liveTvFolderRenameMap != remote.liveTvFolderRenameMap ||
+            merged.liveTvFolderRenameUpdatedAt > remote.liveTvFolderRenameUpdatedAt ||
+            merged.liveTvFolderOrder != remote.liveTvFolderOrder ||
+            merged.liveTvFolderOrderUpdatedAt > remote.liveTvFolderOrderUpdatedAt ||
+            merged.hiddenLiveTvFolders != remote.hiddenLiveTvFolders ||
+            merged.hiddenLiveTvFoldersUpdatedAt > remote.hiddenLiveTvFoldersUpdatedAt
         val omdbApiKeyChanged = merged.omdbApiKey.orEmpty().trim() != remote.omdbApiKey.orEmpty().trim() ||
             merged.omdbApiKeyUpdatedAt > remote.omdbApiKeyUpdatedAt
         val epgSourcesChanged =

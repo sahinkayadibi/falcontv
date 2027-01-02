@@ -218,6 +218,7 @@ fun FalconTvApp(
     val showEpgManagerSheet by viewModel.showEpgManagerSheet.collectAsState()
     val showSelectiveRestoreLiveTvSheet by viewModel.showSelectiveRestoreLiveTvSheet.collectAsState()
     val hiddenLiveTvChannels by viewModel.hiddenLiveTvChannels.collectAsState()
+    val liveTvFolderRenameMap by viewModel.liveTvFolderRenameMap.collectAsState()
     val liveTvChannels by viewModel.liveTvChannels.collectAsState()
     val activeLiveTvChannelId by viewModel.activeLiveTvChannelId.collectAsState()
     val currentPlayingEpisodeUrl by viewModel.currentPlayingEpisodeUrl.collectAsState()
@@ -938,6 +939,7 @@ fun FalconTvApp(
         if (showSelectiveRestoreLiveTvSheet) {
             SelectiveRestoreLiveTvSheet(
                 hiddenChannels = hiddenLiveTvChannels,
+                folderRenameMap = liveTvFolderRenameMap,
                 onRestoreSelected = { selected ->
                     viewModel.restoreHiddenLiveTvChannelsBatch(selected)
                     Toast.makeText(

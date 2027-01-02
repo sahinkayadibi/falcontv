@@ -363,7 +363,16 @@ object DiscoveryCatalogs {
         GenreCategory(10768, "Savaş & Politik")
     )
 
+    const val LIVE_TV_FAVORITES_CATEGORY = "Favoriler"
+    const val LIVE_TV_ALL_CATEGORY = "Tümü"
     const val LIVE_TV_M3U_CATEGORY = "M3U Listelerim"
+
+    fun isSystemLiveTvCategory(category: String): Boolean {
+        val trimmed = category.trim()
+        return trimmed.equals(LIVE_TV_FAVORITES_CATEGORY, ignoreCase = true) ||
+            trimmed.equals(LIVE_TV_ALL_CATEGORY, ignoreCase = true) ||
+            trimmed.equals(LIVE_TV_M3U_CATEGORY, ignoreCase = true)
+    }
 
     val LIVE_TV_CATEGORIES: List<String> = listOf(
         "Tümü",
@@ -1021,34 +1030,46 @@ object DiscoveryCatalogs {
             .ifBlank { liveTvFavoriteKey(channel.streamUrl) }
 
     /**
-     * Applies user's saved Live TV folder/category order while keeping "Tümü" pinned at index 0.
+     * Applies user's saved Live TV folder/category order while keeping system tabs
+     * ("Favoriler", "Tümü", "M3U Listelerim") always pinned at the very top.
      */
     fun applyLiveTvCategoryOrder(
         categories: List<String>,
         savedOrder: List<String>
     ): List<String> {
-        if (categories.size <= 1 || savedOrder.isEmpty()) return categories
-        val hasAll = categories.any { it == "Tümü" }
-        val nonAll = categories.filter { it != "Tümü" }
-        val byNorm = LinkedHashMap<String, String>(nonAll.size)
-        for (cat in nonAll) {
+        if (categories.size <= 1) return categories
+        val hasFavorites = categories.any { it.equals(LIVE_TV_FAVORITES_CATEGORY, ignoreCase = true) }
+        val hasAll = categories.any { it.equals(LIVE_TV_ALL_CATEGORY, ignoreCase = true) }
+        val hasM3u = categories.any { it.equals(LIVE_TV_M3U_CATEGORY, ignoreCase = true) }
+        val nonSystem = categories.filterNot { isSystemLiveTvCategory(it) }
+
+        val ordered = ArrayList<String>(categories.size)
+        if (hasFavorites) ordered.add(LIVE_TV_FAVORITES_CATEGORY)
+        if (hasAll) ordered.add(LIVE_TV_ALL_CATEGORY)
+        if (hasM3u) ordered.add(LIVE_TV_M3U_CATEGORY)
+
+        if (savedOrder.isEmpty()) {
+            ordered.addAll(nonSystem)
+            return ordered
+        }
+
+        val byNorm = LinkedHashMap<String, String>(nonSystem.size)
+        for (cat in nonSystem) {
             val norm = normalizeLiveTvOrderCategoryKey(cat)
             if (norm.isNotBlank() && !byNorm.containsKey(norm)) {
                 byNorm[norm] = cat
             }
         }
-        val ordered = ArrayList<String>(categories.size)
-        if (hasAll) ordered.add("Tümü")
-        val used = HashSet<String>(categories.size)
+        val used = HashSet<String>(nonSystem.size)
         for (saved in savedOrder) {
+            if (isSystemLiveTvCategory(saved)) continue
             val norm = normalizeLiveTvOrderCategoryKey(saved)
-            if (norm == normalizeLiveTvOrderCategoryKey("Tümü")) continue
             val match = byNorm[norm]
             if (match != null && used.add(norm)) {
                 ordered.add(match)
             }
         }
-        for (cat in nonAll) {
+        for (cat in nonSystem) {
             val norm = normalizeLiveTvOrderCategoryKey(cat)
             if (used.add(norm)) {
                 ordered.add(cat)
@@ -1059,7 +1080,7 @@ object DiscoveryCatalogs {
 
     /**
      * Moves a Live TV folder/category to another category's position.
-     * "Tümü" always remains pinned at index 0 and cannot be moved.
+     * System tabs ("Favoriler", "Tümü", "M3U Listelerim") always remain pinned at the top.
      */
     fun moveLiveTvCategory(
         categories: List<String>,
@@ -1067,19 +1088,58 @@ object DiscoveryCatalogs {
         toCategory: String
     ): List<String> {
         if (fromCategory == toCategory) return categories
-        if (fromCategory == "Tümü" || toCategory == "Tümü") return categories
+        if (isSystemLiveTvCategory(fromCategory) || isSystemLiveTvCategory(toCategory)) return categories
         val fromIdx = categories.indexOfFirst { it.equals(fromCategory, ignoreCase = true) }
         val toIdx = categories.indexOfFirst { it.equals(toCategory, ignoreCase = true) }
-        if (fromIdx <= 0 || toIdx <= 0) {
-            // If "Tümü" isn't at index 0, allow index 0; otherwise pin "Tümü" at 0
-            val allAtZero = categories.firstOrNull() == "Tümü"
-            if (fromIdx == -1 || toIdx == -1) return categories
-            if (allAtZero && (fromIdx == 0 || toIdx == 0)) return categories
-        }
+        if (fromIdx == -1 || toIdx == -1) return categories
         val mutable = categories.toMutableList()
         val moved = mutable.removeAt(fromIdx)
         mutable.add(toIdx, moved)
         return mutable
+    }
+
+    /**
+     * Moves a real Live TV folder by direction ("UP", "DOWN", "TOP", "BOTTOM") while keeping
+     * system tabs ("Favoriler", "Tümü", "M3U Listelerim") permanently pinned at the top.
+     */
+    fun moveLiveTvFolderByDirection(
+        categories: List<String>,
+        rawGroupTitle: String,
+        direction: String
+    ): List<String> {
+        if (isSystemLiveTvCategory(rawGroupTitle)) return categories
+        val pinned = ArrayList<String>(3)
+        if (categories.any { it.equals(LIVE_TV_FAVORITES_CATEGORY, ignoreCase = true) }) {
+            pinned.add(LIVE_TV_FAVORITES_CATEGORY)
+        }
+        if (categories.any { it.equals(LIVE_TV_ALL_CATEGORY, ignoreCase = true) }) {
+            pinned.add(LIVE_TV_ALL_CATEGORY)
+        }
+        if (categories.any { it.equals(LIVE_TV_M3U_CATEGORY, ignoreCase = true) }) {
+            pinned.add(LIVE_TV_M3U_CATEGORY)
+        }
+        val movable = categories.filterNot { isSystemLiveTvCategory(it) }.toMutableList()
+        if (movable.size <= 1) return categories
+
+        val targetNorm = normalizeLiveTvOrderCategoryKey(rawGroupTitle)
+        val fromIdx = movable.indexOfFirst { it == rawGroupTitle }
+            .takeIf { it >= 0 }
+            ?: movable.indexOfFirst { it.equals(rawGroupTitle, ignoreCase = true) }
+                .takeIf { it >= 0 }
+            ?: movable.indexOfFirst { normalizeLiveTvOrderCategoryKey(it) == targetNorm }
+        if (fromIdx < 0) return categories
+
+        val toIdx = when (direction.uppercase(java.util.Locale.ROOT)) {
+            "UP" -> (fromIdx - 1).coerceAtLeast(0)
+            "DOWN" -> (fromIdx + 1).coerceAtMost(movable.lastIndex)
+            "TOP" -> 0
+            "BOTTOM" -> movable.lastIndex
+            else -> return categories
+        }
+        if (toIdx == fromIdx) return categories
+        val moved = movable.removeAt(fromIdx)
+        movable.add(toIdx, moved)
+        return pinned + movable
     }
 
     /**
