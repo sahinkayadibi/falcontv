@@ -9,6 +9,7 @@ import android.view.LayoutInflater
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,16 +34,27 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -59,11 +71,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -75,9 +82,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.falcontv.R
@@ -202,17 +214,11 @@ internal fun resolveChannelLogoUrl(
 private fun buildLogoImageRequest(
     context: Context,
     url: String,
-    referer: String? = null,
-    explicitSizePx: Int? = null
+    referer: String? = null
 ): ImageRequest {
-    val stableCacheKey = if (explicitSizePx != null && explicitSizePx > 0) {
-        "ltv_logo_${explicitSizePx}_$url"
-    } else {
-        "ltv_logo_$url"
-    }
     return ImageRequest.Builder(context)
         .data(url)
-        .memoryCacheKey(stableCacheKey)
+        // Coil'in kendi boyut-duyarlı bellek anahtarını ezme; yalnızca disk önbelleğinde sabit normalize URL anahtarı kullan
         .diskCacheKey(url)
         .memoryCachePolicy(CachePolicy.ENABLED)
         .diskCachePolicy(CachePolicy.ENABLED)
@@ -221,9 +227,6 @@ private fun buildLogoImageRequest(
         .apply {
             if (!referer.isNullOrBlank()) {
                 addHeader("Referer", referer.trim())
-            }
-            if (explicitSizePx != null && explicitSizePx > 0) {
-                size(explicitSizePx, explicitSizePx)
             }
         }
         .crossfade(false)
@@ -270,6 +273,45 @@ private fun resolveMonogramBaseColor(channel: LiveTvChannel): Color {
 }
 
 @Composable
+private fun LiveTvChannelMonogramBox(
+    monogram: String,
+    baseColor: Color,
+    shape: Shape,
+    monogramFontSize: TextUnit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        baseColor.copy(alpha = 0.85f),
+                        baseColor.copy(alpha = 0.48f),
+                        Color(0xFF0F172A)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                color = baseColor.copy(alpha = 0.42f),
+                shape = shape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = monogram,
+            color = Color.White,
+            fontSize = monogramFontSize,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.5.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
 fun LiveTvChannelLogo(
     channel: LiveTvChannel,
     epgInfo: ChannelEpgInfo? = null,
@@ -280,90 +322,105 @@ fun LiveTvChannelLogo(
     onLoadedChanged: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val imageLoader = remember(context) { Coil.imageLoader(context) }
     val resolvedUrl = remember(channel.logoUrl, epgInfo?.channelIconUrl) {
         resolveChannelLogoUrl(channel, epgInfo)
     }
-    var logoLoaded by remember(resolvedUrl) { mutableStateOf(false) }
-
-    LaunchedEffect(resolvedUrl) {
-        logoLoaded = false
-        onLoadedChanged?.invoke(false)
-    }
-
     val baseColor = remember(channel.accentHex, channel.name) { resolveMonogramBaseColor(channel) }
     val monogram = remember(channel.name) { buildLiveTvMonogram(channel.name) }
     val request = remember(context, resolvedUrl, channel.referer) {
         resolvedUrl?.let { buildLogoImageRequest(context, it, channel.referer) }
     }
 
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                if (logoLoaded) {
-                    // Koyu/nötr kontrastlı kapsül: TRT1 gibi açık/beyaz ve koyu logoların ikisi de okunaklı kalır
-                    Brush.linearGradient(
-                        listOf(
-                            Color(0xFF283548),
-                            Color(0xFF1E293B)
-                        )
-                    )
-                } else {
-                    Brush.linearGradient(
-                        listOf(
-                            baseColor.copy(alpha = 0.85f),
-                            baseColor.copy(alpha = 0.48f),
-                            Color(0xFF0F172A)
-                        )
-                    )
-                }
-            )
-            .border(
-                width = 1.dp,
-                color = if (logoLoaded) Color.White.copy(alpha = 0.20f) else baseColor.copy(alpha = 0.42f),
-                shape = shape
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        if (!logoLoaded || request == null) {
-            Text(
-                text = monogram,
-                color = Color.White,
-                fontSize = monogramFontSize,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.5.sp,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-        if (request != null) {
-            AsyncImage(
-                model = request,
-                contentDescription = channel.name,
-                contentScale = ContentScale.Fit,
-                onSuccess = {
-                    logoLoaded = true
-                    onLoadedChanged?.invoke(true)
-                },
-                onError = { err ->
-                    // Geçici ağ/iptal hatalarında kalıcı monogram kilidi koyma; tekrar kompozisyonda yüklenebilsin
-                    val cause = err.result.throwable
-                    if (cause !is CancellationException) {
-                        logoLoaded = false
-                        onLoadedChanged?.invoke(false)
-                        Log.w(
-                            LIVE_TV_LOGO_LOG_TAG,
-                            "Logo yüklenemedi [${channel.name}] url=$resolvedUrl neden=${cause.localizedMessage ?: cause.javaClass.simpleName}"
-                        )
-                    }
-                },
+    if (request == null) {
+        LiveTvChannelMonogramBox(
+            monogram = monogram,
+            baseColor = baseColor,
+            shape = shape,
+            monogramFontSize = monogramFontSize,
+            modifier = modifier
+        )
+        return
+    }
+
+    SubcomposeAsyncImage(
+        model = request,
+        imageLoader = imageLoader,
+        contentDescription = channel.name,
+        contentScale = ContentScale.Fit,
+        onSuccess = {
+            onLoadedChanged?.invoke(true)
+        },
+        onError = { err ->
+            val cause = err.result.throwable
+            if (cause !is CancellationException) {
+                onLoadedChanged?.invoke(false)
+                Log.w(
+                    LIVE_TV_LOGO_LOG_TAG,
+                    "Logo yüklenemedi [${channel.name}] url=$resolvedUrl neden=${cause.localizedMessage ?: cause.javaClass.simpleName}"
+                )
+            }
+        },
+        loading = {
+            // Yüklenme anında kısa nötr placeholder (yeşil monogram flaşı olmadan)
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(logoPadding)
-                    .alpha(if (logoLoaded) 1f else 0f)
+                    .clip(shape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF1E293B),
+                                Color(0xFF0F172A)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = shape
+                    )
             )
-        }
-    }
+        },
+        error = {
+            LiveTvChannelMonogramBox(
+                monogram = monogram,
+                baseColor = baseColor,
+                shape = shape,
+                monogramFontSize = monogramFontSize,
+                modifier = Modifier.fillMaxSize()
+            )
+        },
+        success = {
+            val imageScope = this
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(shape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF283548),
+                                Color(0xFF1E293B)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.20f),
+                        shape = shape
+                    )
+                    .padding(logoPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                imageScope.SubcomposeAsyncImageContent(
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                )
+            }
+        },
+        modifier = modifier.clip(shape)
+    )
 }
 
 private fun createLiveTvPlayerView(context: Context, preferTextureView: Boolean): PlayerView {
@@ -379,9 +436,18 @@ private fun createLiveTvPlayerView(context: Context, preferTextureView: Boolean)
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun applyLiveTvResizeMode(view: PlayerView?, fillMode: Boolean) {
+    view?.resizeMode = if (fillMode) {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    } else {
+        AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+}
+
 internal fun categoryDisplayLabel(category: String): String {
     val display = category
-        .replace(Regex("(?i)\\s+KANALLAR[Iİıi]$"), "")
+        .replace(Regex("(?i)\\s+KANALLAR[Iİıi]?$"), "")
         .replace(Regex("(?i)\\s+KANAL[Iİıi]$"), "")
         .trim()
     return when {
@@ -535,6 +601,9 @@ fun LiveTvTvGuide(
     var isSidePanelOpen by remember { mutableStateOf(false) }
     var isInfoBarVisible by remember { mutableStateOf(false) }
     var infoBarTriggerNonce by remember { mutableIntStateOf(0) }
+    var isFullscreenMuted by remember { mutableStateOf(false) }
+    var isFullscreenFillMode by remember { mutableStateOf(false) }
+    var isFullscreenTouchLocked by remember { mutableStateOf(false) }
 
     var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var preparedStreamUrl by remember { mutableStateOf<String?>(null) }
@@ -655,7 +724,7 @@ fun LiveTvTvGuide(
 
     fun prepareAndPlayChannel(channel: LiveTvChannel, fullscreen: Boolean, forcePrepare: Boolean = false) {
         val player = exoPlayer ?: return
-        player.volume = if (fullscreen) 1f else 0f
+        player.volume = if (fullscreen) (if (isFullscreenMuted) 0f else 1f) else 0f
         val needsPrepare = forcePrepare ||
             preparedStreamUrl != channel.streamUrl ||
             player.playbackState == Player.STATE_IDLE ||
@@ -701,11 +770,12 @@ fun LiveTvTvGuide(
         activeShowcasePreviewKey = null
         isSidePanelOpen = false
         isOptionsPanelOpen = false
+        isFullscreenTouchLocked = false
         infoBarTriggerNonce += 1
         detachPlayerFrom(guidePreviewPlayerView)
         detachPlayerFrom(showcaseCardPlayerView)
         showcaseCardPlayerView = null
-        exoPlayer?.volume = 1f
+        exoPlayer?.volume = if (isFullscreenMuted) 0f else 1f
         prepareAndPlayChannel(channel, fullscreen = true)
         onFullscreenToggle(true)
     }
@@ -714,6 +784,8 @@ fun LiveTvTvGuide(
         isSidePanelOpen = false
         isInfoBarVisible = false
         isOptionsPanelOpen = false
+        isFullscreenTouchLocked = false
+        isFullscreenMuted = false
         applyLiveTvKeepScreenOn(false)
         detachPlayerFrom(fullscreenPlayerView)
         exoPlayer?.volume = 0f
@@ -804,7 +876,7 @@ fun LiveTvTvGuide(
         }
     }
 
-    // Volume & surface handoff on fullscreen transitions (0f in preview, 1f in fullscreen, 0f on return)
+    // Volume & surface handoff on fullscreen transitions (0f in preview, 1f/muted in fullscreen, 0f on return)
     LaunchedEffect(isLiveTvFullscreen, exoPlayer, fullscreenPlayerView, guidePreviewPlayerView, liveTvViewMode) {
         val player = exoPlayer ?: return@LaunchedEffect
         if (isLiveTvFullscreen) {
@@ -814,8 +886,9 @@ fun LiveTvTvGuide(
             activeShowcasePreviewKey = null
             if (fullscreenPlayerView != null) {
                 attachPlayerTo(fullscreenPlayerView)
+                applyLiveTvResizeMode(fullscreenPlayerView, isFullscreenFillMode)
             }
-            player.volume = 1f
+            player.volume = if (isFullscreenMuted) 0f else 1f
             activePreviewChannel?.let { ch ->
                 prepareAndPlayChannel(ch, fullscreen = true)
             }
@@ -825,6 +898,8 @@ fun LiveTvTvGuide(
             player.volume = 0f
             isSidePanelOpen = false
             isInfoBarVisible = false
+            isFullscreenTouchLocked = false
+            isFullscreenMuted = false
             if (liveTvViewMode == LiveTvViewMode.GUIDE_3COL) {
                 if (guidePreviewPlayerView != null) {
                     attachPlayerTo(guidePreviewPlayerView)
@@ -834,6 +909,16 @@ fun LiveTvTvGuide(
                 }
             }
         }
+    }
+
+    LaunchedEffect(isLiveTvFullscreen, isFullscreenMuted, exoPlayer) {
+        if (isLiveTvFullscreen) {
+            exoPlayer?.volume = if (isFullscreenMuted) 0f else 1f
+        }
+    }
+
+    LaunchedEffect(isFullscreenFillMode, fullscreenPlayerView) {
+        applyLiveTvResizeMode(fullscreenPlayerView, isFullscreenFillMode)
     }
 
     // Safe detach when switching view mode or category while not in fullscreen
@@ -897,11 +982,11 @@ fun LiveTvTvGuide(
         }
     }
 
-    // Show fullscreen Info Bar & Top-Right Clock/Logo Badge for 3 seconds on channel change or trigger
-    LaunchedEffect(activePreviewChannel?.id, infoBarTriggerNonce, isLiveTvFullscreen, isSidePanelOpen) {
+    // Show fullscreen Info Bar & Top-Right Clock/Logo Badge for 3 seconds on TV (3.5s on touch) on channel change or trigger
+    LaunchedEffect(activePreviewChannel?.id, infoBarTriggerNonce, isLiveTvFullscreen, isSidePanelOpen, isFullscreenTouchLocked) {
         if (isLiveTvFullscreen && !isSidePanelOpen) {
             isInfoBarVisible = true
-            delay(3000L)
+            delay(if (isTv) 3000L else 3500L)
             isInfoBarVisible = false
         }
     }
@@ -1071,7 +1156,12 @@ fun LiveTvTvGuide(
                 }
             }
             isLiveTvFullscreen -> {
-                exitFullscreenToActiveMode()
+                if (!isTv && isFullscreenTouchLocked) {
+                    isFullscreenTouchLocked = false
+                    infoBarTriggerNonce += 1
+                } else {
+                    exitFullscreenToActiveMode()
+                }
             }
         }
     }
@@ -1967,18 +2057,20 @@ fun LiveTvTvGuide(
                             createLiveTvPlayerView(ctx, preferTextureView = !isTv).apply {
                                 fullscreenPlayerView = this
                                 keepScreenOn = shouldKeepScreenOn
+                                applyLiveTvResizeMode(this, isFullscreenFillMode)
                                 if (isLiveTvFullscreen) {
                                     attachPlayerTo(this)
-                                    exoPlayer?.volume = 1f
+                                    exoPlayer?.volume = if (isFullscreenMuted) 0f else 1f
                                 }
                             }
                         },
                         update = { view ->
                             fullscreenPlayerView = view
                             view.keepScreenOn = shouldKeepScreenOn
+                            applyLiveTvResizeMode(view, isFullscreenFillMode)
                             if (isLiveTvFullscreen) {
                                 attachPlayerTo(view)
-                                exoPlayer?.volume = 1f
+                                exoPlayer?.volume = if (isFullscreenMuted) 0f else 1f
                             } else {
                                 detachPlayerFrom(view)
                             }
@@ -1994,91 +2086,52 @@ fun LiveTvTvGuide(
                     }
                 }
 
-                // Touch-only Top-Left Back, Channel Index (x / y) & Channel List buttons when Info Bar is visible (mobile landscape)
+                // Mobile Touch Fullscreen Locked Unlock Pill (!isTv)
                 if (!isTv) {
                     AnimatedVisibility(
-                        visible = isInfoBarVisible && !isSidePanelOpen,
+                        visible = isFullscreenTouchLocked && isInfoBarVisible && !isSidePanelOpen,
                         modifier = Modifier
-                            .align(Alignment.TopStart)
+                            .align(Alignment.TopEnd)
                             .then(fullscreenOverlayInsetsModifier)
                     ) {
-                        val currentChannelIndex = remember(activePreviewChannel, filteredChannels) {
-                            val curr = activePreviewChannel ?: return@remember -1
-                            val byId = filteredChannels.indexOfFirst { it.id == curr.id }
-                            if (byId >= 0) byId else filteredChannels.indexOfFirst {
-                                it.name == curr.name && it.playlistId == curr.playlistId
-                            }
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xDE070B19),
+                            border = BorderStroke(1.dp, ELECTRIC_BLUE.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    isFullscreenTouchLocked = false
+                                    infoBarTriggerNonce += 1
+                                }
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xCC070B19),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { exitFullscreenToActiveMode() }
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Geri",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Geri", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                            if (currentChannelIndex >= 0 && filteredChannels.isNotEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xBF070B19),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-                                ) {
-                                    Text(
-                                        text = "${currentChannelIndex + 1} / ${filteredChannels.size}",
-                                        color = Color(0xFFE2E8F0),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xCC007AFF),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { isSidePanelOpen = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ViewList,
-                                        contentDescription = "Kanal Listesi",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Kanal Listesi", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Kilidi Aç",
+                                    tint = ELECTRIC_BLUE,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Kilidi Aç",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
                 }
 
-                // Center Controls for Mobile Landscape
+                // Mobile Landscape Touch Fullscreen 3-Region Non-Overlapping Overlay (!isTv)
                 if (!isTv) {
                     AnimatedVisibility(
-                        visible = isInfoBarVisible && !isSidePanelOpen,
-                        modifier = Modifier.align(Alignment.Center).then(fullscreenOverlayInsetsModifier)
+                        visible = isInfoBarVisible && !isSidePanelOpen && !isFullscreenTouchLocked,
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         val currentIdx = remember(activePreviewChannel, filteredChannels) {
                             val curr = activePreviewChannel ?: return@remember -1
@@ -2089,168 +2142,657 @@ fun LiveTvTvGuide(
                         }
                         val previousChannel = if (currentIdx > 0) filteredChannels[currentIdx - 1] else null
                         val nextChannel = if (currentIdx in 0 until filteredChannels.lastIndex) filteredChannels[currentIdx + 1] else null
+                        val currentChannel = activePreviewChannel
+                        val resolvedEpg = currentChannel?.let { resolveChannelEpg(it, liveTvEpgMap, epgNowMs) }
+                        val activeProg = resolvedEpg?.activeProgram
+                        val nextProg = resolvedEpg?.nextProgram
+                        val isPlayingNow = playerPlayWhenReady && playerPlaybackState != Player.STATE_ENDED
+                        val isFav = currentChannel?.let { isChannelFavorite(it, favoriteKeySet) } == true
+                        val indexLabel = if (currentIdx >= 0 && filteredChannels.isNotEmpty()) {
+                            "${currentIdx + 1} / ${filteredChannels.size}"
+                        } else if (filteredChannels.isNotEmpty()) {
+                            "${filteredChannels.size} kanal"
+                        } else {
+                            ""
+                        }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(32.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.safeDrawing)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            // Prev Button
-                            if (previousChannel != null) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    IconButton(
-                                        onClick = {
-                                            infoBarTriggerNonce++
-                                            prepareAndPlayChannel(previousChannel, true)
-                                        },
-                                        modifier = Modifier.size(64.dp).clip(CircleShape).background(Color(0x99000000))
-                                    ) {
-                                        Icon(Icons.Default.SkipPrevious, contentDescription = "Önceki", tint = Color.White, modifier = Modifier.size(36.dp))
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = previousChannel.name,
-                                        color = Color.White.copy(alpha = 0.85f),
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        modifier = Modifier.widthIn(max = 110.dp),
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.width(110.dp))
-                            }
-
-                            // Play/Pause Button
-                            val isPlayingNow = playerPlayWhenReady && playerPlaybackState != Player.STATE_ENDED
-                            IconButton(
-                                onClick = {
-                                    infoBarTriggerNonce++
-                                    val player = exoPlayer ?: return@IconButton
-                                    if (isPlayingNow) player.pause() else player.play()
-                                },
-                                modifier = Modifier.size(80.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
+                            // 1) ÜST BAR: Solda Geri + Logo + Kanal Adı + ● CANLI + x / y; Sağda gerçek işlevli kompakt kontroller
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = if (isPlayingNow) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Oynat/Duraklat",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(44.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xCC070B19),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { exitFullscreenToActiveMode() }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Geri",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Geri", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+
+                                    if (currentChannel != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color(0xBF070B19),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                            ) {
+                                                LiveTvChannelLogo(
+                                                    channel = currentChannel,
+                                                    epgInfo = resolvedEpg?.info,
+                                                    modifier = Modifier.size(26.dp),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    monogramFontSize = 9.sp,
+                                                    logoPadding = 2.dp
+                                                )
+                                                Text(
+                                                    text = currentChannel.name,
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.widthIn(max = 180.dp)
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .background(Color(0xFFE11D48), RoundedCornerShape(4.dp))
+                                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "● CANLI",
+                                                        color = Color.White,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                if (indexLabel.isNotEmpty()) {
+                                                    Text(
+                                                        text = indexLabel,
+                                                        color = Color(0xFFCBD5E1),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xBF070B19),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                isFullscreenTouchLocked = true
+                                                infoBarTriggerNonce += 1
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.LockOpen,
+                                                contentDescription = "Kilitle",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "Kilitle",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xBF070B19),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                isFullscreenFillMode = !isFullscreenFillMode
+                                                infoBarTriggerNonce += 1
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFullscreenFillMode) Icons.Default.FitScreen else Icons.Default.AspectRatio,
+                                                contentDescription = if (isFullscreenFillMode) "Doldur" else "16:9",
+                                                tint = if (isFullscreenFillMode) ELECTRIC_BLUE else Color.White,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = if (isFullscreenFillMode) "Doldur" else "16:9",
+                                                color = if (isFullscreenFillMode) ELECTRIC_BLUE else Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xBF070B19),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                                    ) {
+                                        Text(
+                                            text = clockText,
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
                             }
 
-                            // Next Button
-                            if (nextChannel != null) {
+                            // 2) ORTA ALAN: Alt bardan bağımsız ortalanmış Önceki / Oynat-Duraklat / Sonraki
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    IconButton(
-                                        onClick = {
-                                            infoBarTriggerNonce++
-                                            prepareAndPlayChannel(nextChannel, true)
-                                        },
-                                        modifier = Modifier.size(64.dp).clip(CircleShape).background(Color(0x99000000))
-                                    ) {
-                                        Icon(Icons.Default.SkipNext, contentDescription = "Sonraki", tint = Color.White, modifier = Modifier.size(36.dp))
+                                    if (!isPlayingNow) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0xCC070B19),
+                                            border = BorderStroke(1.dp, ELECTRIC_BLUE.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                text = "Yayın Durduruldu",
+                                                color = Color(0xFFE2E8F0),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
                                     }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = nextChannel.name,
-                                        color = Color.White.copy(alpha = 0.85f),
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        modifier = Modifier.widthIn(max = 110.dp),
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (previousChannel != null) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                IconButton(
+                                                    onClick = { switchFullscreenChannel(previousChannel) },
+                                                    modifier = Modifier
+                                                        .size(52.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0x99070B19))
+                                                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.SkipPrevious,
+                                                        contentDescription = "Önceki",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(30.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = previousChannel.name,
+                                                    color = Color.White.copy(alpha = 0.90f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.widthIn(max = 110.dp)
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(modifier = Modifier.width(110.dp))
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                infoBarTriggerNonce += 1
+                                                val player = exoPlayer ?: return@IconButton
+                                                if (isPlayingNow) player.pause() else player.play()
+                                            },
+                                            modifier = Modifier
+                                                .size(66.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.90f))
+                                                .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isPlayingNow) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = "Oynat/Duraklat",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(36.dp)
+                                            )
+                                        }
+
+                                        if (nextChannel != null) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                IconButton(
+                                                    onClick = { switchFullscreenChannel(nextChannel) },
+                                                    modifier = Modifier
+                                                        .size(52.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0x99070B19))
+                                                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.SkipNext,
+                                                        contentDescription = "Sonraki",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(30.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = nextChannel.name,
+                                                    color = Color.White.copy(alpha = 0.90f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.widthIn(max = 110.dp)
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(modifier = Modifier.width(110.dp))
+                                        }
+                                    }
                                 }
-                            } else {
-                                Spacer(modifier = Modifier.width(110.dp))
+                            }
+
+                            // 3) EN ALT TAM GENİŞLİK YATAY BİLGİ BARI (3 satırlı tek yuvarlatılmış koyu panel)
+                            currentChannel?.let { ch ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xDE070B19))
+                                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    // 1. Satır: Solda Kanal Adı • Aktif Program (altında Canlı Yayın • x / y), Sağda Sonraki: HH:mm Program Adı
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val headline = if (activeProg != null) {
+                                                "${ch.name} • ${activeProg.title}"
+                                            } else {
+                                                ch.name
+                                            }
+                                            Text(
+                                                text = headline,
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (indexLabel.isNotEmpty()) {
+                                                    "Canlı Yayın • $indexLabel"
+                                                } else {
+                                                    "Canlı Yayın"
+                                                },
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (nextProg != null) {
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = "Sonraki: ${formatClockTime(nextProg.startTime)} ${nextProg.title}",
+                                                color = Color(0xFFCBD5E1),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 220.dp)
+                                            )
+                                        }
+                                    }
+
+                                    // 2. Satır: Başlangıç saati, tam genişlik ince elektrik mavi EPG ilerleme çubuğu + anlık saat, bitiş saati
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (activeProg != null) {
+                                            Text(
+                                                text = formatClockTime(activeProg.startTime),
+                                                color = ELECTRIC_BLUE,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(Color.White.copy(alpha = 0.22f))
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(activeProg.progressAt(epgNowMs))
+                                                        .fillMaxHeight()
+                                                        .background(ELECTRIC_BLUE)
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = ELECTRIC_BLUE.copy(alpha = 0.20f)
+                                            ) {
+                                                Text(
+                                                    text = clockText,
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = formatClockTime(activeProg.endTime),
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "CANLI",
+                                                color = ELECTRIC_BLUE,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(ELECTRIC_BLUE.copy(alpha = 0.55f))
+                                            )
+                                            Text(
+                                                text = clockText,
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    // 3. Satır: Solda Kanal Listesi (x/y), Sağda gerçek çalışan Favori, Ses/Sessiz, 16:9/Doldur butonları
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        val listButtonLabel = if (currentIdx >= 0 && filteredChannels.isNotEmpty()) {
+                                            "Kanal Listesi (${currentIdx + 1}/${filteredChannels.size})"
+                                        } else {
+                                            "Kanal Listesi (${filteredChannels.size})"
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = Color(0xCC007AFF),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .clickable { isSidePanelOpen = true }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ViewList,
+                                                    contentDescription = "Kanal Listesi",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = listButtonLabel,
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = if (isFav) Color(0x33FACC15) else Color(0x22FFFFFF),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (isFav) Color(0x88FACC15) else Color.White.copy(alpha = 0.14f)
+                                                ),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .clickable {
+                                                        onToggleFavorite(ch.toContentItem())
+                                                        infoBarTriggerNonce += 1
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                                        contentDescription = "Favori",
+                                                        tint = if (isFav) Color(0xFFFACC15) else Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Favori",
+                                                        color = if (isFav) Color(0xFFFACC15) else Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = if (isFullscreenMuted) Color(0x33EF4444) else Color(0x22FFFFFF),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (isFullscreenMuted) Color(0x88EF4444) else Color.White.copy(alpha = 0.14f)
+                                                ),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .clickable {
+                                                        isFullscreenMuted = !isFullscreenMuted
+                                                        infoBarTriggerNonce += 1
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isFullscreenMuted) {
+                                                            Icons.AutoMirrored.Filled.VolumeOff
+                                                        } else {
+                                                            Icons.AutoMirrored.Filled.VolumeUp
+                                                        },
+                                                        contentDescription = if (isFullscreenMuted) "Sessiz" else "Ses",
+                                                        tint = if (isFullscreenMuted) Color(0xFFFCA5A5) else Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (isFullscreenMuted) "Sessiz" else "Ses",
+                                                        color = if (isFullscreenMuted) Color(0xFFFCA5A5) else Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = if (isFullscreenFillMode) Color(0x3338BDF8) else Color(0x22FFFFFF),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (isFullscreenFillMode) ELECTRIC_BLUE.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f)
+                                                ),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .clickable {
+                                                        isFullscreenFillMode = !isFullscreenFillMode
+                                                        infoBarTriggerNonce += 1
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isFullscreenFillMode) Icons.Default.FitScreen else Icons.Default.AspectRatio,
+                                                        contentDescription = if (isFullscreenFillMode) "Doldur" else "16:9",
+                                                        tint = if (isFullscreenFillMode) ELECTRIC_BLUE else Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (isFullscreenFillMode) "Doldur" else "16:9",
+                                                        color = if (isFullscreenFillMode) ELECTRIC_BLUE else Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Top-Right Clock + Logo Badge (ONLY visible with Info Bar or Side Panel; NO empty dark square)
-                AnimatedVisibility(
-                    visible = isInfoBarVisible || isSidePanelOpen,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .then(fullscreenOverlayInsetsModifier)
-                ) {
-                    val topRightChannel = activePreviewChannel
-                    val topRightEpg = topRightChannel?.let { lookupChannelEpg(it, liveTvEpgMap) }
-                    val topRightLogoUrl = remember(topRightChannel?.logoUrl, topRightEpg?.channelIconUrl) {
-                        topRightChannel?.let { resolveChannelLogoUrl(it, topRightEpg) }
-                    }
-                    var topRightLogoLoaded by remember(topRightLogoUrl) { mutableStateOf(false) }
-
-                    Row(
+                // TV-only Top-Right Clock + Logo Badge (uses shared LiveTvChannelLogo)
+                if (isTv) {
+                    AnimatedVisibility(
+                        visible = isInfoBarVisible || isSidePanelOpen,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xBF070B19))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .align(Alignment.TopEnd)
+                            .then(fullscreenOverlayInsetsModifier)
                     ) {
-                        if (topRightChannel != null && topRightLogoUrl != null) {
-                            val req = remember(context, topRightLogoUrl, topRightChannel.referer) {
-                                buildLogoImageRequest(
-                                    context = context,
-                                    url = topRightLogoUrl,
-                                    referer = topRightChannel.referer,
-                                    explicitSizePx = 96
+                        val topRightChannel = activePreviewChannel
+                        val topRightEpg = topRightChannel?.let { lookupChannelEpg(it, liveTvEpgMap) }
+                        val topRightLogoUrl = remember(topRightChannel?.logoUrl, topRightEpg?.channelIconUrl) {
+                            topRightChannel?.let { resolveChannelLogoUrl(it, topRightEpg) }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xBF070B19))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (topRightChannel != null && topRightLogoUrl != null) {
+                                LiveTvChannelLogo(
+                                    channel = topRightChannel,
+                                    epgInfo = topRightEpg,
+                                    modifier = Modifier.size(34.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                    monogramFontSize = 10.sp,
+                                    logoPadding = 3.dp
                                 )
-                            }
-                            Box(
-                                modifier = if (topRightLogoLoaded) {
-                                    Modifier
-                                        .size(if (isTv) 34.dp else 26.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(0xFF283548))
-                                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
-                                        .padding(3.dp)
-                                } else {
-                                    Modifier
-                                        .size(1.dp)
-                                        .alpha(0f)
-                                },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AsyncImage(
-                                    model = req,
-                                    contentDescription = topRightChannel.name,
-                                    contentScale = ContentScale.Fit,
-                                    onSuccess = { topRightLogoLoaded = true },
-                                    onError = { err ->
-                                        topRightLogoLoaded = false
-                                        Log.w(
-                                            LIVE_TV_LOGO_LOG_TAG,
-                                            "Sağ üst logo yüklenemedi [${topRightChannel.name}] url=$topRightLogoUrl neden=${err.result.throwable.localizedMessage ?: err.result.throwable.javaClass.simpleName}"
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxSize()
+                                Spacer(modifier = Modifier.width(10.dp))
+                            } else if (topRightChannel != null) {
+                                Text(
+                                    text = topRightChannel.name,
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 140.dp)
                                 )
-                            }
-                            if (topRightLogoLoaded) {
                                 Spacer(modifier = Modifier.width(10.dp))
                             }
-                        } else if (topRightChannel != null) {
                             Text(
-                                text = topRightChannel.name,
-                                color = Color(0xFFE2E8F0),
-                                fontSize = if (isTv) 13.sp else 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 140.dp)
+                                text = clockText,
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
                         }
-                        Text(
-                            text = clockText,
-                            color = Color.White,
-                            fontSize = if (isTv) 20.sp else 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                 }
 
@@ -2642,121 +3184,118 @@ fun LiveTvTvGuide(
                     }
                 }
 
-                // Bottom-Right 3-second Info Bar (uses shared LiveTvChannelLogo + identical EPG lookup + dynamic hint)
-                AnimatedVisibility(
-                    visible = isInfoBarVisible || isSidePanelOpen,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .then(fullscreenOverlayInsetsModifier)
-                ) {
-                    activePreviewChannel?.let { ch ->
-                        val resolvedEpg = resolveChannelEpg(ch, liveTvEpgMap, epgNowMs)
-                        val activeProg = resolvedEpg.activeProgram
-                        val nextProg = resolvedEpg.nextProgram
-                        Column(
-                            modifier = Modifier
-                                .widthIn(min = 260.dp, max = if (isTv) 420.dp else 320.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xDE070B19))
-                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                                .padding(if (isTv) 15.dp else 10.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                LiveTvChannelLogo(
-                                    channel = ch,
-                                    epgInfo = resolvedEpg.info,
-                                    modifier = Modifier.size(if (isTv) 38.dp else 30.dp),
-                                    shape = RoundedCornerShape(7.dp),
-                                    monogramFontSize = if (isTv) 11.sp else 9.sp,
-                                    logoPadding = 3.dp
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .background(Color(0xFFE11D48), RoundedCornerShape(4.dp))
-                                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                                        ) {
-                                            Text("● CANLI", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                // TV-only Bottom-Right 3-second Info Bar (uses shared LiveTvChannelLogo + identical EPG lookup + dynamic hint)
+                if (isTv) {
+                    AnimatedVisibility(
+                        visible = isInfoBarVisible || isSidePanelOpen,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .then(fullscreenOverlayInsetsModifier)
+                    ) {
+                        activePreviewChannel?.let { ch ->
+                            val resolvedEpg = resolveChannelEpg(ch, liveTvEpgMap, epgNowMs)
+                            val activeProg = resolvedEpg.activeProgram
+                            val nextProg = resolvedEpg.nextProgram
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(min = 260.dp, max = 420.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xDE070B19))
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                    .padding(15.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    LiveTvChannelLogo(
+                                        channel = ch,
+                                        epgInfo = resolvedEpg.info,
+                                        modifier = Modifier.size(38.dp),
+                                        shape = RoundedCornerShape(7.dp),
+                                        monogramFontSize = 11.sp,
+                                        logoPadding = 3.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(Color(0xFFE11D48), RoundedCornerShape(4.dp))
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("● CANLI", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            Spacer(modifier = Modifier.width(7.dp))
+                                            Text(
+                                                text = ch.name,
+                                                color = Color.White,
+                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                        Spacer(modifier = Modifier.width(7.dp))
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = ch.name,
-                                            color = Color.White,
-                                            fontSize = if (isTv) 17.sp else 14.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            text = activeProg?.title ?: "Program bilgisi yok",
+                                            color = Color(0xFFE2E8F0),
+                                            fontSize = 13.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Spacer(modifier = Modifier.height(2.dp))
+                                }
+
+                                if (activeProg != null) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = activeProg.timeRangeLabel(),
+                                            color = ELECTRIC_BLUE,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(3.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(Color.White.copy(alpha = 0.22f))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(activeProg.progressAt(epgNowMs))
+                                                    .fillMaxHeight()
+                                                    .background(ELECTRIC_BLUE)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (nextProg != null) {
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = activeProg?.title ?: "Program bilgisi yok",
-                                        color = Color(0xFFE2E8F0),
-                                        fontSize = if (isTv) 13.sp else 11.sp,
+                                        text = "Sonraki: ${formatClockTime(nextProg.startTime)} ${nextProg.title}",
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
 
-                            if (activeProg != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = activeProg.timeRangeLabel(),
-                                        color = ELECTRIC_BLUE,
-                                        fontSize = if (isTv) 11.sp else 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(3.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(Color.White.copy(alpha = 0.22f))
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(activeProg.progressAt(epgNowMs))
-                                                .fillMaxHeight()
-                                                .background(ELECTRIC_BLUE)
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (nextProg != null) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Sonraki: ${formatClockTime(nextProg.startTime)} ${nextProg.title}",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = if (isTv) 11.sp else 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            if (isTv || isSidePanelOpen) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = when {
-                                        isSidePanelOpen && isTv ->
-                                            "Yukarı/Aşağı: Kanal • Sol/Sağ: Klasör • OK: İzle • Sağ/Geri: Kapat"
-                                        isSidePanelOpen ->
-                                            "Dokun: İzle • Basılı tut: Seçenekler"
-                                        else ->
-                                            "Sol/OK: Kanal Listesi • CH+/- veya Yukarı/Aşağı: Kanal • Geri: Çıkış"
+                                    text = if (isSidePanelOpen) {
+                                        "Yukarı/Aşağı: Kanal • Sol/Sağ: Klasör • OK: İzle • Sağ/Geri: Kapat"
+                                    } else {
+                                        "Sol/OK: Kanal Listesi • CH+/- veya Yukarı/Aşağı: Kanal • Geri: Çıkış"
                                     },
                                     color = Color(0xFF94A3B8),
-                                    fontSize = if (isTv) 10.sp else 9.sp,
-                                    lineHeight = if (isTv) 13.sp else 12.sp,
+                                    fontSize = 10.sp,
+                                    lineHeight = 13.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -3104,7 +3643,6 @@ private fun LiveTvShowcaseCard(
     val pillLogoUrl = remember(channel.logoUrl, epgInfo?.channelIconUrl) {
         resolveChannelLogoUrl(channel, epgInfo)
     }
-    var pillLogoLoaded by remember(pillLogoUrl) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -3302,41 +3840,15 @@ private fun LiveTvShowcaseCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (pillLogoUrl != null) {
-                val pillReq = remember(context, pillLogoUrl, channel.referer) {
-                    buildLogoImageRequest(
-                        context = context,
-                        url = pillLogoUrl,
-                        referer = channel.referer,
-                        explicitSizePx = 48
-                    )
-                }
-                Box(
-                    modifier = if (pillLogoLoaded) {
-                        Modifier
-                            .size(16.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Color(0xFF283548))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(3.dp))
-                            .padding(1.dp)
-                    } else {
-                        Modifier
-                            .size(1.dp)
-                            .alpha(0f)
-                    },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AsyncImage(
-                        model = pillReq,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        onSuccess = { pillLogoLoaded = true },
-                        onError = { pillLogoLoaded = false },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                if (pillLogoLoaded) {
-                    Spacer(modifier = Modifier.width(5.dp))
-                }
+                LiveTvChannelLogo(
+                    channel = channel,
+                    epgInfo = epgInfo,
+                    modifier = Modifier.size(16.dp),
+                    shape = RoundedCornerShape(3.dp),
+                    monogramFontSize = 6.sp,
+                    logoPadding = 1.dp
+                )
+                Spacer(modifier = Modifier.width(5.dp))
             }
             Text(
                 text = channel.name,

@@ -68,7 +68,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -3799,7 +3798,6 @@ private fun HomeLiveTvMiniCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var logoLoaded by remember(channel.logoUrl) { mutableStateOf(false) }
     var epgNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(epgInfo) {
         if (epgInfo == null) return@LaunchedEffect
@@ -3809,7 +3807,6 @@ private fun HomeLiveTvMiniCard(
         }
     }
     val activeProgram = epgInfo?.activeAt(epgNowMs)
-    val accent = Color(channel.accentHex)
 
     Surface(
         modifier = modifier

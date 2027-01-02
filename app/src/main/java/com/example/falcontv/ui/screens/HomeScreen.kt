@@ -609,15 +609,31 @@ fun HomeScreen(
     val homeFeedListState = viewModel.homeFeedListState
     var returnToHomeCategory by remember { mutableStateOf<HomeCategoryType?>(null) }
 
+    val isLiveTvTabActive = !isMyListView && activeBottomTab == BottomNavTab.LIVE_TV
+    val hideTopSearchForLiveTv = isLiveTvFullscreen || (useWideLiveTvLayout && isLiveTvTabActive)
+    val isSearchHistoryAllowedTab = !isMyListView &&
+        !hideTopSearchForLiveTv &&
+        (activeBottomTab == BottomNavTab.HOME || activeBottomTab == BottomNavTab.DISCOVER)
+
     val showSearchHistoryStrip = searchQuery.isBlank() &&
         searchHistory.isNotEmpty() &&
-        !isMyListView &&
-        activeBottomTab != BottomNavTab.SETTINGS &&
+        isSearchHistoryAllowedTab &&
         (isSearchBarFocused || isHistoryBarFocused || (!isTv && searchHistoryPinnedOnTouch))
 
-    LaunchedEffect(activeBottomTab, isMyListView, searchQuery) {
-        if (searchQuery.isNotBlank() || activeBottomTab == BottomNavTab.SETTINGS || isMyListView) {
+    LaunchedEffect(activeBottomTab, isMyListView, searchQuery, useWideLiveTvLayout, isLiveTvFullscreen) {
+        if (searchQuery.isNotBlank() || !isSearchHistoryAllowedTab) {
             searchHistoryPinnedOnTouch = false
+            isHistoryBarFocused = false
+        }
+        if (hideTopSearchForLiveTv) {
+            val hadSearchFocus = isSearchBarFocused || isHistoryBarFocused
+            isSearchBarFocused = false
+            isHistoryBarFocused = false
+            searchHistoryPinnedOnTouch = false
+            isSearchOverlayVisible = false
+            if (hadSearchFocus) {
+                focusManager.clearFocus(force = false)
+            }
         }
     }
 
@@ -860,7 +876,7 @@ fun HomeScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
-            if (useWideLiveTvLayout && activeBottomTab == BottomNavTab.LIVE_TV && !isMyListView) return@Scaffold
+            if (hideTopSearchForLiveTv) return@Scaffold
             val searchPlaceholder = when {
                 isMyListView -> strings.searchInListPlaceholder
                 activeBottomTab == BottomNavTab.DISCOVER -> when (discoverFilterTab) {
@@ -926,7 +942,7 @@ fun HomeScreen(
                             topBarFocusRequester = topBarFocusRequester,
                             onSearchBarFocusChanged = { focused ->
                                 isSearchBarFocused = focused
-                                if (!isTv && focused) {
+                                if (!isTv && focused && isSearchHistoryAllowedTab) {
                                     searchHistoryPinnedOnTouch = true
                                 }
                             },
