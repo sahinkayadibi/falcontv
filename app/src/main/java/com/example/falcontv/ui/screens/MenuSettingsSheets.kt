@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mail
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayCircle
@@ -1746,6 +1747,11 @@ fun AppSettingsSheet(
     onRefreshLiveTv: () -> Unit = {},
     onShowSplashAnimationChange: (Boolean) -> Unit,
     onPlayIntroSoundChange: (Boolean) -> Unit,
+    voiceAssistantSettings: com.example.falcontv.data.model.VoiceAssistantSettings = com.example.falcontv.data.model.VoiceAssistantSettings(),
+    onToggleVoiceAssistantEnabled: (Boolean) -> Unit = {},
+    onToggleVoiceGeminiFallback: (Boolean) -> Unit = {},
+    onToggleVoiceLanBridge: (Boolean) -> Unit = {},
+    onSetVoiceDefaultTarget: (com.example.falcontv.data.voice.VoiceTarget) -> Unit = {},
     savedOmdbApiKey: String = "",
     onSaveOmdbApiKey: (String) -> Boolean = { false },
     onClearOmdbApiKey: () -> Unit = {},
@@ -1762,6 +1768,7 @@ fun AppSettingsSheet(
     val isTvDevice = remember(context) { isTelevisionDevice(context) }
     val scrollState = rememberScrollState()
 
+    var voiceSectionY by remember { mutableIntStateOf(0) }
     var geminiSectionY by remember { mutableIntStateOf(0) }
     var omdbSectionY by remember { mutableIntStateOf(0) }
     var updateSectionY by remember { mutableIntStateOf(0) }
@@ -1770,6 +1777,11 @@ fun AppSettingsSheet(
 
     LaunchedEffect(focusSection, isTvDevice) {
         when (focusSection) {
+            "voice_assistant" -> {
+                delay(90L)
+                val targetY = if (voiceSectionY > 0) (voiceSectionY - 24).coerceAtLeast(0) else 0
+                scrollState.animateScrollTo(targetY)
+            }
             "ai_healing" -> {
                 delay(90L)
                 val targetY = if (geminiSectionY > 0) (geminiSectionY - 24).coerceAtLeast(0) else scrollState.maxValue
@@ -2088,7 +2100,10 @@ fun AppSettingsSheet(
                 }
             }
 
-            // e. AI Kaynak Onarma (Gemini)
+            // d2. Sesli Asistan (3 Katmanlı Yerel Tercihler)
+            val speechAvailableInSheet = remember(context) {
+                com.example.falcontv.data.voice.isSpeechRecognizerAvailable(context)
+            }
             val geminiScope = rememberCoroutineScope()
             val aiSettingsRepo = remember(context.applicationContext) { com.example.falcontv.data.repository.AiSettingsRepository(context.applicationContext) }
             var savedAiKey by remember { mutableStateOf(aiSettingsRepo.getApiKey().orEmpty()) }
@@ -2096,6 +2111,162 @@ fun AppSettingsSheet(
             var geminiSavedMessage by remember { mutableStateOf<String?>(null) }
             val hasSavedAiKey = savedAiKey.isNotBlank()
 
+            SettingSectionCard(
+                icon = Icons.Default.Mic,
+                title = "Sesli Asistan",
+                subtitle = "Cihaz bazlı mikrofon, Gemini yedek ve LAN TV köprüsü tercihleri",
+                highlighted = focusSection == "voice_assistant",
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    voiceSectionY = coords.positionInParent().y.roundToInt()
+                }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sesli Asistan (Mikrofon Butonu)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (speechAvailableInSheet) {
+                                    "Ses tanıma servisi (ACTION_RECOGNIZE_SPEECH) bu cihazda kullanılabilir"
+                                } else {
+                                    "Bu cihazda ses tanıma servisi bulunamadı (mikrofon otomatik gizlenir)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (speechAvailableInSheet) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = voiceAssistantSettings.voiceAssistantEnabled,
+                            onCheckedChange = onToggleVoiceAssistantEnabled,
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.06f)
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Gemini Akıllı Yedek (Opsiyonel)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (hasSavedAiKey) {
+                                    "API anahtarı kayıtlı (${com.example.falcontv.data.repository.AiSettingsRepository.maskApiKey(savedAiKey)})"
+                                } else {
+                                    "Gemini API anahtarı eksik — aşağıdan ekleyin"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasSavedAiKey) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = voiceAssistantSettings.voiceGeminiFallbackEnabled,
+                            onCheckedChange = onToggleVoiceGeminiFallback,
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.06f)
+                        )
+                    }
+
+                    if (!hasSavedAiKey) {
+                        OutlinedButton(
+                            onClick = {
+                                geminiSavedMessage = null
+                                showGeminiKeyDialog = true
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VpnKey,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Gemini API Anahtarı Ekle", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "LAN TV Köprüsü (\"TV'de Aç\")",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isTvDevice) {
+                                    "Telefondan Gelen Komutları Kabul Et"
+                                } else {
+                                    "Aynı Wi-Fi'deki FalconTV TV cihazına sesli komut gönder"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = voiceAssistantSettings.voiceLanBridgeEnabled,
+                            onCheckedChange = onToggleVoiceLanBridge,
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(16.dp), scaleFactor = 1.06f)
+                        )
+                    }
+
+                    if (!isTvDevice && voiceAssistantSettings.voiceLanBridgeEnabled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val localSelected = voiceAssistantSettings.voiceDefaultTarget == com.example.falcontv.data.voice.VoiceTarget.LOCAL
+                            val tvSelected = voiceAssistantSettings.voiceDefaultTarget == com.example.falcontv.data.voice.VoiceTarget.LAN_TV
+                            FilterChip(
+                                selected = localSelected,
+                                onClick = { onSetVoiceDefaultTarget(com.example.falcontv.data.voice.VoiceTarget.LOCAL) },
+                                label = { Text("Bu Cihaz") },
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                            )
+                            FilterChip(
+                                selected = tvSelected,
+                                onClick = { onSetVoiceDefaultTarget(com.example.falcontv.data.voice.VoiceTarget.LAN_TV) },
+                                label = { Text("TV'de Aç") },
+                                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                            )
+                        }
+                    }
+                }
+            }
+
+            // e. AI Kaynak Onarma (Gemini)
             SettingSectionCard(
                 icon = Icons.Default.SmartToy,
                 title = "AI Kaynak Onarma (Gemini)",

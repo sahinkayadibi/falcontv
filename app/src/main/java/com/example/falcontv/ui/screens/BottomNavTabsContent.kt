@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -143,6 +144,7 @@ import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.parser.ChannelEpgInfo
 import com.example.falcontv.data.parser.EpgSource
 import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.data.voice.VoicePlayerControlEvent
 import com.example.falcontv.ui.viewmodel.CatalogUiState
 import com.example.falcontv.ui.viewmodel.FilterSortState
 import com.example.falcontv.ui.viewmodel.OriginFilter
@@ -885,7 +887,10 @@ fun LiveTvTabContent(
     onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
     onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null,
     onMoveUpToTopBar: (() -> Boolean)? = null,
-    onMoveDownToBottomBar: (() -> Boolean)? = null
+    onMoveDownToBottomBar: (() -> Boolean)? = null,
+    showVoiceButton: Boolean = false,
+    onOpenVoiceAssistant: () -> Unit = {},
+    voicePlayerControlEvent: VoicePlayerControlEvent? = null
 ) {
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
@@ -925,7 +930,10 @@ fun LiveTvTabContent(
             contentEntryFocusRequester = contentEntryFocusRequester,
             onItemFocused = onItemFocused,
             onRegisterRestoreFocus = onRegisterRestoreFocus,
-            onRegisterRestoreFocusTop = onRegisterRestoreFocusTop
+            onRegisterRestoreFocusTop = onRegisterRestoreFocusTop,
+            showVoiceButton = showVoiceButton,
+            onOpenVoiceAssistant = onOpenVoiceAssistant,
+            voicePlayerControlEvent = voicePlayerControlEvent
         )
         return
     }
@@ -1213,6 +1221,28 @@ fun LiveTvTabContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showVoiceButton) {
+                item(key = "live_tv_voice_assistant_btn") {
+                    FilledTonalButton(
+                        onClick = onOpenVoiceAssistant,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(14.dp))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Sesli Asistan",
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Sesli",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
             item(key = "m3u_manager_btn") {
                 FilledTonalButton(
                     onClick = onOpenM3uManager,

@@ -38,6 +38,8 @@ class AccountSyncManager(
     private val repository: MediaRepository,
     private val scope: CoroutineScope,
     private val onDataMerged: () -> Unit,
+    private val isVoiceLanReceiverEnabled: () -> Boolean = { false },
+    private val onIncomingVoiceRemoteCommand: (command: com.example.falcontv.data.voice.VoiceRemoteCommand, senderName: String) -> String? = { _, _ -> null },
     private val gson: Gson = Gson(),
     private val cloudClient: CloudSyncClient = CloudSyncClient()
 ) {
@@ -83,6 +85,10 @@ class AccountSyncManager(
         activeChannelIdsProvider = { activeKeysByChannel.keys.toSet() },
         onIncomingEnvelope = { envelope, remoteHost ->
             handleIncomingLanEnvelope(envelope, remoteHost)
+        },
+        voiceRemoteEnabledProvider = isVoiceLanReceiverEnabled,
+        onIncomingRemoteCommand = { envelope, _ ->
+            handleIncomingVoiceRemoteCommand(envelope)
         },
         gson = gson
     )
@@ -1376,6 +1382,146 @@ class AccountSyncManager(
         } finally {
             runCatching { if (lock?.isHeld == true) lock.release() }
         }
+    }
+
+    private fun handleIncomingVoiceRemoteCommand(
+        rawEnvelope: SyncEncryptedEnvelope
+    ): LanSyncTransport.RemoteCommandHttpResult {
+        if (!isVoiceLanReceiverEnabled()) {
+            return LanSyncTransport.RemoteCommandHttpResult(
+                httpCode = 403,
+                ok = false,
+                message = "TV'de LAN TV Köprüsü kapalı. Ayarlar > Sesli Asistan bölümünden açın."
+            )
+        }
+        val envelope = sanitizeEnvelope(rawEnvelope)
+        if (envelope.senderDeviceId == localDeviceId) {
+            return LanSyncTransport.RemoteCommandHttpResult(400, false, "Kendi komutu yoksayıldı.")
+        }
+        val entry = activeKeysByChannel[envelope.channelId]
+            ?: return LanSyncTransport.RemoteCommandHttpResult(
+                httpCode = 401,
+                ok = false,
+                message = "Eşleştirme/hesap anahtarı doğrulaması başarısız."
+            )
+
+        val plainJson = runCatching {
+            SyncCrypto.decrypt(envelope.ivBase64, envelope.cipherTextBase64, entry.secretKey)
+        }.getOrNull() ?: return LanSyncTransport.RemoteCommandHttpResult(
+            httpCode = 401,
+            ok = false,
+            message = "Komut şifresi çözülemedi."
+        )
+
+        val command = runCatching {
+            gson.fromJson(plainJson, com.example.falcontv.data.voice.VoiceRemoteCommand::class.java)
+        }.getOrNull()
+        if (command == null || command.action.isBlank()) {
+            return LanSyncTransport.RemoteCommandHttpResult(400, false, "Geçersiz komut paketi.")
+        }
+
+        val nowMs = System.currentTimeMillis()
+        if (command.timestampMs > 0L && kotlin.math.abs(nowMs - command.timestampMs) > 5 * 60_000L) {
+            return LanSyncTransport.RemoteCommandHttpResult(401, false, "Komut zaman damgası geçersiz.")
+        }
+
+        val senderName = envelope.senderDeviceName.ifBlank { "Telefon" }
+        val ack = onIncomingVoiceRemoteCommand(command, senderName)
+        return LanSyncTransport.RemoteCommandHttpResult(
+            httpCode = 200,
+            ok = true,
+            message = ack?.takeIf { it.isNotBlank() } ?: "Komut TV'de yürütülüyor."
+        )
+    }
+
+    fun getActiveVoiceAuthChannel(): Pair<String, ByteArray>? {
+        val account = repository.getUserAccount()
+        if (!account.isSignedIn || account.syncChannelId.isBlank()) return null
+        val key = SyncCrypto.decodeKeyBase64(account.syncSecretKeyBase64) ?: return null
+        return account.syncChannelId to key
+    }
+
+    suspend fun discoverVoiceLanPeers(
+        allowSubnetScan: Boolean = true
+    ): List<LanSyncTransport.VoicePeerHealth> = withContext(Dispatchers.IO) {
+        val authChannelId = getActiveVoiceAuthChannel()?.first.orEmpty()
+        val candidateHostPorts = LinkedHashMap<String, Pair<String, Int>>()
+
+        // 1. Önceden eşleştirilmiş cihazların bilinen LAN adresleri
+        repository.getPairedDevices()
+            .filter { !it.isCurrentDevice && it.lastHost.isNotBlank() }
+            .forEach { dev ->
+                val port = if (dev.lastPort > 0) dev.lastPort else LanSyncTransport.DEFAULT_TCP_PORT
+                candidateHostPorts["${dev.lastHost}:$port"] = dev.lastHost to port
+            }
+
+        // 2. Canlı UDP broadcast keşfi (yalnızca aktif eşleştirilmiş kanal varsa)
+        if (authChannelId.isNotBlank()) {
+            val udpPeers = withMulticastLock {
+                lanTransport.discoverPeers(authChannelId, timeoutMs = 1_100L)
+            }
+            udpPeers.forEach { peer ->
+                candidateHostPorts["${peer.host}:${peer.port}"] = peer.host to peer.port
+            }
+        }
+
+        val probed = mutableListOf<LanSyncTransport.VoicePeerHealth>()
+        for ((_, hp) in candidateHostPorts) {
+            lanTransport.probeVoicePeerHealth(
+                host = hp.first,
+                port = hp.second,
+                channelId = authChannelId,
+                connectTimeoutMs = 450
+            )?.let { probed.add(it) }
+        }
+
+        // 3. UDP/kayıtlı adreslerde eşleşen TV bulunamadıysa hızlı TCP /24 alt ağ taraması
+        val hasMatchingTv = probed.any {
+            it.matchesChannel &&
+                (it.deviceType.contains("TV", ignoreCase = true) || it.deviceType.contains("Fire", ignoreCase = true))
+        }
+        if (!hasMatchingTv && allowSubnetScan && authChannelId.isNotBlank()) {
+            val scanned = lanTransport.scanSubnetForPeers(authChannelId)
+            for (dev in scanned) {
+                if (probed.none { it.deviceId == dev.deviceId }) {
+                    lanTransport.probeVoicePeerHealth(
+                        host = dev.host,
+                        port = dev.port,
+                        channelId = authChannelId,
+                        connectTimeoutMs = 450
+                    )?.let { probed.add(it) }
+                }
+            }
+        }
+
+        probed.distinctBy { it.deviceId }
+    }
+
+    suspend fun sendEncryptedVoiceRemoteCommand(
+        host: String,
+        port: Int,
+        command: com.example.falcontv.data.voice.VoiceRemoteCommand
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val (channelId, keyBytes) = getActiveVoiceAuthChannel()
+            ?: return@withContext Result.failure(
+                IllegalStateException(
+                    "TV'ye komut göndermek için cihazların Hesap & Senkronizasyon üzerinden eşleştirilmiş olması gerekir."
+                )
+            )
+        val plain = gson.toJson(command)
+        val (iv, cipher) = SyncCrypto.encrypt(plain, keyBytes)
+        val envelope = SyncEncryptedEnvelope(
+            version = 1,
+            channelId = channelId,
+            senderDeviceId = localDeviceId,
+            senderDeviceName = localDeviceName,
+            senderDeviceType = localDeviceType,
+            senderPort = lanTransport.listeningTcpPort,
+            updatedAt = System.currentTimeMillis(),
+            ivBase64 = iv,
+            cipherTextBase64 = cipher
+        )
+        lanTransport.sendRemoteCommand(host, port, envelope)
     }
 
     companion object {

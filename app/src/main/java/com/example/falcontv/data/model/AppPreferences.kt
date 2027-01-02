@@ -585,6 +585,61 @@ data class AppSettings(
     }
 }
 
+/**
+ * Cihaz bazlı yerel Sesli Asistan tercihleri.
+ * SyncSnapshot / SyncMerger içine DAHİL EDİLMEZ (Telefon ve TV tercihleri bağımsızdır).
+ */
+data class VoiceAssistantSettings(
+    val voiceAssistantEnabled: Boolean = true,
+    val voiceGeminiFallbackEnabled: Boolean = false,
+    val voiceLanBridgeEnabled: Boolean = false,
+    val voiceDefaultTarget: com.example.falcontv.data.voice.VoiceTarget = com.example.falcontv.data.voice.VoiceTarget.LOCAL
+) {
+    fun normalized(): VoiceAssistantSettings {
+        val defaults = VoiceAssistantSettings()
+        @Suppress("USELESS_ELVIS")
+        return copy(
+            voiceDefaultTarget = voiceDefaultTarget ?: defaults.voiceDefaultTarget
+        )
+    }
+
+    companion object {
+        fun fromJsonLenient(json: String?): VoiceAssistantSettings? {
+            if (json.isNullOrBlank()) return null
+            val obj = try {
+                com.google.gson.JsonParser.parseString(json).takeIf { it.isJsonObject }?.asJsonObject
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            val d = VoiceAssistantSettings()
+
+            fun bool(name: String, def: Boolean): Boolean = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asBoolean ?: def
+            } catch (_: Exception) {
+                def
+            }
+
+            fun str(name: String): String? = try {
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asString
+            } catch (_: Exception) {
+                null
+            }
+
+            val targetRaw = str("voiceDefaultTarget")?.trim()
+            val resolvedTarget = com.example.falcontv.data.voice.VoiceTarget.values()
+                .firstOrNull { it.name.equals(targetRaw, ignoreCase = true) }
+                ?: d.voiceDefaultTarget
+
+            return VoiceAssistantSettings(
+                voiceAssistantEnabled = bool("voiceAssistantEnabled", d.voiceAssistantEnabled),
+                voiceGeminiFallbackEnabled = bool("voiceGeminiFallbackEnabled", d.voiceGeminiFallbackEnabled),
+                voiceLanBridgeEnabled = bool("voiceLanBridgeEnabled", d.voiceLanBridgeEnabled),
+                voiceDefaultTarget = resolvedTarget
+            ).normalized()
+        }
+    }
+}
+
 object AccountHelper {
     private val EMAIL_REGEX = Regex("""^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")
     private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

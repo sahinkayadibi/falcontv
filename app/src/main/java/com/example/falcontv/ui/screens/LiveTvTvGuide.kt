@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -103,6 +104,8 @@ import com.example.falcontv.data.parser.EpgProgram
 import com.example.falcontv.data.parser.LiveTvEpgManager
 import com.example.falcontv.data.parser.M3uPlaylistParser
 import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.data.voice.VoicePlayerAction
+import com.example.falcontv.data.voice.VoicePlayerControlEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -525,7 +528,10 @@ fun LiveTvTvGuide(
     contentEntryFocusRequester: FocusRequester,
     onItemFocused: (FocusRequester) -> Unit = {},
     onRegisterRestoreFocus: (((() -> Boolean) -> Unit))? = null,
-    onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null
+    onRegisterRestoreFocusTop: (((() -> Boolean) -> Unit))? = null,
+    showVoiceButton: Boolean = false,
+    onOpenVoiceAssistant: () -> Unit = {},
+    voicePlayerControlEvent: VoicePlayerControlEvent? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -969,6 +975,32 @@ fun LiveTvTvGuide(
         }
     }
 
+    var lastAppliedVoiceControlNonce by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(voicePlayerControlEvent, exoPlayer, isLiveTvFullscreen) {
+        val evt = voicePlayerControlEvent ?: return@LaunchedEffect
+        if (!isLiveTvFullscreen) return@LaunchedEffect
+        val player = exoPlayer ?: return@LaunchedEffect
+        if (evt.nonce <= lastAppliedVoiceControlNonce) return@LaunchedEffect
+        lastAppliedVoiceControlNonce = evt.nonce
+        when (evt.action) {
+            VoicePlayerAction.MUTE -> {
+                isFullscreenMuted = true
+                player.volume = 0f
+            }
+            VoicePlayerAction.UNMUTE -> {
+                isFullscreenMuted = false
+                player.volume = 1f
+            }
+            VoicePlayerAction.PAUSE -> {
+                player.playWhenReady = false
+            }
+            VoicePlayerAction.RESUME -> {
+                player.playWhenReady = true
+            }
+            else -> Unit
+        }
+    }
+
     LaunchedEffect(isFullscreenFillMode, fullscreenPlayerView) {
         applyLiveTvResizeMode(fullscreenPlayerView, isFullscreenFillMode)
     }
@@ -1309,7 +1341,9 @@ fun LiveTvTvGuide(
                                 liveTvViewMode = liveTvViewMode,
                                 onToggleViewMode = {
                                     onLiveTvViewModeChange(LiveTvViewMode.GUIDE_3COL)
-                                }
+                                },
+                                showVoiceButton = showVoiceButton,
+                                onOpenVoiceAssistant = onOpenVoiceAssistant
                             )
                         }
                     }
@@ -1959,7 +1993,9 @@ fun LiveTvTvGuide(
                                 onToggleViewMode = {
                                     onLiveTvViewModeChange(LiveTvViewMode.SHOWCASE_GRID)
                                 },
-                                compact = true
+                                compact = true,
+                                showVoiceButton = showVoiceButton,
+                                onOpenVoiceAssistant = onOpenVoiceAssistant
                             )
                         }
                         Spacer(modifier = Modifier.height(if (isTv) 10.dp else 6.dp))
@@ -3817,7 +3853,9 @@ private fun LiveTvTopRightActions(
     clockText: String,
     liveTvViewMode: LiveTvViewMode,
     onToggleViewMode: () -> Unit,
-    compact: Boolean = false
+    compact: Boolean = false,
+    showVoiceButton: Boolean = false,
+    onOpenVoiceAssistant: () -> Unit = {}
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -3845,6 +3883,27 @@ private fun LiveTvTopRightActions(
             maxLines = 1,
             softWrap = false
         )
+        if (showVoiceButton) {
+            IconButton(
+                onClick = onOpenVoiceAssistant,
+                modifier = Modifier
+                    .size(if (compact || !isTv) 32.dp else 36.dp)
+                    .tvFocusHighlight(
+                        shape = CircleShape,
+                        borderColor = ELECTRIC_BLUE,
+                        borderWidth = 2.dp,
+                        scaleOnFocus = 1.08f,
+                        isTv = isTv
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = "Sesli Asistan",
+                    tint = Color(0xFF38BDF8),
+                    modifier = Modifier.size(if (compact || !isTv) 18.dp else 20.dp)
+                )
+            }
+        }
         IconButton(
             onClick = onToggleViewMode,
             modifier = Modifier

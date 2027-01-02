@@ -82,6 +82,7 @@ import com.example.falcontv.ui.screens.SelectiveRestoreLiveTvSheet
 import com.example.falcontv.ui.screens.ProfilePersonalizationDialog
 import com.example.falcontv.ui.screens.ProviderManagerSheet
 import com.example.falcontv.ui.screens.SourceDialog
+import com.example.falcontv.ui.screens.VoiceAssistantSheet
 import com.example.falcontv.ui.screens.hideSoftKeyboardForcefully
 import com.example.falcontv.ui.screens.isTelevisionDevice
 import com.example.falcontv.ui.screens.safeRequestFocus
@@ -196,6 +197,10 @@ fun FalconTvApp(
     val localSyncAddress by viewModel.localSyncAddress.collectAsState()
     val playbackSettings by viewModel.playbackSettings.collectAsState()
     val appSettings by viewModel.appSettings.collectAsState()
+    val voiceAssistantSettings by viewModel.voiceAssistantSettings.collectAsState()
+    val voiceUiState by viewModel.voiceUiState.collectAsState()
+    val voiceListenNonce by viewModel.voiceListenNonce.collectAsState()
+    val voicePlayerControlEvent by viewModel.voicePlayerControlEvent.collectAsState()
     val omdbApiKey by viewModel.omdbApiKey.collectAsState()
     val accountDialogMode by viewModel.accountDialogMode.collectAsState()
     val playbackSettingsSection by viewModel.playbackSettingsSection.collectAsState()
@@ -389,6 +394,7 @@ fun FalconTvApp(
             showSelectiveRestoreLiveTvSheet ||
             playbackSettingsSection != null ||
             appSettingsSection != null ||
+            voiceUiState.isVisible ||
             isUpdateDialogVisible ||
             isExtracting
 
@@ -579,6 +585,7 @@ fun FalconTvApp(
                             viewModel.onPlaybackProgress(posMs, durMs)
                         },
                         remoteCastSeekRequest = remoteCastSeekRequest,
+                        voicePlayerControlEvent = voicePlayerControlEvent,
                         onBuildCastPayload = { streamUrl, posMs, durMs ->
                             viewModel.buildCastPayloadForCurrentPlayback(streamUrl, posMs, durMs)
                         },
@@ -1063,6 +1070,19 @@ fun FalconTvApp(
                 onResetUpdateFeedUrl = { viewModel.resetUpdateFeedUrl() },
                 onCheckForUpdates = { viewModel.checkForAppUpdates(manual = true) },
                 onOpenUpdateDialog = { viewModel.openUpdateDialog() },
+                voiceAssistantSettings = voiceAssistantSettings,
+                onToggleVoiceAssistantEnabled = { enabled ->
+                    viewModel.updateVoiceAssistantSettings { it.copy(voiceAssistantEnabled = enabled) }
+                },
+                onToggleVoiceGeminiFallback = { enabled ->
+                    viewModel.updateVoiceAssistantSettings { it.copy(voiceGeminiFallbackEnabled = enabled) }
+                },
+                onToggleVoiceLanBridge = { enabled ->
+                    viewModel.updateVoiceAssistantSettings { it.copy(voiceLanBridgeEnabled = enabled) }
+                },
+                onSetVoiceDefaultTarget = { target ->
+                    viewModel.updateVoiceAssistantSettings { it.copy(voiceDefaultTarget = target) }
+                },
                 onDismiss = { viewModel.showAppSettingsDialog(null) }
             )
         }
@@ -1118,6 +1138,24 @@ fun FalconTvApp(
                         Text("Kapat")
                     }
                 }
+            )
+        }
+
+        if (voiceUiState.isVisible) {
+            VoiceAssistantSheet(
+                uiState = voiceUiState,
+                voiceSettings = voiceAssistantSettings,
+                isTv = isTvDevice,
+                launchRequestNonce = voiceListenNonce,
+                onSelectTarget = { target -> viewModel.setVoiceTarget(target) },
+                onSpeechListeningStarted = { viewModel.onVoiceSpeechListeningStarted() },
+                onTranscriptReceived = { transcript ->
+                    viewModel.handleVoiceTranscript(transcript = transcript, target = voiceUiState.selectedTarget)
+                },
+                onSpeechCancelledOrError = { msg -> viewModel.onVoiceSpeechCancelledOrError(msg) },
+                onCardSelected = { card -> viewModel.handleVoiceCardSelected(card) },
+                onRetrySpeak = { viewModel.retryVoiceListening() },
+                onDismiss = { viewModel.closeVoiceAssistant() }
             )
         }
 

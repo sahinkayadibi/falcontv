@@ -43,7 +43,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
@@ -161,9 +163,12 @@ import com.example.falcontv.data.model.UserAccount
 import com.example.falcontv.data.model.UserProfile
 import com.example.falcontv.data.model.UserProfilesState
 import com.example.falcontv.data.model.VideoQualityPreference
+import com.example.falcontv.data.model.VoiceAssistantSettings
 import com.example.falcontv.data.repository.AiSettingsRepository
 import com.example.falcontv.data.scraper.ProviderContentMatcher
 import com.example.falcontv.data.update.AppUpdateState
+import com.example.falcontv.data.voice.VoiceTarget
+import com.example.falcontv.data.voice.isSpeechRecognizerAvailable
 import com.example.falcontv.ui.theme.LocalFalconStrings
 import com.example.falcontv.ui.theme.GlassCard
 import com.example.falcontv.ui.theme.GlassSwitch
@@ -248,6 +253,11 @@ fun SettingsTabContent(
     onSetAppOrientationMode: (AppOrientationMode) -> Unit,
     onSetLiveTvViewMode: (com.example.falcontv.data.model.LiveTvViewMode) -> Unit,
     onToggleHomeCategoryVisibility: (String, Boolean) -> Unit,
+    voiceAssistantSettings: VoiceAssistantSettings = VoiceAssistantSettings(),
+    onToggleVoiceAssistantEnabled: (Boolean) -> Unit = {},
+    onToggleVoiceGeminiFallback: (Boolean) -> Unit = {},
+    onToggleVoiceLanBridge: (Boolean) -> Unit = {},
+    onSetVoiceDefaultTarget: (VoiceTarget) -> Unit = {},
     isAnyModalOpen: Boolean = false,
     contentEntryFocusRequester: FocusRequester = remember { FocusRequester() },
     onItemFocused: (FocusRequester) -> Unit = {},
@@ -268,6 +278,9 @@ fun SettingsTabContent(
     val savedGeminiApiKey = remember(context, isAnyModalOpen) {
         runCatching { AiSettingsRepository(context).getApiKey().orEmpty() }.getOrDefault("")
     }
+    val speechRecognizerAvailable = remember(context) {
+        isSpeechRecognizerAvailable(context)
+    }
 
     val categories = remember(
         strings,
@@ -275,6 +288,9 @@ fun SettingsTabContent(
         pairedDevices,
         playbackSettings,
         appSettings,
+        voiceAssistantSettings,
+        speechRecognizerAvailable,
+        isTv,
         appUpdateState,
         activeProvider,
         userM3uPlaylistsCount,
@@ -775,6 +791,93 @@ fun SettingsTabContent(
             )
         )
 
+        val voiceAssistantRows = buildList {
+            add(
+                SettingsRowModel(
+                    id = "voice_assistant_enabled",
+                    icon = Icons.Default.Mic,
+                    title = "Sesli Asistan (Mikrofon Butonu)",
+                    subtitle = if (speechRecognizerAvailable) {
+                        "Bu cihazda ses tanıma servisi kullanılabilir • Yerel komut motoru aktif"
+                    } else {
+                        "Bu cihazda ACTION_RECOGNIZE_SPEECH servisi bulunamadı (mikrofon butonu gizlenir)"
+                    },
+                    badgeText = if (speechRecognizerAvailable) "Hazır" else "Desteklenmiyor",
+                    isBooleanToggle = true,
+                    booleanValue = voiceAssistantSettings.voiceAssistantEnabled,
+                    onBooleanToggle = onToggleVoiceAssistantEnabled,
+                    onClick = { onToggleVoiceAssistantEnabled(!voiceAssistantSettings.voiceAssistantEnabled) }
+                )
+            )
+            add(
+                SettingsRowModel(
+                    id = "voice_gemini_fallback",
+                    icon = Icons.Default.SmartToy,
+                    title = "Gemini Akıllı Yedek (Opsiyonel)",
+                    subtitle = if (savedGeminiApiKey.isNotBlank()) {
+                        "API Anahtarı Kayıtlı (${AiSettingsRepository.maskApiKey(savedGeminiApiKey)}) • Yerel motor eşleşmezse devreye girer"
+                    } else {
+                        "Gemini API anahtarı eksik • Kullanmak için aşağıdaki anahtar kısayolundan ekleyin"
+                    },
+                    badgeText = if (savedGeminiApiKey.isNotBlank()) "Anahtar Hazır" else "Anahtar Eksik",
+                    isBooleanToggle = true,
+                    booleanValue = voiceAssistantSettings.voiceGeminiFallbackEnabled,
+                    onBooleanToggle = onToggleVoiceGeminiFallback,
+                    onClick = { onToggleVoiceGeminiFallback(!voiceAssistantSettings.voiceGeminiFallbackEnabled) }
+                )
+            )
+            if (savedGeminiApiKey.isBlank() || voiceAssistantSettings.voiceGeminiFallbackEnabled) {
+                add(
+                    SettingsRowModel(
+                        id = "voice_gemini_api_key_shortcut",
+                        icon = Icons.Default.VpnKey,
+                        title = "Gemini API Anahtarı",
+                        subtitle = if (savedGeminiApiKey.isNotBlank()) {
+                            "Kayıtlı: ${AiSettingsRepository.maskApiKey(savedGeminiApiKey)} • Düzenlemek için tıklayın"
+                        } else {
+                            "Gemini Akıllı Yedek için API anahtarı gerekli • AI Kaynak Onarma ayarını aç"
+                        },
+                        badgeText = if (savedGeminiApiKey.isNotBlank()) "Düzenle" else "Anahtar Ekle",
+                        onClick = { onOpenAppSettings("ai_healing") }
+                    )
+                )
+            }
+            add(
+                SettingsRowModel(
+                    id = "voice_lan_bridge",
+                    icon = Icons.Default.Tv,
+                    title = "LAN TV Köprüsü (\"TV'de Aç\")",
+                    subtitle = if (isTv) {
+                        "Telefondan Gelen Komutları Kabul Et • Aynı Wi-Fi'deki eşleştirilmiş telefondan kanal/içerik açılır"
+                    } else {
+                        "Mobilde sesli komutları aynı Wi-Fi'deki FalconTV TV cihazına gönder"
+                    },
+                    isBooleanToggle = true,
+                    booleanValue = voiceAssistantSettings.voiceLanBridgeEnabled,
+                    onBooleanToggle = onToggleVoiceLanBridge,
+                    onClick = { onToggleVoiceLanBridge(!voiceAssistantSettings.voiceLanBridgeEnabled) }
+                )
+            )
+            if (!isTv && voiceAssistantSettings.voiceLanBridgeEnabled) {
+                add(
+                    SettingsRowModel(
+                        id = "voice_default_target",
+                        icon = Icons.Default.Cast,
+                        title = "Varsayılan Komut Hedefi",
+                        subtitle = "Mikrofona dokunduğunuzda varsayılan olarak seçili hedef",
+                        badgeText = if (voiceAssistantSettings.voiceDefaultTarget == VoiceTarget.LAN_TV) "TV'de Aç" else "Bu Cihaz",
+                        isInlineChoice = true,
+                        inlineChoices = listOf("Bu Cihaz", "TV'de Aç"),
+                        inlineSelectedIndex = if (voiceAssistantSettings.voiceDefaultTarget == VoiceTarget.LAN_TV) 1 else 0,
+                        onInlineChoiceSelected = { idx ->
+                            onSetVoiceDefaultTarget(if (idx == 1) VoiceTarget.LAN_TV else VoiceTarget.LOCAL)
+                        },
+                        onClick = { onOpenAppSettings("voice_assistant") }
+                    )
+                )
+            }
+        }
+
         val appearanceRows = systemRows
         val advancedRows = advancedSystemRows + sourceRows
 
@@ -809,6 +912,19 @@ fun SettingsTabContent(
                 icon = Icons.Default.Palette,
                 title = "Görünüm & Arayüz",
                 rows = appearanceRows
+            ),
+            SettingsCategoryModel(
+                id = "cat_voice_assistant",
+                icon = Icons.Default.Mic,
+                title = "Sesli Asistan",
+                badgeText = when {
+                    !voiceAssistantSettings.voiceAssistantEnabled -> "Kapalı"
+                    voiceAssistantSettings.voiceLanBridgeEnabled && voiceAssistantSettings.voiceGeminiFallbackEnabled -> "3 Katman"
+                    voiceAssistantSettings.voiceGeminiFallbackEnabled -> "Yerel + AI"
+                    voiceAssistantSettings.voiceLanBridgeEnabled -> if (isTv) "TV Alıcı" else "LAN TV"
+                    else -> "Yerel"
+                },
+                rows = voiceAssistantRows
             ),
             SettingsCategoryModel(
                 id = "cat_mylist",

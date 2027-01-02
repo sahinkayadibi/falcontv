@@ -249,6 +249,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _appSettings = MutableStateFlow(AppSettings())
     val appSettings: StateFlow<AppSettings> = _appSettings.asStateFlow()
 
+    private val _voiceAssistantSettings = MutableStateFlow(com.example.falcontv.data.model.VoiceAssistantSettings())
+    val voiceAssistantSettings: StateFlow<com.example.falcontv.data.model.VoiceAssistantSettings> =
+        _voiceAssistantSettings.asStateFlow()
+
+    private val _voiceUiState = MutableStateFlow(com.example.falcontv.data.voice.VoiceUiState())
+    val voiceUiState: StateFlow<com.example.falcontv.data.voice.VoiceUiState> = _voiceUiState.asStateFlow()
+
+    private val _voiceListenNonce = MutableStateFlow(0)
+    val voiceListenNonce: StateFlow<Int> = _voiceListenNonce.asStateFlow()
+
+    private val _voicePlayerControlEvent = MutableStateFlow<com.example.falcontv.data.voice.VoicePlayerControlEvent?>(null)
+    val voicePlayerControlEvent: StateFlow<com.example.falcontv.data.voice.VoicePlayerControlEvent?> =
+        _voicePlayerControlEvent.asStateFlow()
+
+    private val aiSettingsRepository by lazy {
+        com.example.falcontv.data.repository.AiSettingsRepository(getApplication())
+    }
+    private val voiceGeminiFallbackService = com.example.falcontv.data.voice.VoiceGeminiFallbackService()
+    private var activeVoiceJob: Job? = null
+
     private val _omdbApiKey = MutableStateFlow("")
     val omdbApiKey: StateFlow<String> = _omdbApiKey.asStateFlow()
 
@@ -259,8 +279,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appContext = application.applicationContext,
         repository = repository,
         scope = viewModelScope,
-        onDataMerged = { reloadSyncedUserData() }
+        onDataMerged = { reloadSyncedUserData() },
+        isVoiceLanReceiverEnabled = { _voiceAssistantSettings.value.voiceLanBridgeEnabled },
+        onIncomingVoiceRemoteCommand = { command, senderName ->
+            enqueueIncomingVoiceRemoteCommand(command, senderName)
+        }
     )
+    private val voiceLanBridge = com.example.falcontv.data.voice.VoiceLanBridge(syncManager)
     val syncStatus: StateFlow<SyncStatusState> = syncManager.syncStatus
     val localPairingCode: StateFlow<String> = syncManager.localPairingCode
     val localSyncAddress: StateFlow<String> = syncManager.localAddressLabel
@@ -681,6 +706,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshPairedDevices()
         refreshPlaybackSettings()
         refreshAppSettings()
+        refreshVoiceAssistantSettings()
         refreshSearchHistory()
         refreshPlatformOrder()
         refreshWatchProgress()
@@ -9662,8 +9688,598 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // =========================================================================
+    // 3 KATMANLI SESLİ ASİSTAN KOORDİNATÖRÜ
+    // =========================================================================
+
+    fun refreshVoiceAssistantSettings() {
+        _voiceAssistantSettings.value = repository.getVoiceAssistantSettings()
+    }
+
+    fun updateVoiceAssistantSettings(
+        transform: (com.example.falcontv.data.model.VoiceAssistantSettings) -> com.example.falcontv.data.model.VoiceAssistantSettings
+    ) {
+        val updated = transform(_voiceAssistantSettings.value).normalized()
+        repository.saveVoiceAssistantSettings(updated)
+        _voiceAssistantSettings.value = updated
+        if (!updated.voiceLanBridgeEnabled && _voiceUiState.value.selectedTarget == com.example.falcontv.data.voice.VoiceTarget.LAN_TV) {
+            _voiceUiState.value = _voiceUiState.value.copy(
+                selectedTarget = com.example.falcontv.data.voice.VoiceTarget.LOCAL
+            )
+        }
+    }
+
+    fun openVoiceAssistant(isTvDevice: Boolean, autoStartListening: Boolean = true) {
+        activeVoiceJob?.cancel()
+        val settings = _voiceAssistantSettings.value
+        val initialTarget = if (!isTvDevice && settings.voiceLanBridgeEnabled) {
+            settings.voiceDefaultTarget
+        } else {
+            com.example.falcontv.data.voice.VoiceTarget.LOCAL
+        }
+        val cachedTv = voiceLanBridge.getCachedPeer()
+        _voiceUiState.value = com.example.falcontv.data.voice.VoiceUiState(
+            isVisible = true,
+            status = if (autoStartListening) {
+                com.example.falcontv.data.voice.VoiceUiStatus.LISTENING
+            } else {
+                com.example.falcontv.data.voice.VoiceUiStatus.IDLE
+            },
+            statusLabel = if (autoStartListening) "Dinleniyor..." else "Hazır",
+            selectedTarget = initialTarget,
+            discoveredTvName = cachedTv?.deviceName.orEmpty(),
+            discoveredTvHost = cachedTv?.host.orEmpty()
+        )
+        if (autoStartListening) {
+            _voiceListenNonce.value += 1
+        }
+        if (!isTvDevice && settings.voiceLanBridgeEnabled) {
+            refreshReachableVoiceTvPeer(allowSubnetScan = false)
+        }
+    }
+
+    fun closeVoiceAssistant() {
+        activeVoiceJob?.cancel()
+        activeVoiceJob = null
+        _voiceUiState.value = _voiceUiState.value.copy(isVisible = false)
+    }
+
+    fun onVoiceSpeechListeningStarted() {
+        _voiceUiState.value = _voiceUiState.value.copy(
+            status = com.example.falcontv.data.voice.VoiceUiStatus.LISTENING,
+            statusLabel = "Dinleniyor...",
+            errorMessage = null
+        )
+    }
+
+    fun onVoiceSpeechCancelledOrError(message: String?) {
+        val current = _voiceUiState.value
+        if (message.isNullOrBlank()) {
+            _voiceUiState.value = current.copy(
+                status = com.example.falcontv.data.voice.VoiceUiStatus.IDLE,
+                statusLabel = "Dinleme iptal edildi",
+                errorMessage = null
+            )
+        } else {
+            _voiceUiState.value = current.copy(
+                status = com.example.falcontv.data.voice.VoiceUiStatus.ERROR,
+                statusLabel = "Ses tanıma hatası",
+                errorMessage = message
+            )
+        }
+    }
+
+    fun retryVoiceListening() {
+        activeVoiceJob?.cancel()
+        _voiceUiState.value = _voiceUiState.value.copy(
+            status = com.example.falcontv.data.voice.VoiceUiStatus.LISTENING,
+            statusLabel = "Dinleniyor...",
+            errorMessage = null,
+            replyTitle = "",
+            replyMessage = "",
+            cards = emptyList()
+        )
+        _voiceListenNonce.value += 1
+    }
+
+    fun setVoiceTarget(target: com.example.falcontv.data.voice.VoiceTarget) {
+        _voiceUiState.value = _voiceUiState.value.copy(
+            selectedTarget = target,
+            errorMessage = null
+        )
+        if (target == com.example.falcontv.data.voice.VoiceTarget.LAN_TV) {
+            refreshReachableVoiceTvPeer(allowSubnetScan = true)
+        }
+    }
+
+    private fun refreshReachableVoiceTvPeer(allowSubnetScan: Boolean) {
+        viewModelScope.launch {
+            val peer = voiceLanBridge.discoverReachableTvPeer(
+                forceRefresh = false,
+                allowSubnetScan = allowSubnetScan
+            )
+            if (peer != null) {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    discoveredTvName = peer.deviceName,
+                    discoveredTvHost = peer.host
+                )
+            }
+        }
+    }
+
+    fun handleVoiceTranscript(
+        transcript: String,
+        target: com.example.falcontv.data.voice.VoiceTarget = _voiceUiState.value.selectedTarget
+    ) {
+        val cleaned = transcript.trim()
+        if (cleaned.isBlank()) {
+            onVoiceSpeechCancelledOrError("Ses algılanamadı. Tekrar konuşmayı deneyin.")
+            return
+        }
+
+        activeVoiceJob?.cancel()
+        activeVoiceJob = viewModelScope.launch {
+            val settings = _voiceAssistantSettings.value
+            val effectiveTarget = if (target == com.example.falcontv.data.voice.VoiceTarget.LAN_TV &&
+                settings.voiceLanBridgeEnabled
+            ) {
+                com.example.falcontv.data.voice.VoiceTarget.LAN_TV
+            } else {
+                com.example.falcontv.data.voice.VoiceTarget.LOCAL
+            }
+
+            _voiceUiState.value = _voiceUiState.value.copy(
+                transcript = cleaned,
+                selectedTarget = effectiveTarget,
+                status = com.example.falcontv.data.voice.VoiceUiStatus.LOCAL_MATCH,
+                statusLabel = "Yerel eşleşme...",
+                replyTitle = "",
+                replyMessage = "",
+                cards = emptyList(),
+                errorMessage = null
+            )
+
+            // Katman 1: Yerel Komut Motoru (API anahtarsız, ~0 ms)
+            val tier1Result = com.example.falcontv.data.voice.VoiceCommandRouter.route(
+                transcript = cleaned,
+                liveTvChannels = _liveTvChannels.value,
+                liveTvCategories = _liveTvCategories.value,
+                folderRenameMap = _liveTvFolderRenameMap.value,
+                isPlayerCurrentlyActive = _playingMedia.value != null,
+                searchVod = { q -> searchVodForVoice(q) }
+            )
+
+            // Katman 2: Opsiyonel Gemini Akıllı Yedek (yalnızca açık + anahtar var + Katman 1 NoMatch ise)
+            val finalResult = if (tier1Result is com.example.falcontv.data.voice.VoiceCommandResult.NoMatch &&
+                settings.voiceGeminiFallbackEnabled
+            ) {
+                val apiKey = withContext(Dispatchers.IO) {
+                    runCatching { aiSettingsRepository.getApiKey() }.getOrNull()
+                }
+                if (!apiKey.isNullOrBlank()) {
+                    _voiceUiState.value = _voiceUiState.value.copy(
+                        status = com.example.falcontv.data.voice.VoiceUiStatus.GEMINI_ANALYZING,
+                        statusLabel = "Gemini analiz ediyor..."
+                    )
+                    voiceGeminiFallbackService.analyzeAndVerify(
+                        transcript = cleaned,
+                        apiKey = apiKey,
+                        liveTvChannels = _liveTvChannels.value,
+                        liveTvCategories = _liveTvCategories.value,
+                        folderRenameMap = _liveTvFolderRenameMap.value,
+                        epgMap = _liveTvEpgMap.value,
+                        isKidsMode = isKidsModeActive,
+                        searchVod = { q -> searchVodForVoice(q) }
+                    )
+                } else {
+                    com.example.falcontv.data.voice.VoiceCommandResult.NoMatch(
+                        transcript = cleaned,
+                        reason = "\"$cleaned\" yerel olarak eşleşmedi. Gemini Akıllı Yedek için Ayarlar > Sesli Asistan bölümünden Gemini API anahtarı ekleyin."
+                    )
+                }
+            } else {
+                tier1Result
+            }
+
+            // Katman 3: Hedef LAN_TV ise doğrulanmış komutu TV'ye ilet
+            if (effectiveTarget == com.example.falcontv.data.voice.VoiceTarget.LAN_TV) {
+                if (finalResult is com.example.falcontv.data.voice.VoiceCommandResult.Recommendations) {
+                    _voiceUiState.value = _voiceUiState.value.copy(
+                        status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                        statusLabel = "TV'de açmak için bir öğe seçin",
+                        replyTitle = finalResult.title,
+                        replyMessage = finalResult.reply,
+                        cards = finalResult.cards,
+                        errorMessage = null
+                    )
+                    return@launch
+                }
+                val remoteCmd = com.example.falcontv.data.voice.VoiceLanBridge.toRemoteCommand(finalResult, cleaned)
+                if (remoteCmd == null) {
+                    applyVoiceTerminalState(finalResult)
+                    return@launch
+                }
+                dispatchVoiceRemoteCommandToTv(remoteCmd)
+            } else {
+                executeVoiceCommandLocally(finalResult)
+            }
+        }
+    }
+
+    fun handleVoiceCardSelected(card: com.example.falcontv.data.voice.VoiceRecommendationCard) {
+        val currentTarget = _voiceUiState.value.selectedTarget
+        val settings = _voiceAssistantSettings.value
+        val useLanTv = currentTarget == com.example.falcontv.data.voice.VoiceTarget.LAN_TV &&
+            settings.voiceLanBridgeEnabled
+
+        if (useLanTv) {
+            activeVoiceJob?.cancel()
+            activeVoiceJob = viewModelScope.launch {
+                val cmd = when {
+                    card.channel != null -> com.example.falcontv.data.voice.VoiceRemoteCommand(
+                        action = com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_OPEN_CHANNEL,
+                        channelId = card.channel.id,
+                        channelName = card.channel.name,
+                        transcript = card.title
+                    )
+                    card.contentItem != null -> com.example.falcontv.data.voice.VoiceRemoteCommand(
+                        action = com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_OPEN_VOD,
+                        query = card.contentItem.title,
+                        transcript = card.contentItem.title
+                    )
+                    !card.folderRawName.isNullOrBlank() -> com.example.falcontv.data.voice.VoiceRemoteCommand(
+                        action = com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_OPEN_FOLDER,
+                        folder = card.folderRawName,
+                        transcript = card.title
+                    )
+                    !card.searchQuery.isNullOrBlank() -> com.example.falcontv.data.voice.VoiceRemoteCommand(
+                        action = com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_OPEN_VOD,
+                        query = card.searchQuery,
+                        transcript = card.searchQuery
+                    )
+                    else -> null
+                }
+                if (cmd != null) {
+                    dispatchVoiceRemoteCommandToTv(cmd)
+                }
+            }
+            return
+        }
+
+        when {
+            card.channel != null -> {
+                closeVoiceAssistant()
+                playLiveTvChannel(card.channel)
+            }
+            card.contentItem != null -> {
+                closeVoiceAssistant()
+                openContentDetail(card.contentItem)
+            }
+            !card.folderRawName.isNullOrBlank() -> {
+                closeVoiceAssistant()
+                selectBottomTab(BottomNavTab.LIVE_TV)
+                selectLiveTvCategory(card.folderRawName)
+            }
+            !card.searchQuery.isNullOrBlank() -> {
+                closeVoiceAssistant()
+                selectBottomTab(BottomNavTab.DISCOVER)
+                searchActiveProvider(card.searchQuery)
+            }
+        }
+    }
+
+    private suspend fun dispatchVoiceRemoteCommandToTv(
+        remoteCmd: com.example.falcontv.data.voice.VoiceRemoteCommand
+    ) {
+        _voiceUiState.value = _voiceUiState.value.copy(
+            status = com.example.falcontv.data.voice.VoiceUiStatus.LAN_SENDING,
+            statusLabel = "TV'ye gönderiliyor...",
+            errorMessage = null
+        )
+        val result = voiceLanBridge.sendCommandToTv(remoteCmd)
+        result.onSuccess { (ackMsg, peer) ->
+            _voiceUiState.value = _voiceUiState.value.copy(
+                status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                statusLabel = "${peer.deviceName} cihazına gönderildi",
+                discoveredTvName = peer.deviceName,
+                discoveredTvHost = peer.host,
+                replyMessage = ackMsg,
+                errorMessage = null
+            )
+            delay(1_100L)
+            if (_voiceUiState.value.status == com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS) {
+                closeVoiceAssistant()
+            }
+        }.onFailure { err ->
+            _voiceUiState.value = _voiceUiState.value.copy(
+                status = com.example.falcontv.data.voice.VoiceUiStatus.ERROR,
+                statusLabel = "TV bağlantısı başarısız",
+                errorMessage = err.message ?: com.example.falcontv.data.voice.VoiceLanBridge.TV_UNREACHABLE_MESSAGE
+            )
+        }
+    }
+
+    private suspend fun executeVoiceCommandLocally(
+        result: com.example.falcontv.data.voice.VoiceCommandResult
+    ) {
+        when (result) {
+            is com.example.falcontv.data.voice.VoiceCommandResult.OpenChannel -> {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                    statusLabel = "Yerel eşleşme",
+                    replyMessage = result.displayMessage
+                )
+                closeVoiceAssistant()
+                playLiveTvChannel(result.channel)
+            }
+
+            is com.example.falcontv.data.voice.VoiceCommandResult.OpenVod -> {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                    statusLabel = "Yerel eşleşme",
+                    replyMessage = result.displayMessage
+                )
+                closeVoiceAssistant()
+                val direct = result.directItem
+                if (direct != null) {
+                    openContentDetail(direct)
+                } else {
+                    selectBottomTab(BottomNavTab.HOME)
+                    searchActiveProvider(result.query)
+                }
+            }
+
+            is com.example.falcontv.data.voice.VoiceCommandResult.OpenFolder -> {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                    statusLabel = "Yerel eşleşme",
+                    replyMessage = result.displayMessage
+                )
+                closeVoiceAssistant()
+                selectBottomTab(BottomNavTab.LIVE_TV)
+                selectLiveTvCategory(result.rawFolderName)
+            }
+
+            is com.example.falcontv.data.voice.VoiceCommandResult.NavigateTab -> {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                    statusLabel = "Yerel eşleşme",
+                    replyMessage = result.displayMessage
+                )
+                closeVoiceAssistant()
+                if (result.tab == BottomNavTab.MY_LIST && result.myListSection != null) {
+                    openMyListSection(result.myListSection)
+                } else {
+                    selectBottomTab(result.tab)
+                }
+            }
+
+            is com.example.falcontv.data.voice.VoiceCommandResult.PlayerAction -> {
+                val executedMsg = performVoicePlayerAction(result.action)
+                if (executedMsg != null) {
+                    _voiceUiState.value = _voiceUiState.value.copy(
+                        status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                        statusLabel = "Yerel eşleşme",
+                        replyMessage = executedMsg
+                    )
+                    closeVoiceAssistant()
+                } else {
+                    _voiceUiState.value = _voiceUiState.value.copy(
+                        status = com.example.falcontv.data.voice.VoiceUiStatus.NO_MATCH,
+                        statusLabel = "Aktif oynatma yok",
+                        replyMessage = "Bu komut için aktif bir yayın veya devam edilecek içerik bulunamadı."
+                    )
+                }
+            }
+
+            is com.example.falcontv.data.voice.VoiceCommandResult.Recommendations -> {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    status = com.example.falcontv.data.voice.VoiceUiStatus.SUCCESS,
+                    statusLabel = "Gemini yanıtı",
+                    replyTitle = result.title,
+                    replyMessage = result.reply,
+                    cards = result.cards,
+                    errorMessage = null
+                )
+            }
+
+            else -> applyVoiceTerminalState(result)
+        }
+    }
+
+    private fun applyVoiceTerminalState(
+        result: com.example.falcontv.data.voice.VoiceCommandResult
+    ) {
+        when (result) {
+            is com.example.falcontv.data.voice.VoiceCommandResult.NoMatch -> {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    status = com.example.falcontv.data.voice.VoiceUiStatus.NO_MATCH,
+                    statusLabel = "Eşleşme bulunamadı",
+                    replyMessage = result.reason,
+                    errorMessage = null
+                )
+            }
+            is com.example.falcontv.data.voice.VoiceCommandResult.Error -> {
+                _voiceUiState.value = _voiceUiState.value.copy(
+                    status = com.example.falcontv.data.voice.VoiceUiStatus.ERROR,
+                    statusLabel = "Hata",
+                    errorMessage = result.message
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    private fun performVoicePlayerAction(
+        action: com.example.falcontv.data.voice.VoicePlayerAction
+    ): String? {
+        return when (action) {
+            com.example.falcontv.data.voice.VoicePlayerAction.NEXT_CHANNEL -> {
+                if (_liveTvChannels.value.isEmpty()) return null
+                playAdjacentLiveTvChannel(1)
+                "Sonraki kanala geçildi."
+            }
+            com.example.falcontv.data.voice.VoicePlayerAction.PREVIOUS_CHANNEL -> {
+                if (_liveTvChannels.value.isEmpty()) return null
+                playAdjacentLiveTvChannel(-1)
+                "Önceki kanala geçildi."
+            }
+            com.example.falcontv.data.voice.VoicePlayerAction.CONTINUE_WATCHING -> {
+                val visibleList = HiddenContentHelper.filterVisibleContinueWatching(
+                    _continueWatchingItems.value,
+                    _hiddenItems.value
+                )
+                val first = visibleList.firstOrNull() ?: return null
+                resumeWatchProgress(first)
+                "${first.title} devam ettiriliyor."
+            }
+            com.example.falcontv.data.voice.VoicePlayerAction.MUTE,
+            com.example.falcontv.data.voice.VoicePlayerAction.UNMUTE,
+            com.example.falcontv.data.voice.VoicePlayerAction.PAUSE,
+            com.example.falcontv.data.voice.VoicePlayerAction.RESUME -> {
+                _voicePlayerControlEvent.value = com.example.falcontv.data.voice.VoicePlayerControlEvent(
+                    nonce = System.currentTimeMillis(),
+                    action = action
+                )
+                when (action) {
+                    com.example.falcontv.data.voice.VoicePlayerAction.MUTE -> "Ses kapatıldı."
+                    com.example.falcontv.data.voice.VoicePlayerAction.UNMUTE -> "Ses açıldı."
+                    com.example.falcontv.data.voice.VoicePlayerAction.PAUSE -> "Oynatma duraklatıldı."
+                    else -> "Oynatma devam ediyor."
+                }
+            }
+        }
+    }
+
+    private suspend fun searchVodForVoice(query: String): List<ContentItem> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+
+        val localMatches = getAllCatalogItems()
+            .let { ProviderContentMatcher.filterAndSortByRelevance(it, trimmed) }
+            .let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+
+        val tmdbMatches = try {
+            withTimeoutOrNull(4_000L) {
+                searchTmdbMultiAsContentItems(trimmed)
+            }.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val merged = ProviderContentMatcher.mergeGlobalSearchResults(
+            tmdbItems = tmdbMatches,
+            providerItems = localMatches,
+            query = trimmed
+        ).let { KidsContentFilter.filterItems(it, isKidsModeActive) }
+
+        merged.take(15)
+    }
+
+    private fun enqueueIncomingVoiceRemoteCommand(
+        command: com.example.falcontv.data.voice.VoiceRemoteCommand,
+        senderName: String
+    ): String {
+        viewModelScope.launch(Dispatchers.Main) {
+            val nowNonce = System.currentTimeMillis()
+            when (command.action) {
+                com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_OPEN_CHANNEL -> {
+                    val channels = _liveTvChannels.value
+                    val matched = channels.firstOrNull { it.id == command.channelId && command.channelId.isNotBlank() }
+                        ?: com.example.falcontv.data.voice.VoiceCommandRouter.findBestLiveTvChannel(
+                            command.channelName.ifBlank { command.transcript },
+                            channels
+                        )
+                    if (matched != null) {
+                        playLiveTvChannel(matched)
+                        _lastCastReceivedNotice.value = nowNonce to "$senderName: ${matched.name} açıldı"
+                    }
+                }
+
+                com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_OPEN_VOD -> {
+                    val q = command.query.ifBlank { command.transcript }.trim()
+                    if (q.length >= 2) {
+                        val results = searchVodForVoice(q)
+                        val direct = results.firstOrNull()?.takeIf { top ->
+                            val topScore = ProviderContentMatcher.scoreSearchRelevance(top, q)
+                            val secondScore = results.getOrNull(1)?.let {
+                                ProviderContentMatcher.scoreSearchRelevance(it, q)
+                            } ?: 0
+                            results.size == 1 || (topScore >= 90 && (topScore - secondScore) >= 15)
+                        }
+                        if (direct != null) {
+                            openContentDetail(direct)
+                            _lastCastReceivedNotice.value = nowNonce to "$senderName: ${direct.title} açıldı"
+                        } else {
+                            selectBottomTab(BottomNavTab.HOME)
+                            searchActiveProvider(q)
+                            _lastCastReceivedNotice.value = nowNonce to "$senderName: \"$q\" aranıyor"
+                        }
+                    }
+                }
+
+                com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_OPEN_FOLDER -> {
+                    val matched = com.example.falcontv.data.voice.VoiceCommandRouter.findBestLiveTvFolder(
+                        command.folder.ifBlank { command.transcript },
+                        _liveTvCategories.value,
+                        _liveTvFolderRenameMap.value
+                    )
+                    if (matched != null) {
+                        selectBottomTab(BottomNavTab.LIVE_TV)
+                        selectLiveTvCategory(matched.first)
+                        _lastCastReceivedNotice.value = nowNonce to "$senderName: ${matched.second} açıldı"
+                    }
+                }
+
+                com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_NAVIGATE_TAB -> {
+                    val tab = BottomNavTab.values().firstOrNull { it.name.equals(command.tab, ignoreCase = true) }
+                    val section = MyListSection.values().firstOrNull {
+                        it.name.equals(command.myListSection, ignoreCase = true)
+                    }
+                    if (tab == BottomNavTab.MY_LIST && section != null) {
+                        openMyListSection(section)
+                    } else if (tab != null) {
+                        selectBottomTab(tab)
+                    }
+                    _lastCastReceivedNotice.value = nowNonce to "$senderName: Sekme değiştirildi"
+                }
+
+                com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_PLAYER_ACTION -> {
+                    val playerAction = com.example.falcontv.data.voice.VoicePlayerAction.values().firstOrNull {
+                        it.name.equals(command.playerAction, ignoreCase = true)
+                    }
+                    if (playerAction != null) {
+                        val msg = performVoicePlayerAction(playerAction)
+                        if (msg != null) {
+                            _lastCastReceivedNotice.value = nowNonce to "$senderName: $msg"
+                        }
+                    }
+                }
+
+                com.example.falcontv.data.voice.VoiceRemoteCommand.ACTION_TRANSCRIPT -> {
+                    val text = command.transcript.trim()
+                    if (text.isNotBlank()) {
+                        val res = com.example.falcontv.data.voice.VoiceCommandRouter.route(
+                            transcript = text,
+                            liveTvChannels = _liveTvChannels.value,
+                            liveTvCategories = _liveTvCategories.value,
+                            folderRenameMap = _liveTvFolderRenameMap.value,
+                            isPlayerCurrentlyActive = _playingMedia.value != null,
+                            searchVod = { q -> searchVodForVoice(q) }
+                        )
+                        executeVoiceCommandLocally(res)
+                    }
+                }
+            }
+        }
+        return "Komut TV'de yürütülüyor."
+    }
+
     override fun onCleared() {
         super.onCleared()
+        activeVoiceJob?.cancel()
         cancelDetailSourcePreScan(clearState = true)
         cancelPreExtraction()
         syncManager.stop()

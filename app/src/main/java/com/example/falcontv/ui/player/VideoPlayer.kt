@@ -855,6 +855,7 @@ fun VideoPlayerScreen(
     ) -> Result<SubtitleTrack> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("Harici altyazı desteği aktif değil.")) },
     onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     remoteCastSeekRequest: Pair<Long, Long>? = null,
+    voicePlayerControlEvent: com.example.falcontv.data.voice.VoicePlayerControlEvent? = null,
     onBuildCastPayload: ((activeStreamUrl: String, positionMs: Long, durationMs: Long) -> CastPlaybackPayload?)? = null,
     onBack: () -> Unit
 ) {
@@ -2120,6 +2121,28 @@ fun VideoPlayerScreen(
         currentPositionMs = targetPos
         player.seekTo(targetPos)
         player.playWhenReady = true
+    }
+    var lastAppliedVoiceControlNonce by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(voicePlayerControlEvent, activeExoPlayer) {
+        val evt = voicePlayerControlEvent ?: return@LaunchedEffect
+        val player = activeExoPlayer ?: return@LaunchedEffect
+        if (evt.nonce <= lastAppliedVoiceControlNonce) return@LaunchedEffect
+        lastAppliedVoiceControlNonce = evt.nonce
+        when (evt.action) {
+            com.example.falcontv.data.voice.VoicePlayerAction.MUTE -> {
+                player.volume = 0f
+            }
+            com.example.falcontv.data.voice.VoicePlayerAction.UNMUTE -> {
+                player.volume = 1f
+            }
+            com.example.falcontv.data.voice.VoicePlayerAction.PAUSE -> {
+                player.playWhenReady = false
+            }
+            com.example.falcontv.data.voice.VoicePlayerAction.RESUME -> {
+                player.playWhenReady = true
+            }
+            else -> Unit
+        }
     }
     var lastAppliedRetry by remember { mutableIntStateOf(-1) }
     var lastAppliedBackgroundRestore by remember { mutableIntStateOf(0) }

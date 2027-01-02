@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -161,6 +162,7 @@ import com.example.falcontv.data.model.WatchProgress
 import com.example.falcontv.data.model.WatchProgressHelper
 import com.example.falcontv.data.model.getPlatformLogoRes
 import com.example.falcontv.data.scraper.ProviderContentMatcher
+import com.example.falcontv.data.voice.isSpeechRecognizerAvailable
 import com.example.falcontv.ui.theme.GlassCard
 import com.example.falcontv.ui.theme.GlassTheme
 import com.example.falcontv.ui.theme.LocalFalconStrings
@@ -550,6 +552,10 @@ fun HomeScreen(
 
     val context = LocalContext.current
     val isTv = remember(context) { isTelevisionDevice(context) }
+    val voiceAssistantSettings by viewModel.voiceAssistantSettings.collectAsState()
+    val voicePlayerControlEvent by viewModel.voicePlayerControlEvent.collectAsState()
+    val isSpeechAvailable = remember(context) { isSpeechRecognizerAvailable(context) }
+    val showVoiceMic = voiceAssistantSettings.voiceAssistantEnabled && isSpeechAvailable
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     var isLiveTvFullscreen by rememberSaveable { mutableStateOf(false) }
     var showLiveTvFolderManagerFromSettings by remember { mutableStateOf(false) }
@@ -973,7 +979,16 @@ fun HomeScreen(
                             } else {
                                 null
                             },
-                            applyStatusBarPadding = false
+                            applyStatusBarPadding = false,
+                            showVoiceButton = showVoiceMic && !isMyListView && (
+                                activeBottomTab == BottomNavTab.HOME ||
+                                    activeBottomTab == BottomNavTab.DISCOVER ||
+                                    activeBottomTab == BottomNavTab.MOVIES ||
+                                    activeBottomTab == BottomNavTab.SERIES ||
+                                    activeBottomTab == BottomNavTab.PLATFORMS ||
+                                    activeBottomTab == BottomNavTab.LIVE_TV
+                                ),
+                            onOpenVoiceAssistant = { viewModel.openVoiceAssistant(isTvDevice = isTv) }
                         )
                     }
                 }
@@ -1015,7 +1030,9 @@ fun HomeScreen(
                     isMyListView = isMyListView,
                     isTv = isTv,
                     activeTabFocusRequester = sideRailActiveFocusRequester,
-                    onMoveRightToContent = { moveRightFromSideRailToContent() }
+                    onMoveRightToContent = { moveRightFromSideRailToContent() },
+                    showVoiceButton = showVoiceMic,
+                    onVoiceClicked = { viewModel.openVoiceAssistant(isTvDevice = isTv) }
                 )
             }
             Box(
@@ -1625,7 +1642,10 @@ fun HomeScreen(
                             onRegisterRestoreFocus = { restoreTabContentFocus = it },
                             onRegisterRestoreFocusTop = { restoreTabContentFocusTop = it },
                             onMoveUpToTopBar = { topBarFocusRequester.safeRequestFocus() },
-                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() }
+                            onMoveDownToBottomBar = { bottomNavFocusRequester.safeRequestFocus() },
+                            showVoiceButton = showVoiceMic,
+                            onOpenVoiceAssistant = { viewModel.openVoiceAssistant(isTvDevice = isTv) },
+                            voicePlayerControlEvent = voicePlayerControlEvent
                         )
                     } else if (!isMyListView && activeBottomTab == BottomNavTab.SETTINGS) {
                         val settingsLiveTvFoldersCount = remember(liveTvCategories) {
@@ -1713,6 +1733,19 @@ fun HomeScreen(
                             },
                             onToggleHomeCategoryVisibility = { id, isVisible ->
                                 viewModel.toggleHomeCategoryVisibility(id, isVisible)
+                            },
+                            voiceAssistantSettings = voiceAssistantSettings,
+                            onToggleVoiceAssistantEnabled = { enabled ->
+                                viewModel.updateVoiceAssistantSettings { it.copy(voiceAssistantEnabled = enabled) }
+                            },
+                            onToggleVoiceGeminiFallback = { enabled ->
+                                viewModel.updateVoiceAssistantSettings { it.copy(voiceGeminiFallbackEnabled = enabled) }
+                            },
+                            onToggleVoiceLanBridge = { enabled ->
+                                viewModel.updateVoiceAssistantSettings { it.copy(voiceLanBridgeEnabled = enabled) }
+                            },
+                            onSetVoiceDefaultTarget = { target ->
+                                viewModel.updateVoiceAssistantSettings { it.copy(voiceDefaultTarget = target) }
                             },
                             isAnyModalOpen = isAnySubSheetOpen || isLoadingDetail || isExtractingStream,
                             contentEntryFocusRequester = activeContentFocusRequester,
@@ -3614,7 +3647,9 @@ fun FalconSideRail(
     isMyListView: Boolean,
     isTv: Boolean,
     activeTabFocusRequester: FocusRequester,
-    onMoveRightToContent: () -> Boolean
+    onMoveRightToContent: () -> Boolean,
+    showVoiceButton: Boolean = false,
+    onVoiceClicked: () -> Unit = {}
 ) {
     val strings = LocalFalconStrings.current
     val primaryNavItems = remember(strings) {
@@ -3776,6 +3811,48 @@ fun FalconSideRail(
                             color = if (isSearchFocused) GlassTheme.AccentCyan else GlassTheme.TextSecondary,
                             maxLines = 1
                         )
+                    }
+                }
+                if (showVoiceButton) {
+                    var isVoiceFocused by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .tvFocusHighlight(shape = RoundedCornerShape(24.dp), scaleFactor = 1.03f, isTv = isTv)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(
+                                if (isVoiceFocused) GlassTheme.AccentCyan.copy(alpha = 0.2f)
+                                else Color.Transparent
+                            )
+                            .onFocusChanged {
+                                isVoiceFocused = it.isFocused
+                                isRailFocused = it.isFocused
+                            }
+                            .clickable { onVoiceClicked() },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Sesli Asistan",
+                            tint = if (isVoiceFocused) GlassTheme.AccentCyan else GlassTheme.TextSecondary
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        AnimatedVisibility(
+                            visible = expandedWidth > 120.dp,
+                            enter = fadeIn(tween(250)),
+                            exit = fadeOut(tween(150))
+                        ) {
+                            Text(
+                                text = "Sesli Asistan",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isVoiceFocused) GlassTheme.AccentCyan else GlassTheme.TextSecondary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))

@@ -73,6 +73,7 @@ private const val PLAYBACK_SETTINGS_UPDATED_AT_KEY = "playback_settings_updated_
 private const val PLAYBACK_BACKUP_FILE_NAME = "playback_settings_backup.json"
 private const val APP_SETTINGS_KEY = "app_settings_v1"
 private const val APP_SETTINGS_UPDATED_AT_KEY = "app_settings_updated_at_v1"
+private const val VOICE_ASSISTANT_SETTINGS_KEY = "voice_assistant_settings_v1"
 private const val M3U_EXCLUSIONS_RESTORED_AT_KEY = "user_m3u_exclusions_restored_at_v1"
 private const val HIDDEN_DEFAULT_LIVE_CHANNEL_DELETED_TS_KEY = "hidden_default_live_channel_deleted_ts_v1"
 private const val HIDDEN_DEFAULT_LIVE_CHANNEL_RESTORED_AT_KEY = "hidden_default_live_channel_restored_at_v1"
@@ -2673,6 +2674,20 @@ class MediaRepository(
             editor.putLong("sync_local_updated_at_v1", maxOf(prevSync, now))
         }
         editor.apply()
+    }
+
+    // --- SESLİ ASİSTAN YEREL AYARLARI (Cihaz bazlı, SyncSnapshot'a dahil edilmez) ---
+
+    fun getVoiceAssistantSettings(): com.example.falcontv.data.model.VoiceAssistantSettings {
+        val json = prefs.getString(VOICE_ASSISTANT_SETTINGS_KEY, null)
+            ?: return com.example.falcontv.data.model.VoiceAssistantSettings()
+        return com.example.falcontv.data.model.VoiceAssistantSettings.fromJsonLenient(json)
+            ?: com.example.falcontv.data.model.VoiceAssistantSettings()
+    }
+
+    fun saveVoiceAssistantSettings(settings: com.example.falcontv.data.model.VoiceAssistantSettings) {
+        val normalized = settings.normalized()
+        prefs.edit().putString(VOICE_ASSISTANT_SETTINGS_KEY, gson.toJson(normalized)).apply()
     }
 
     fun getOmdbApiKey(): String {

@@ -40,10 +40,27 @@ class LanSyncTransport(
     private val localDeviceType: String,
     private val activeChannelIdsProvider: () -> Set<String>,
     private val onIncomingEnvelope: (envelope: SyncEncryptedEnvelope, remoteHost: String) -> SyncEncryptedEnvelope?,
+    private val voiceRemoteEnabledProvider: () -> Boolean = { false },
+    private val onIncomingRemoteCommand: ((envelope: SyncEncryptedEnvelope, remoteHost: String) -> RemoteCommandHttpResult)? = null,
     private val gson: Gson = Gson(),
     private val preferredTcpPort: Int = DEFAULT_TCP_PORT,
     private val discoveryUdpPort: Int = DEFAULT_UDP_PORT
 ) {
+    data class RemoteCommandHttpResult(
+        val httpCode: Int,
+        val ok: Boolean,
+        val message: String
+    )
+
+    data class VoicePeerHealth(
+        val deviceId: String,
+        val deviceName: String,
+        val deviceType: String,
+        val host: String,
+        val port: Int,
+        val matchesChannel: Boolean,
+        val voiceRemoteEnabled: Boolean
+    )
     private val isRunning = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var udpSocket: DatagramSocket? = null
@@ -154,12 +171,15 @@ class LanSyncTransport(
                 if (method == "GET" && path == "/health") {
                     val queriedChannel = extractQueryParam(query, "channel")
                     val hasChannel = queriedChannel.isNotBlank() && queriedChannel in activeChannelIdsProvider()
-                    val info = """{"status":"ok","deviceId":"${escapeJson(localDeviceId)}","deviceName":"${escapeJson(localDeviceName)}","deviceType":"${escapeJson(localDeviceType)}","port":$listeningTcpPort,"hasChannel":$hasChannel}"""
+                    val voiceEnabled = voiceRemoteEnabledProvider()
+                    val info = """{"status":"ok","deviceId":"${escapeJson(localDeviceId)}","deviceName":"${escapeJson(localDeviceName)}","deviceType":"${escapeJson(localDeviceType)}","port":$listeningTcpPort,"hasChannel":$hasChannel,"voiceRemoteEnabled":$voiceEnabled}"""
                     writeHttpResponse(conn, 200, "OK", info)
                     return
                 }
 
-                if (method != "POST" || path != "/sync") {
+                val isSyncEndpoint = method == "POST" && path == "/sync"
+                val isRemoteCommandEndpoint = method == "POST" && path == "/remote-command"
+                if (!isSyncEndpoint && !isRemoteCommandEndpoint) {
                     writeHttpResponse(conn, 404, "Not Found", """{"error":"not_found"}""")
                     return
                 }
@@ -177,7 +197,8 @@ class LanSyncTransport(
                     }
                 }
 
-                if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
+                val maxAllowedBytes = if (isRemoteCommandEndpoint) MAX_REMOTE_COMMAND_BYTES else MAX_BODY_BYTES
+                if (contentLength <= 0 || contentLength > maxAllowedBytes) {
                     writeHttpResponse(conn, 400, "Bad Request", """{"error":"invalid_length"}""")
                     return
                 }
@@ -201,6 +222,29 @@ class LanSyncTransport(
 
                 if (incoming == null || incoming.channelId.isBlank()) {
                     writeHttpResponse(conn, 400, "Bad Request", """{"error":"invalid_envelope"}""")
+                    return
+                }
+
+                if (isRemoteCommandEndpoint) {
+                    val handler = onIncomingRemoteCommand
+                    if (handler == null) {
+                        writeHttpResponse(conn, 403, "Forbidden", """{"ok":false,"message":"Uzak sesli komut alıcısı desteklenmiyor."}""")
+                        return
+                    }
+                    val result = handler(incoming, remoteHost)
+                    val reason = when (result.httpCode) {
+                        200 -> "OK"
+                        400 -> "Bad Request"
+                        401 -> "Unauthorized"
+                        403 -> "Forbidden"
+                        else -> "Error"
+                    }
+                    writeHttpResponse(
+                        conn,
+                        result.httpCode,
+                        reason,
+                        """{"ok":${result.ok},"message":"${escapeJson(result.message)}"}"""
+                    )
                     return
                 }
 
@@ -489,13 +533,106 @@ class LanSyncTransport(
         }
     }
 
+    /**
+     * Queries a LAN peer's `/health` endpoint and includes `voiceRemoteEnabled` status.
+     */
+    suspend fun probeVoicePeerHealth(
+        host: String,
+        port: Int = preferredTcpPort,
+        channelId: String = "",
+        connectTimeoutMs: Int = 380
+    ): VoicePeerHealth? = withContext(Dispatchers.IO) {
+        val cleanHost = host.trim()
+        val effectivePort = if (port in 1..65535) port else DEFAULT_TCP_PORT
+        if (cleanHost.isBlank()) return@withContext null
+
+        val reachable = runCatching {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(cleanHost, effectivePort), connectTimeoutMs)
+            }
+            true
+        }.getOrDefault(false)
+        if (!reachable) return@withContext null
+
+        val queryPart = if (channelId.isNotBlank()) "?channel=$channelId" else ""
+        val req = Request.Builder()
+            .url("http://$cleanHost:$effectivePort/health$queryPart")
+            .get()
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val parsed = gson.fromJson(body, HealthResponse::class.java) ?: return@use null
+                if (parsed.status != "ok" || parsed.deviceId.isBlank() || parsed.deviceId == localDeviceId) {
+                    return@use null
+                }
+                VoicePeerHealth(
+                    deviceId = parsed.deviceId,
+                    deviceName = parsed.deviceName.ifBlank { "Falcon TV" },
+                    deviceType = parsed.deviceType.ifBlank { "Android" },
+                    host = cleanHost,
+                    port = if (parsed.port in 1..65535) parsed.port else effectivePort,
+                    matchesChannel = parsed.hasChannel,
+                    voiceRemoteEnabled = parsed.voiceRemoteEnabled
+                )
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Sends an AES-256-GCM encrypted `VoiceRemoteCommand` envelope to a paired peer's `/remote-command` endpoint.
+     */
+    suspend fun sendRemoteCommand(
+        host: String,
+        port: Int,
+        outgoingEnvelope: SyncEncryptedEnvelope
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanHost = host.trim()
+        val effectivePort = if (port in 1..65535) port else DEFAULT_TCP_PORT
+        if (cleanHost.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Geçersiz TV adresi."))
+        }
+        val url = "http://$cleanHost:$effectivePort/remote-command"
+        val body = gson.toJson(outgoingEnvelope).toRequestBody(JSON_MEDIA_TYPE)
+        val req = Request.Builder()
+            .url(url)
+            .post(body)
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                val parsed = runCatching {
+                    gson.fromJson(respBody, RemoteCommandResponse::class.java)
+                }.getOrNull()
+                if (!resp.isSuccessful || parsed?.ok == false) {
+                    val msg = parsed?.message?.takeIf { it.isNotBlank() } ?: when (resp.code) {
+                        401 -> "TV ile eşleştirme/hesap anahtarı uyuşmuyor."
+                        403 -> "TV'de LAN TV Köprüsü kapalı. FalconTV TV Ayarlar > Sesli Asistan bölümünden açın."
+                        else -> "TV yanıt vermedi (HTTP ${resp.code})."
+                    }
+                    throw IllegalStateException(msg)
+                }
+                parsed?.message?.takeIf { it.isNotBlank() } ?: "Komut TV'ye gönderildi."
+            }
+        }
+    }
+
+    private data class RemoteCommandResponse(
+        val ok: Boolean = false,
+        val message: String = ""
+    )
+
     private data class HealthResponse(
         val status: String = "",
         val deviceId: String = "",
         val deviceName: String = "",
         val deviceType: String = "",
         val port: Int = 0,
-        val hasChannel: Boolean = false
+        val hasChannel: Boolean = false,
+        val voiceRemoteEnabled: Boolean = false
     )
 
     private fun extractQueryParam(query: String, key: String): String {
@@ -537,6 +674,7 @@ class LanSyncTransport(
         private const val PEER_PREFIX = "FALCON_PEER_V1"
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+        private const val MAX_REMOTE_COMMAND_BYTES = 64 * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun getLocalIpv4Address(): String {
